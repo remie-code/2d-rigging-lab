@@ -13,6 +13,7 @@ import {
   DEFAULT_DECISIONS_ENV_PATH
 } from "./speak-now-decisions.mjs";
 import { buildSpeakNowChoices, createSpeakNowController, STREAM_SPEAK_NOW_QUESTIONS, DISCORD_SPEAK_NOW_QUESTIONS } from "./speak-now.mjs";
+import { STREAM_WORDING_PIN_EXPECTED } from "./fixtures/stream-wording-pin-expected.mjs";
 
 // Decisions API 判定エンジンの機械テスト。fetch・タイマ・時計は全部 fake（実 API には繋がない）。
 
@@ -78,14 +79,36 @@ const okResponse = (choice = "initiate") => ({
 
 const request = () => ({ input: "配信者: やばい\nチャッピー: どうしたの", instructions: "問い", choices: buildSpeakNowChoices("チャッピー") });
 
-for (const questions of [STREAM_SPEAK_NOW_QUESTIONS, DISCORD_SPEAK_NOW_QUESTIONS]) {
-  test(`発話判定の送信（${questions.hostLabel}）: 短い初回、直前の会話と新しい発言、場の問いと5択`, async () => {
+// Discord が D 案採用前に送っていた判定基準。期待値は製品の組み立て関数を使わずに照合する。
+const callPersonas = {
+  quiet: "コーディは聞き役に徹する控えめな性格で、自分から話すのは本当に言いたいことがあるときだけ。",
+  normal: "コーディはふつうの相方で、話を振られたら答え、ときどき自分からも感想を言う。",
+  chatty: "コーディは話好きなおしゃべりな性格で、思ったことはすぐ口に出し、自分からどんどん話題を出す。"
+};
+const callQuestion = "Discord のボイスチャンネルの通話にいる相方の AI「コーディ」として、参加者の発言をここまで聞いた今、どう反応するのが自然か？ 参加者の話がまだ途中なら待ち、話し終えていればどう反応するかを選ぶ。";
+const callChoices = [
+  "wait：待つ: 何もしない。参加者がまだ話しそう（言いかけ・考え中・「えーと」の途中）なときや、コーディに向けた発言ではない（独り言・参加者どうしのやりとり・ゲームへの悪態・読み上げ）とき。",
+  "backchannel：相槌を打つ: 聞いているサインだけ返す（「うん」「へー」「なるほど」）。話の主導権は取らない。",
+  "respond：応答する: 参加者の発言に答える必要がある（質問された・話を振られた・同意や意見を求められた）ので、ちゃんと返事をする。",
+  "initiate：自発的に話す: 答える必要はないが、自分から言いたいことがある（感想・ツッコミ・補足・話題）ので話し始める。",
+  "look：画面を見る: 今の画面を見てから反応する。"
+].join("\n");
+
+for (const [verbosity, callPersona] of Object.entries(callPersonas)) {
+  const streamQuestion = STREAM_WORDING_PIN_EXPECTED[`judge.speakNow.instructions.${verbosity}`].replaceAll("チャッピー", "コーディ");
+  const streamChoices = STREAM_WORDING_PIN_EXPECTED["judge.speakNow.choices"].replaceAll("\t", "：");
+  testVenueRequest(STREAM_SPEAK_NOW_QUESTIONS, "配信者", verbosity, `${streamQuestion}\n${streamChoices}`);
+  testVenueRequest(DISCORD_SPEAK_NOW_QUESTIONS, "参加者", verbosity, `${callPersona} ${callQuestion}\n${callChoices}`);
+}
+
+function testVenueRequest(questions, host, verbosity, expectedRubric) {
+  test(`発話判定の送信（${host}・${verbosity}）: 問いと5択、過去末尾の境界と新しい発言`, async () => {
     const { fetchImpl, calls } = makeFetch(okResponse("wait"));
     let now = 599_999;
     const entries = [{ speaker: "you", displayName: "ミオ", text: "最初の一言", appendedAtMs: now }];
     const ctl = createSpeakNowController({
       questions, judge: createDecisionsJudge({ apiKeyProvider: keyOk, fetchImpl }),
-      getEntries: () => entries, getName: () => "コーディ", getVerbosity: () => "quiet",
+      getEntries: () => entries, getName: () => "コーディ", getVerbosity: () => verbosity,
       isActive: () => true, isBusy: () => false, nowImpl: () => now, onFire: () => {}
     });
     ctl.handleTranscript(entries[0]);
@@ -99,23 +122,22 @@ for (const questions of [STREAM_SPEAK_NOW_QUESTIONS, DISCORD_SPEAK_NOW_QUESTIONS
     line("今の質問", "レン");
     await new Promise((resolve) => setImmediate(resolve));
     const [first, second, third] = calls.map(({ body }) => body);
-    const firstText = `${questions.hostLabel}(ミオ): 最初の一言`;
+    assert.equal(calls.length, 3);
+    const firstText = `${host}(ミオ): 最初の一言`;
     assert.deepEqual(first.input[1], { role: "user", content: [{ type: "input_text", text: firstText }] });
     assert.equal(first.prompt_cache_options, undefined);
-    const choices = questions.buildChoices("コーディ");
-    const rubric = [questions.buildInstructions({ name: "コーディ", verbosity: "quiet" }), ...choices.map((c) => `${c.value}：${c.description}`)].join("\n");
     for (const body of [first, second, third]) {
-      assert.deepEqual(body.input[0], { role: "developer", content: rubric });
+      assert.deepEqual(body.input[0], { role: "developer", content: expectedRubric });
       assert.equal(body.input.length, 2);
-      assert.deepEqual(body.questions[0].choices, choices.map(({ value }) => ({ value })));
+      assert.deepEqual(body.questions[0].choices, ["wait", "backchannel", "respond", "initiate", "look"].map((value) => ({ value })));
       assert.equal(body.questions[0].name, "reaction");
     }
-    assert.deepEqual(third.input[1], { role: "user", content: [
-      { type: "input_text", text: firstText, prompt_cache_breakpoint: { mode: "explicit" } },
-      { type: "input_text", text: `\n${questions.hostLabel}(ミオ): 続き\n${questions.hostLabel}(レン): 今の質問` }
-    ] });
-    assert.deepEqual(second.input[1].content[0], third.input[1].content[0]);
-    assert.deepEqual(third.prompt_cache_options, { mode: "explicit", ttl: "30m" });
+    const history = { type: "input_text", text: firstText, prompt_cache_breakpoint: { mode: "explicit" } };
+    const current = `\n${host}(ミオ): 続き`;
+    for (const [body, text] of [[second, current], [third, `${current}\n${host}(レン): 今の質問`]]) {
+      assert.deepEqual(body.input[1], { role: "user", content: [history, { type: "input_text", text }] });
+      assert.deepEqual(body.prompt_cache_options, { mode: "explicit", ttl: "30m" });
+    }
     assert.match(third.prompt_cache_key, /^chappy-speak-now-/);
     assert.equal(second.prompt_cache_key, third.prompt_cache_key);
     ctl.dispose();

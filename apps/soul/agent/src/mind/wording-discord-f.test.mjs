@@ -160,7 +160,7 @@ test("Domain F skills/recall.md: 通話の語で差すと「過去の配信や�
 
 // ── 2. Discord の speak-now の問いの組 ─────────────────────────────────────
 
-test("Domain F speak-now: Discord の問いの全文（性格の 1 文は配信と同じ・3 つの口数）", () => {
+test("Domain F speak-now: Discord の問いと口数3段階の性格", () => {
   assert.equal(
     buildDiscordSpeakNowInstructions({ name: NAME, verbosity: "normal" }),
     "チャッピーはふつうの相方で、話を振られたら答え、ときどき自分からも感想を言う。 " +
@@ -174,7 +174,7 @@ test("Domain F speak-now: Discord の問いの全文（性格の 1 文は配信�
   }
 });
 
-test("Domain F speak-now: Discord の選択肢の全文（値と並びは配信と同じ・待つと応答だけが通話の語）", () => {
+test("Domain F speak-now: Discord の選択肢の全文と配信共通の並び", () => {
   const choices = buildDiscordSpeakNowChoices(NAME);
   const stream = buildSpeakNowChoices(NAME);
   assert.deepEqual(
@@ -198,8 +198,8 @@ test("Domain F speak-now: Discord の選択肢の全文（値と並びは配信�
     },
     { value: "look", description: "画面を見る: 今の画面を見てから反応する。" }
   ]);
-  // 「配信者」の入らない説明は配信と同じ文（書きっぷりを 1 か所に置く）。
-  for (const value of ["backchannel", "initiate", "look"]) {
+  // 自発・画面を見るの説明は配信と共通。
+  for (const value of ["initiate", "look"]) {
     assert.deepEqual(
       choices.find((c) => c.value === value),
       stream.find((c) => c.value === value)

@@ -18,7 +18,7 @@
 | [gaze-target/](gaze-target/_map.md) | 画面のどこを見るか(視線注視先) | **一区切り(2026-10-12)**: 4x3 粒度で推定でき、発言で動かせる |
 | [reaction-trigger/](reaction-trigger/_map.md) | 反応すべきか(チャッピーの感情が大きく動くか) | 合意済み・未着手 |
 | `voice-direction/` | ElevenLabs の音声タグ選び | 未作成(必要になったら切る) |
-| [speak-now/](speak-now/_map.md) | 発言の確定ごとに、チャッピーが今どう反応するか(待つ/相槌/話す/見送る)を判定する。区切り応答の作り直しの中心 | **Created(2026-10-16)**。アーカイブ 732 か所で判定済み、ユーザーの流し読み待ち |
+| [speak-now/](speak-now/_map.md) | 会話から待機・相槌・応答・自発・画面を見るタイミングを選ぶ | 11/29、配信の36場面で判定文を比較し、全口数にD案を実装。Discordは従来の問いと5択を使う。[送信文面の検証](../implementation/reviews/stream-partner-interjections.md) |
 | [comment-guard/](comment-guard/_map.md) | YouTube コメントを LLM に入れる前に悪意あるもの(乗っ取り・誹謗中傷・荒らし)を弾く | **Created(2026-10-16)**。テスト用コメント集で v1/v2 実施。4 択(具体化)+ 乗っ取り単独の predicate の併用で乗っ取り 8/8 |
 | [comment-react/](comment-react/_map.md) | 判定を通ったコメントに、チャッピーが反応するかを判定する(speak-now のコメント版)。忙しい間のコメントは「見逃す / あとで拾う」の切り替え | **Created(2026-10-16)**。チャット履歴 27 件で実験、ほぼ全部に反応・性格の効きは小さい |
 

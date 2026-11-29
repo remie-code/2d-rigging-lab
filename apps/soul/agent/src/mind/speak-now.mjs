@@ -9,10 +9,9 @@
  * だけがあり、この部品は scheduler を知らない（結線は cockpit-server）。
  *
  * ── 判定（合意 §1）────────────────────────────────────────────────────────
- *  - 問い C（scripts/probe-decisions-speak-now.mjs の `QUESTIONS.c`）の頭に、口数モードに対応した
- *    性格の 1 文（同 `PERSONAS`）を付ける。{名前} は今の頭の identity（チャッピー / コーディ）。
- *  - 選択肢 v2（同 `CHOICES_V2`）。名前は identity に合わせて差し込む。その後ろに「画面を見る」（look）を足す
- *    （discussion/ai-cohost/decisions/speak-now/experiments/04-look-request.md・e2・2026-10-22 採用）。チャッピーの目は
+ *  - 配信の問いと待機・相槌の説明は experiments/05-stream-partner-interjections.md の D 案。問いに今のロール名を入れ、
+ *    口数に対応する性格の 1 文を末尾に付ける。
+ *  - 5 択の最後は「画面を見る」（discussion/ai-cohost/decisions/speak-now/experiments/04-look-request.md・e2）。チャッピーの目は
  *    発火したときにだけ画面を撮るので、「画面見て」に応えるには発火が要る。説明は「今の画面を見てから反応する。」
  *    だけで、事情の一文やキーワードのルールは足さない。
  *  - 入力: 直前の完了した 3 分間と現在の分の会話（「配信者: …」「{名前}: …」）。行数の上限なし。視聴者コメントは入れない。
@@ -81,11 +80,11 @@ export const SPEAK_NOW_BACKCHANNEL_INSTRUCTION = "今は配信者の話に相槌
 export const SPEAK_NOW_BACKCHANNEL_MIN_INTERVAL_MS = 8_000;
 
 /**
- * 問い C（probe の QUESTIONS.c の「チャッピー」を {名前} にしたもの）。
+ * 配信の相方としての問い（D 案）。
  * @param {string} name
  */
 export function speakNowQuestion(name) {
-  return `ゲーム配信で配信者の隣にいるサポート役の AI Tuber「${name}」として、配信者の発言をここまで聞いた今、どう反応するのが自然か？ 配信者の話がまだ途中なら待ち、話し終えていればどう反応するかを選ぶ。`;
+  return `ゲーム配信を隣で一緒に遊んでいる相方「${name}」として、今この瞬間に自然に口から出そうなひと言はある？ 戦況が動き、チャンスをつかむ瞬間や思いがけない技に出会った瞬間は、相手から話を振られる前に声が重なるもの。そういう瞬間は間を逃さず合いの手を。見慣れた手順を追う声や言いかけはそのまま聞こう。`;
 }
 
 /**
@@ -93,48 +92,53 @@ export function speakNowQuestion(name) {
  * 未知の mode は normal（fire-scheduler の「未知値は normal」と同じ規律）。
  * @param {string | null | undefined} verbosity  quiet / normal / chatty
  * @param {string} name
+ * @param {string} [normalLine] 配信の発話判定では D 案の「ふつう」を使う。
  */
-export function speakNowPersonaLine(verbosity, name) {
+export function speakNowPersonaLine(verbosity, name, normalLine = `${name}はふつうの相方で、話を振られたら答え、ときどき自分からも感想を言う。`) {
   switch (verbosity) {
     case "quiet":
       return `${name}は聞き役に徹する控えめな性格で、自分から話すのは本当に言いたいことがあるときだけ。`;
     case "chatty":
       return `${name}は話好きなおしゃべりな性格で、思ったことはすぐ口に出し、自分からどんどん話題を出す。`;
     default:
-      return `${name}はふつうの相方で、話を振られたら答え、ときどき自分からも感想を言う。`;
+      return normalLine;
   }
 }
 
 /**
- * 判定の問い（性格の 1 文 + 問い C）。
+ * 配信の問いの末尾に口数に合う性格を続ける。
  * @param {{ name: string; verbosity?: string | null }} p
  */
 export function buildSpeakNowInstructions({ name, verbosity }) {
-  return `${speakNowPersonaLine(verbosity, name)} ${speakNowQuestion(name)}`;
+  const persona = speakNowPersonaLine(verbosity, name, "ふつうの口数で、問いかけには答え、自分の感想もときどき話す。");
+  return `${speakNowQuestion(name)} ${persona}`;
 }
 
 /**
- * 選択肢 v2（probe の CHOICES_V2 の「チャッピー」を {名前} にしたもの）+ 後ろに「画面を見る」（04-look-request.md の e2）。
- * @param {string} name
+ * 5 択の順序と、自発・画面を見るの説明は両会場で共通。
+ * @param {{ wait: string; backchannel: string; respond: string }} descriptions
  * @returns {Array<{ value: "wait" | "backchannel" | "respond" | "initiate" | "look"; description: string }>}
  */
-export function buildSpeakNowChoices(name) {
+function speakNowChoices({ wait, backchannel, respond }) {
   return [
-    {
-      value: "wait",
-      description: `待つ: 何もしない。配信者がまだ話しそう（言いかけ・考え中・「えーと」の途中）なときや、${name}に向けた発言ではない（独り言・ゲームへの悪態・読み上げ・視聴者への説明）とき。`
-    },
-    { value: "backchannel", description: "相槌を打つ: 聞いているサインだけ返す（「うん」「へー」「なるほど」）。話の主導権は取らない。" },
-    {
-      value: "respond",
-      description: "応答する: 配信者の発言に答える必要がある（質問された・話を振られた・同意や意見を求められた）ので、ちゃんと返事をする。"
-    },
+    { value: "wait", description: wait },
+    { value: "backchannel", description: backchannel },
+    { value: "respond", description: respond },
     {
       value: "initiate",
       description: "自発的に話す: 答える必要はないが、自分から言いたいことがある（感想・ツッコミ・補足・話題）ので話し始める。"
     },
     { value: "look", description: "画面を見る: 今の画面を見てから反応する。" }
   ];
+}
+
+/** 配信向けの選択肢。@param {string} _name */
+export function buildSpeakNowChoices(_name) {
+  return speakNowChoices({
+    wait: "待つ: 言いかけの続きや考えを聞きたい。いつもの操作を淡々と進めていて、今は一緒に見守るのが自然。",
+    backchannel: "相槌・合いの手: その瞬間に相手と気持ちを合わせる。好機に勢いをつける、危うさに息をのむ、意外なことに一緒に驚く。短い声を重ねたらすぐ相手に返す。",
+    respond: "応答する: 配信者の発言に答える必要がある（質問された・話を振られた・同意や意見を求められた）ので、ちゃんと返事をする。"
+  });
 }
 
 /**
@@ -185,7 +189,7 @@ export function buildSpeakNowInput(entries, { nowMs, soulName, windowMs = SPEAK_
  * }} SpeakNowQuestions
  *   speak-now の問いの組（Discord モード Domain C・discord-mode.md §8 の b）。
  *   - hostLabel: 判定の入力の you の行のラベル（配信は「配信者」）。buildInput に渡る。
- *   - buildInstructions: 判定の問い（性格の 1 文 + 問い）。
+ *   - buildInstructions: 会場の問いと性格の 1 文。
  *   - buildChoices: 選択肢（value は wait / backchannel / respond / initiate / look。発火するかは value で決まる）。
  *   - buildInput: 転写 → 判定の入力（空文字なら判定しない）。
  *   - backchannelInstruction: 相槌の発火で、その 1 回だけ ask の先頭に付ける内部指示（結線層が使う）。
@@ -205,9 +209,7 @@ export const SPEAK_NOW_QUESTION_KEYS = Object.freeze(["hostLabel", "buildInstruc
 
 // ── Discord の問いの組（Discord モード Domain F・discord-mode.md §8・scope §22「誰かが話したあと、今しゃべるか」）────────────
 //  体験の口の判定の組 judgeSet.speakNow に置く（src/discord/discord-experience.mjs）。配信の問いの組は変えない。
-//  - 性格の 1 文（speakNowPersonaLine）・相槌 / 自発 / 画面を見るの選択肢の説明・入力の整形（buildSpeakNowInput）は配信と共有する
-//    （書きっぷりを 1 か所に置く）。替えるのは「配信者」「配信」の語が入っている所だけ（問い・待つ・応答の説明・you の行のラベル・
-//    相槌の内部指示）。
+//  - 通話の問いの先頭に従来の性格文を付け、待機・相槌・応答には通話の説明を使う。
 //  - 選択肢の値は配信と同じ 5 つ（待つ / 相槌 / 応答 / 自発 / 画面を見る）。発火するかは値で決まる（部品が持つ）。
 //  - 名前を呼ばれたかどうかは判定が文脈から見る（器の側で名前の照合をして判定を飛ばさない・scope §23）。
 //  - コメント反応は Discord では作らない（問いの組も無い）。
@@ -219,7 +221,7 @@ export const DISCORD_SPEAK_NOW_HOST_LABEL = "参加者";
 export const DISCORD_SPEAK_NOW_BACKCHANNEL_INSTRUCTION = "今は通話の相手の話に相槌を打つタイミング。";
 
 /**
- * Discord の問い（配信の speakNowQuestion の「ゲーム配信で配信者の隣にいる…」を通話の場にしたもの）。
+ * Discord の通話の参加者にどう応じるかを聞く。
  * @param {string} name
  */
 export function discordSpeakNowQuestion(name) {
@@ -227,7 +229,7 @@ export function discordSpeakNowQuestion(name) {
 }
 
 /**
- * Discord の判定の問い（性格の 1 文は配信と同じ + Discord の問い）。
+ * Discord の判定の問い（性格の 1 文 + Discord の問い）。
  * @param {{ name: string; verbosity?: string | null }} p
  */
 export function buildDiscordSpeakNowInstructions({ name, verbosity }) {
@@ -235,26 +237,15 @@ export function buildDiscordSpeakNowInstructions({ name, verbosity }) {
 }
 
 /**
- * Discord の選択肢（配信の選択肢 v2 + 画面を見る と同じ並び・同じ値。「配信者」の入る待つ・応答の説明だけを通話の語にする。
- * 待つには「参加者どうしのやりとり」を足し、通話に無い「視聴者への説明」を外す）。
+ * Discord の選択肢。待機の説明には現在のロール名を入れる。
  * @param {string} name
  * @returns {Array<{ value: "wait" | "backchannel" | "respond" | "initiate" | "look"; description: string }>}
  */
 export function buildDiscordSpeakNowChoices(name) {
-  return buildSpeakNowChoices(name).map((choice) => {
-    if (choice.value === "wait") {
-      return {
-        value: choice.value,
-        description: `待つ: 何もしない。参加者がまだ話しそう（言いかけ・考え中・「えーと」の途中）なときや、${name}に向けた発言ではない（独り言・参加者どうしのやりとり・ゲームへの悪態・読み上げ）とき。`
-      };
-    }
-    if (choice.value === "respond") {
-      return {
-        value: choice.value,
-        description: "応答する: 参加者の発言に答える必要がある（質問された・話を振られた・同意や意見を求められた）ので、ちゃんと返事をする。"
-      };
-    }
-    return choice;
+  return speakNowChoices({
+    wait: `待つ: 何もしない。参加者がまだ話しそう（言いかけ・考え中・「えーと」の途中）なときや、${name}に向けた発言ではない（独り言・参加者どうしのやりとり・ゲームへの悪態・読み上げ）とき。`,
+    backchannel: "相槌を打つ: 聞いているサインだけ返す（「うん」「へー」「なるほど」）。話の主導権は取らない。",
+    respond: "応答する: 参加者の発言に答える必要がある（質問された・話を振られた・同意や意見を求められた）ので、ちゃんと返事をする。"
   });
 }
 

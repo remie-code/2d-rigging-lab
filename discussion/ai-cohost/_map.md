@@ -101,5 +101,5 @@ AIのキャラクター・声・身体の設計を始める段階で `persona/` 
 | 配信間記憶の人間ゲート | 旧 stream-memory 方式は8月時点で未記録(957緑・6レーンPASS)。現行の思い出す流れは10/25合格。整理役の残る確認は [memory/_map.md](memory/_map.md) から人間ゲート §3cへ |
 | persona / S9 相槌の声 | **未着手**。自己名「コーディ」は実装済み。声・人格の確定時期をユーザーが決め、身体はmodel-authoringへ渡す |
 | 役割別userData分離・ポート割当の具体方式 | **解決: プロファイルスロット方式+スロットごと自動採番(2026-07-10)**([implementation/orchestration/c1-wave-plan.md](implementation/orchestration/c1-wave-plan.md) Status) |
-| **話し始めの判定(区切り応答・呼びかけ)の全面改定** | 未着手。ユーザー構想(2026-10-16)。ElevenLabs 選択時に区切り応答がほぼ出ない既知の影響を含めて扱う([implementation/screens/cockpit-stt-selection.md](implementation/screens/cockpit-stt-selection.md) §7)。Decisions API の「今喋るべきか」([decisions/_map.md](decisions/_map.md) speak-now)と関連 |
+| **話し始めの判定と配信の合いの手** | 発話判定は配信・Discordで運用中。戦闘の好機や驚きに相方が声を重ねるD案を配信の全口数に実装し、実配信で反応の改善を確認。[発話判定の地図](decisions/speak-now/_map.md) |
 | **監視条件(常設)**: S2S級応答+カスタムキャラ声+外部アバター同期面の三点が揃った製品の出現でS2S再評価 | 監視中([research/gpt-live-impact-2026-07.md](research/gpt-live-impact-2026-07.md) §4。GPT-Live/Gemini Liveは三点未達で採用転換なし) |
