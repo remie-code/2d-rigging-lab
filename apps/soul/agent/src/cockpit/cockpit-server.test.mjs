@@ -4914,8 +4914,8 @@ test("cockpit speak-now: you の転写で判定 → 自発なら fire({vision:pr
     assert.equal(h.fakeJudge.calls.length, 1);
     const req = h.fakeJudge.calls[0].request;
     assert.equal(req.input, "チャッピー: うんうん\n配信者: チャッピー、これどう思う？");
-    assert.match(req.instructions, /^チャッピーはふつうの相方で/);
-    assert.match(req.instructions, /AI Tuber「チャッピー」として/);
+    assert.match(req.instructions, /相方「チャッピー」として/);
+    assert.ok(req.instructions.endsWith("ふつうの口数で、問いかけには答え、自分の感想もときどき話す。"));
 
     h.fakeJudge.calls[0].resolve(judgeResult("initiate", 0.45));
     const row = await h.sse.waitFor((e) => e.event === "selfFire" && e.data.kind === "speak-now-judgment");
@@ -4956,7 +4956,7 @@ test("cockpit speak-now: 口数は問いの性格の 1 文にだけ効く（POST
     await postJson(`${h.url}/api/verbosity`, { mode: "chatty" });
     await postJson(`${h.url}/api/stream/start`, { device: "Mic" });
     h.fakePipe.record.buffer.append({ startMs: 0, endMs: 900, text: "なんか言って" });
-    assert.match(h.fakeJudge.calls[0].request.instructions, /^チャッピーは話好きなおしゃべりな性格/);
+    assert.ok(h.fakeJudge.calls[0].request.instructions.endsWith("チャッピーは話好きなおしゃべりな性格で、思ったことはすぐ口に出し、自分からどんどん話題を出す。"));
   } finally {
     h.sse.close();
     await h.server.close();

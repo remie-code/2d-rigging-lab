@@ -1,7 +1,6 @@
 // @ts-check
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 
 import {
   createSpeakNowController,
@@ -70,29 +69,14 @@ function makeHarness(over = {}) {
 
 // ── 問い・選択肢・入力（合意 §1）────────────────────────────────────────────
 
-test("問い・性格・選択肢は probe（問い C・PERSONAS・CHOICES_V2）の「チャッピー」を名前に差し替えたもの + 後ろに画面を見る", () => {
-  const probe = readFileSync(new URL("../../scripts/probe-decisions-speak-now.mjs", import.meta.url), "utf8");
-  assert.ok(probe.includes(speakNowQuestion("チャッピー")), "問い C");
-  for (const mode of ["quiet", "normal", "chatty"]) {
-    assert.ok(probe.includes(speakNowPersonaLine(mode, "チャッピー")), `PERSONAS.${mode}`);
-  }
-  // v2 の 4 つは probe のまま。画面を見る（look）は experiments/04-look-request.md の e2 で後ろに足した（probe には無い）。
-  for (const c of buildSpeakNowChoices("チャッピー").slice(0, 4)) {
-    assert.ok(probe.includes(c.description), `CHOICES_V2 ${c.value}`);
-  }
-  assert.deepEqual(buildSpeakNowChoices("コーディ").map((c) => c.value), ["wait", "backchannel", "respond", "initiate", "look"]);
-  assert.deepEqual(buildSpeakNowChoices("コーディ")[4], { value: "look", description: "画面を見る: 今の画面を見てから反応する。" });
-  assert.match(buildSpeakNowChoices("コーディ")[0].description, /コーディに向けた発言ではない/);
-});
-
-test("buildSpeakNowInstructions: 性格の 1 文（口数）+ 問い C・名前は identity・未知の口数は normal", () => {
+test("buildSpeakNowInstructions: 相方の名前を問いに入れ、性格を末尾に続ける・未知の口数は normal", () => {
   const s = buildSpeakNowInstructions({ name: "コーディ", verbosity: "chatty" });
-  assert.equal(s, `${speakNowPersonaLine("chatty", "コーディ")} ${speakNowQuestion("コーディ")}`);
-  assert.match(s, /^コーディは話好きなおしゃべりな性格/);
-  assert.match(s, /AI Tuber「コーディ」として/);
-  assert.match(s, /配信者の話がまだ途中なら待ち、話し終えていればどう反応するかを選ぶ。$/);
-  assert.equal(speakNowPersonaLine("bogus", "X"), speakNowPersonaLine("normal", "X"));
-  assert.match(speakNowPersonaLine("quiet", "チャッピー"), /^チャッピーは聞き役に徹する/);
+  assert.equal(s, `${speakNowQuestion("コーディ")} ${speakNowPersonaLine("chatty", "コーディ")}`);
+  assert.match(s, /相方「コーディ」として/);
+  const normal = buildSpeakNowInstructions({ name: "コーディ", verbosity: "normal" });
+  for (const verbosity of [undefined, null, "bogus"]) {
+    assert.equal(buildSpeakNowInstructions({ name: "コーディ", verbosity }), normal);
+  }
 });
 
 test("buildSpeakNowInput: 直近 3 分の you/soul を「配信者: …」「{名前}: …」で並べる・viewer と空行は入れない・行数上限なし", () => {

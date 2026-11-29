@@ -24,6 +24,7 @@
 
 | Path | Content |
 |---|---|
+| [experiments/05-stream-partner-interjections.md](experiments/05-stream-partner-interjections.md) | 11/28の連続待機、36場面の判定文・口数比較、配信全口数に採用したD案の文面。[製品が送る文面とキャッシュの検証](../../implementation/reviews/stream-partner-interjections.md) |
 | [integration.md](integration.md) | 操縦席に組み込む合意(判定・動き・タイミング・既存発火との関係・見せ方)。context-check 済み、Gnome に委任予定 |
 | [backchannel.md](backchannel.md) | 判定が相槌のときも、画面を見て(2026-10-17 改め)・「相槌のタイミング」とだけ伝えて喋らせる。相槌どうし 8 秒の間隔、相槌のあとは再判定しない |
 | [experiments/01-archive-replay.md](experiments/01-archive-replay.md) | 実際の共演配信(約57分)をバッチで起こし直し、配信者の発言の区切り 732 か所で判定。話す 53 / 相槌 368 / 待つ 311 / 見送る 0 |
@@ -33,7 +34,7 @@
 
 ## 3. Next Actions
 
-1. [integration.md](integration.md) に従って Gnome に実装を委任し、ユーザーが操縦席で試す。
+1. D案で運用を継続。配信者から5時間近い実配信で反応が良くなったとの報告あり。[実配信の結果](../../implementation/orchestration/stream-partner-interjections-wave-plan.md)・[D案の比較](experiments/05-stream-partner-interjections.md)
 
 ## 4. Unresolved Questions
 
