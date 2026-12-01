@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "ask",
-  "description": "問いかける",
+  "description": "相方に問いかける。相方の考えや経験を聞きたいとき、相方に顔を向けて返事を待つ。",
   "targets": {
     "partner": "ask"
   },

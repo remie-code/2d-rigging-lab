@@ -50,12 +50,12 @@ function fixture() {
 }
 
 describe("speech motion distribution assets", () => {
-  it("resolves 54 adopted pairs from 13 sources with 35 selectable performances", async () => {
-    expect(await readdir(join(profile, "speech-motions"))).toHaveLength(13);
-    expect(snapshot.catalog.pairs).toHaveLength(54);
-    expect(Object.keys(snapshot.catalog.performances)).toHaveLength(35);
+  it("resolves the adopted pairs from the distributed sources", async () => {
+    expect(await readdir(join(profile, "speech-motions"))).toHaveLength(15);
+    expect(snapshot.catalog.pairs).toHaveLength(63);
+    expect(Object.keys(snapshot.catalog.performances)).toHaveLength(44);
     expect(new Set(snapshot.catalog.pairs.map(({ performanceId, attentionTargetId }) =>
-      clipFor(performanceId, attentionTargetId))).size).toBe(42);
+      clipFor(performanceId, attentionTargetId))).size).toBe(52);
     expect(parseSpeechMotionRequest({ ...key, op: "play", presetId: "receive" }, undefined, snapshot)).toBeNull();
   });
 
@@ -76,7 +76,7 @@ describe("speech motion distribution assets", () => {
     const entries = selectionIds.map((id) => archive.definitions[id]!);
     const { sha256 } = entries[0]!;
     expect(entries).toEqual(selectionIds.map(() => ({ sha256, status: "saved" })));
-    expect(await readdir(archive.directory)).toHaveLength(13);
+    expect(await readdir(archive.directory)).toHaveLength(15);
     const content = await readFile(join(archive.directory, sha256 + ".json"), "utf8");
     expect(createHash("sha256").update(content).digest("hex")).toBe(sha256);
     expect(JSON.parse(content)).toEqual(searchAsset);
@@ -107,7 +107,9 @@ describe("speech motion distribution assets", () => {
       expected.set(clipId, clip);
       const performanceId = `surprise-nuances--${key}`;
       expect(snapshot.catalog.pairs.filter(pair => pair.performanceId === performanceId))
-        .toEqual(["game", "viewers"].map(attentionTargetId => ({ performanceId, attentionTargetId, clipId })));
+        .toEqual(["game", "viewers"].map(attentionTargetId => ({
+          performanceId, attentionTargetId, clipId: key === "notice" && attentionTargetId === "game" ? "notice-scale" : clipId
+        })));
     }
     const gameSmiles: Record<string, MotionClip> = JSON.parse(
       await readFile(new URL("game-smiles-2026-11-22/clips.json", experiments), "utf8"));
@@ -140,6 +142,35 @@ describe("speech motion distribution assets", () => {
       expect(snapshot.catalog.pairs.filter(pair => pair.performanceId === performanceId))
         .toEqual([{ performanceId, attentionTargetId: "game", clipId }]);
     }
+    const decemberStudies: { id: string, target: string, clip: MotionClip }[] = JSON.parse(await readFile(
+      new URL("speech-motion-nuances-2026-12-01/studies.json", experiments), "utf8"));
+    const adopted: Record<string, [string, string]> = {
+      "smile-bloom": ["smile-nuances--bloom", "smile-bloom"],
+      "smile-empathy": ["smile-nuances--empathy", "smile-empathy"],
+      "smile-watch": ["smile-nuances--soft", "game-fond"],
+      "notice-spot": ["surprise-nuances--spot", "notice-spot"],
+      "notice-verify": ["surprise-nuances--verify", "notice-verify"],
+      "notice-scale": ["surprise-nuances--notice", "notice-scale"],
+      "interest-near": ["interest", "game-curiosity-v1"],
+      "interest-await": ["interest-nuances--await", "interest-await"],
+      "interest-listen": ["interest-nuances--listen", "interest-listen"]
+    };
+    expect(decemberStudies.map(s => s.id).sort()).toEqual(Object.keys(adopted).sort());
+    for (const study of decemberStudies) {
+      const [performanceId, clipId] = adopted[study.id]!;
+      expected.set(clipId, study.clip);
+      expect(snapshot.catalog.pairs).toContainEqual({ performanceId, attentionTargetId: study.target, clipId });
+    }
+    const screenQuestions: { id: string, clip: MotionClip }[] = JSON.parse(await readFile(
+      new URL("game-screen-questions-2026-12-01/studies.json", experiments), "utf8"));
+    for (const { id, clip } of screenQuestions) {
+      const clipId = `game-ask-${id}`;
+      expected.set(clipId, clip);
+      expect(snapshot.catalog.pairs).toContainEqual({
+        performanceId: `ask-nuances--${id}`, attentionTargetId: "game", clipId
+      });
+    }
+    expect(clipFor("ask", "partner")).toEqual(expected.get("ask"));
     expect(new Set(snapshot.catalog.pairs.map(p => p.clipId))).toEqual(new Set(expected.keys()));
     for (const { performanceId, attentionTargetId, clipId } of snapshot.catalog.pairs) {
       const original = expected.get(clipId!)!;
