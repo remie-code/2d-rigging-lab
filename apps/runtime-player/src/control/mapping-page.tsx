@@ -363,7 +363,7 @@ function BodyMappingSlotRow({
           onUpdateSlot={onUpdateSlot}
         />
       ) : (
-        <BodyXControls
+        <SingleAxisBodyControls
           slot={slot}
           onUpdateSlot={onUpdateSlot}
         />
@@ -398,7 +398,7 @@ function EnabledToggle({
   );
 }
 
-function BodyXControls({
+function SingleAxisBodyControls({
   slot,
   onUpdateSlot
 }: {

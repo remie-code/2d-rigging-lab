@@ -13,6 +13,7 @@ import {
   type SemanticSlotDefinition
 } from "./semantic-slot-definitions";
 import type { RuntimePlayerBodyFollowState } from "./body-follow-state";
+import { normalizeInputProfileHeadPositionDepth } from "../input-profiles/input-profile-head-position-normalization";
 import { resolveSemanticSlotParameterValues } from "./headless-slot-resolver";
 import {
   defaultVowelReferenceVectors,
@@ -193,6 +194,15 @@ function computeSlotActivation(input: {
       );
     case "mouth-vowel":
       return computeVowelActivation(input);
+    case "body-y": {
+      const depth = normalizeInputProfileHeadPositionDepth({
+        current: input.trackingFrame.head.positionRaw,
+        sessionNeutral: input.sessionNeutral,
+        calibration: input.calibration.headPositionRaw
+      });
+      // Lean forward on the negative side of Body Y. Receding rests at neutral.
+      return depth === null ? null : -Math.max(0, depth);
+    }
     case "body-z":
       return computeBodyZNormalized(input);
   }

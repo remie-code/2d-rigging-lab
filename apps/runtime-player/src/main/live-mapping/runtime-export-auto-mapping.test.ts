@@ -46,6 +46,11 @@ describe("Runtime Player auto mapping", () => {
           min: -10,
           max: 10
         }),
+        createParameter("param_body_angle_y", "Body Angle Y", "body.angle.y", {
+          semanticRole: "body",
+          min: -10,
+          max: 10
+        }),
         createParameter("param_body_angle_z", "Body Angle Z", "body.angle.z", {
           semanticRole: "body",
           min: -10,
@@ -54,7 +59,7 @@ describe("Runtime Player auto mapping", () => {
       ]
     }));
 
-    expect(slots).toHaveLength(16);
+    expect(slots).toHaveLength(17);
     expect(slots.map((slot) => [slot.slotId, slot.target?.parameterId])).toEqual([
       ["head-horizontal", "param_face_angle_x"],
       ["head-vertical", "param_face_angle_y"],
@@ -73,6 +78,7 @@ describe("Runtime Player auto mapping", () => {
       ["mouth-vowel-e", undefined],
       ["mouth-vowel-o", undefined],
       ["body-x", "param_body_angle_x"],
+      ["body-y", "param_body_angle_y"],
       ["body-z", "param_body_angle_z"]
     ]);
     expect(slots.find((slot) => slot.slotId === "eye-blink-left")).toMatchObject({

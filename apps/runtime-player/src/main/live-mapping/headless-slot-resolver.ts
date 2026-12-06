@@ -17,7 +17,7 @@ import {
  * the slot's sourceKind and mirrors the exact scalar the tracking path already
  * feeds into the transform stage:
  *  - weight slots (blink-left/right, mouth-open, mouth-smile): activation in 0..1
- *  - centered slots (head-centered, gaze-centered, body-x, body-z): normalized in -1..1
+ *  - centered slots (head-centered, gaze-centered, body-x/y/z): normalized in -1..1
  *  - mouth-vowel: the pre-blended activation (s × normalized per-vowel weight)
  *
  * A `null`/`undefined`/non-finite scalar, a disabled slot, or a slot with no
@@ -110,6 +110,7 @@ function resolveSlotValue(input: {
         activation: input.activation
       });
     case "body-x":
+    case "body-y":
       return applyBodySmoothing(
         input.slot,
         createCenteredTargetValue({

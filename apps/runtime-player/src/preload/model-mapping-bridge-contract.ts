@@ -14,6 +14,7 @@ export const runtimePlayerMappingSlotIds = [
   "mouth-vowel-e",
   "mouth-vowel-o",
   "body-x",
+  "body-y",
   "body-z"
 ] as const;
 

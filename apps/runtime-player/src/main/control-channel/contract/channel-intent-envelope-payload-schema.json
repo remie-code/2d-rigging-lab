@@ -26,6 +26,7 @@
         "mouth-vowel-e",
         "mouth-vowel-o",
         "body-x",
+        "body-y",
         "body-z"
       ]
     },
@@ -53,6 +54,7 @@
     "head-centered": { "min": -1, "max": 1 },
     "gaze-centered": { "min": -1, "max": 1 },
     "body-x": { "min": -1, "max": 1 },
+    "body-y": { "min": -1, "max": 1 },
     "body-z": { "min": -1, "max": 1 },
     "blink-left": { "min": 0, "max": 1 },
     "blink-right": { "min": 0, "max": 1 },

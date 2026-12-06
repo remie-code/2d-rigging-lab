@@ -18,6 +18,7 @@ export type SemanticSlotSourceKind =
   | "mouth-smile"
   | "mouth-vowel"
   | "body-x"
+  | "body-y"
   | "body-z";
 
 export type SemanticSlotDefinition = {
@@ -200,6 +201,17 @@ export const semanticSlotDefinitions: readonly SemanticSlotDefinition[] = [
     defaultStrength: 0.35,
     defaultSmoothing: 0.75,
     fallbackPositiveSign: sign("y", -1)
+  },
+  {
+    slotId: "body-y",
+    label: "Body Y",
+    group: "body",
+    targetAliases: ["body.angle.y", "param_body_angle_y"],
+    targetDisplayName: "Body Angle Y",
+    sourceKind: "body-y",
+    defaultInvert: false,
+    defaultStrength: 1,
+    defaultSmoothing: 0.75
   },
   {
     slotId: "body-z",

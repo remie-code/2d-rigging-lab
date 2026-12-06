@@ -428,6 +428,7 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     await event("started", nodFirstId);
     expect(await traceMotion(0)).toMatchObject({ kind: "accepted", playbackId: nodFirstId });
     const nodPose = tick(360).param_face_angle_y;
+    if (nodPose === undefined) throw new Error("Expected the receive motion to drive Face Angle Y.");
     expect(nodPose).toBeCloseTo(authored("receive", "partner", "param_face_angle_y", 360));
     await event("ended", nodFirstId);
     const nodSecondId = await job();
