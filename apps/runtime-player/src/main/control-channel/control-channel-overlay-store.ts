@@ -21,7 +21,7 @@
  *    START source: a new intent's `startValue = prevResolved[slot]` so every
  *    transition begins from the current effective value (連続性原則 3.1). §4 の START.
  *
- * There are at most 16 semantic slots, so the map is naturally bounded; a new
+ * The set of semantic slots bounds the size of this map; a new
  * intent for the same slotId overwrites the previous curve (re-attack, not stacking).
  *
  * C6 Domain A adds a SECOND kind of entry alongside the per-slot curve map: a single

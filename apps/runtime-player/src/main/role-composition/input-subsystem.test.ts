@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { runtimePlayerMappingSlotIds } from "../../preload/model-mapping-bridge-contract";
 
 import { DEFAULT_PHYSIOLOGY_CONFIG, type PhysiologyConfig } from "../physiology";
 import { deriveStagePresenceStageMotionSettings } from "../presence/stage-presence-drive";
@@ -241,7 +242,7 @@ describe("Runtime Player input subsystem composition", () => {
     const startArg = harness.heart.start.mock.calls[0]?.[0];
     expect(startArg.payload.summary.packageId).toBe("pkg-x");
     expect(Array.isArray(startArg.slots)).toBe(true);
-    expect(startArg.slots.length).toBe(16); // all semantic slots (unmapped ⇒ silent)
+    expect(startArg.slots).toHaveLength(runtimePlayerMappingSlotIds.length);
     expect(typeof startArg.seed).toBe("number");
 
     // Unload stops the heart (timer disposed).

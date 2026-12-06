@@ -30,3 +30,4 @@
 | [player-wave22-plan.md](player-wave22-plan.md) | Domain A/final integration pass; real-device vowel gate pending | Runtime Player Wave22: Vowel Lipsync Mouth-Open Coupling v0. Evidence indexes: [../waves/wave22/](../waves/wave22/) and [../reviews/wave22/](../reviews/wave22/). |
 | [player-wave23-plan.md](player-wave23-plan.md) | Domain A/final integration pass; real-speech vowel gate pending | Runtime Player Wave23: Vowel Lipsync Shape Blend v0. Evidence indexes: [../waves/wave23/](../waves/wave23/) and [../reviews/wave23/](../reviews/wave23/). |
 | [runtime-player-wave-planning-conventions.md](runtime-player-wave-planning-conventions.md) | Active convention | Runtime Player wave final integration must update related docs to match agreed implementation facts |
+| [body-y-forward-lean-plan.md](body-y-forward-lean-plan.md) | 顔の接近による身の乗り出し | 遠近校正からBody Yへの割当、モデルとPlayerの配布、実機での見え方の確認。 |

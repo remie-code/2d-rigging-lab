@@ -9,7 +9,7 @@ import type { SemanticSlotSourceKind } from "../live-mapping/semantic-slot-defin
  * `slotValueOutOfRange` instead. It reads the same source-of-truth the resolver
  * clamps against; the resolver itself is untouched.
  *
- *  - centered slots (head-centered / gaze-centered / body-x / body-z): -1..1
+ *  - centered slots (head-centered / gaze-centered / body-x/y/z): -1..1
  *  - weight slots (blink-left / blink-right / mouth-open / mouth-smile): 0..1
  *  - mouth-vowel (pre-blended activation): 0..1
  */
@@ -26,6 +26,7 @@ export function semanticSlotNormalizedRange(
     case "head-centered":
     case "gaze-centered":
     case "body-x":
+    case "body-y":
     case "body-z":
       return { min: -1, max: 1 };
     case "blink-left":

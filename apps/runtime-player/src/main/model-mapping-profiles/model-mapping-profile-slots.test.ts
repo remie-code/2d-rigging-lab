@@ -15,13 +15,18 @@ import {
 } from "./model-mapping-profile-test-fixtures.test-support";
 
 describe("model mapping profile slot restore", () => {
-  it("restores Body Follow controls from a saved profile", () => {
-    const payload = createModelMappingProfileTestPayload();
+  it("restores saved Body Follow controls and auto-maps Body Y for legacy profiles", () => {
+    const payload = createModelMappingProfileTestPayload({
+      parameters: [
+        ...createModelMappingProfileTestPayload().artifacts.model.parameters,
+        createModelMappingProfileTestParameter("param_body_angle_y", "Body Angle Y", "body.angle.y")
+      ]
+    });
     const identity = createModelMappingRuntimeExportIdentity(payload);
     const autoSlots = createAutoMappingSlots(payload);
     const profile = createModelMappingProfileDocument({
       identity,
-      slots: autoSlots.map((slot) =>
+      slots: autoSlots.filter((slot) => slot.slotId !== "body-y").map((slot) =>
         slot.slotId === "body-z"
           ? {
               ...slot,
@@ -45,6 +50,13 @@ describe("model mapping profile slot restore", () => {
     });
 
     expect(restored.warningMessages).toEqual([]);
+    expect(restored.slots.find((slot) => slot.slotId === "body-y")).toMatchObject({
+      enabled: true,
+      target: { parameterId: "param_body_angle_y" },
+      strength: 1,
+      invert: false,
+      smoothing: 0.75
+    });
     expect(restored.slots.find((slot) => slot.slotId === "body-z")).toMatchObject({
       enabled: false,
       status: "disabled",
