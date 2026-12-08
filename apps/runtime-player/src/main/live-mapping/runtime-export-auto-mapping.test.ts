@@ -59,13 +59,14 @@ describe("Runtime Player auto mapping", () => {
       ]
     }));
 
-    expect(slots).toHaveLength(17);
+    expect(slots).toHaveLength(18);
     expect(slots.map((slot) => [slot.slotId, slot.target?.parameterId])).toEqual([
       ["head-horizontal", "param_face_angle_x"],
       ["head-vertical", "param_face_angle_y"],
       ["head-tilt", "param_face_angle_z"],
       ["eye-blink-left", "param_eye_left_open"],
       ["eye-blink-right", "param_eye_right_open"],
+      ["eye-smile", undefined],
       ["gaze-horizontal", "param_eyeball_x"],
       ["gaze-vertical", "param_eyeball_y"],
       ["mouth-open", "param_mouth_open"],
@@ -214,9 +215,7 @@ describe("Runtime Player auto mapping", () => {
       enabled: false,
       status: "missing-target"
     });
-    // 9 non-body semantic slots (head/eyes/mouth-open/mouth-smile) plus the 5
-    // vowel slots, which are also non-body (group=mouth) and unmapped here.
-    expect(slots.filter((slot) => slot.group !== "body")).toHaveLength(14);
+    expect(slots.filter((slot) => slot.group !== "body")).toHaveLength(15);
     expect(
       slots.filter((slot) => slot.slotId.startsWith("mouth-vowel"))
     ).toHaveLength(5);

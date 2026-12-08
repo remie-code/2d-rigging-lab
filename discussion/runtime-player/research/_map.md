@@ -6,6 +6,7 @@
 
 | Path | Status | Content |
 |---|---|---|
+| [closed-eye-smile-tracking.md](closed-eye-smile-tracking.md) | 実測・採用方針 | 配信者の口角でにっこり閉じ目を動かす根拠と実機で判断する点 |
 | [ifacialmocap-input-adapter-research.md](ifacialmocap-input-adapter-research.md) | Draft / initial research captured | iFacialMocapのUDP/TCP/VMC関連仕様、desktop host必要性、adapter設計含意 |
 | [body-y-forward-lean-tracking-evidence.md](body-y-forward-lean-tracking-evidence.md) | 2026-12-06 実装・実測調査 | 身を乗り出す Body Y の入力候補。実測7姿勢の頭の位置・回転、既存の距離校正と Stage 拡縮、モデルの負側キーを照合 |
 | [broadcast-capture-paths.md](broadcast-capture-paths.md) | Direction updated through Wave19; bounded cadence evidence recorded, product-confidence checks pending | OBS Browser Sourceをfixed primary broadcast pathとし、native Stage Windowはlocal preview/fallback、Spout2はBrowser Sourceのcritical failureまでdeferredとする方針。Wave10 suspension/resync境界とWave19 OBS/Chrome/Edge cadence observationを反映 |

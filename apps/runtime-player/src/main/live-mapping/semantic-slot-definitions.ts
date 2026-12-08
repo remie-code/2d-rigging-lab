@@ -94,6 +94,16 @@ export const semanticSlotDefinitions: readonly SemanticSlotDefinition[] = [
     defaultStrength: 1
   },
   {
+    slotId: "eye-smile",
+    label: "Eye smile",
+    group: "eyes",
+    targetAliases: ["param_shared_laughter"],
+    targetDisplayName: "Shared Laughter",
+    sourceKind: "mouth-smile",
+    defaultInvert: false,
+    defaultStrength: 1
+  },
+  {
     slotId: "gaze-horizontal",
     label: "Gaze horizontal",
     group: "eyes",
