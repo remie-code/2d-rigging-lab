@@ -4,6 +4,7 @@ export const runtimePlayerMappingSlotIds = [
   "head-tilt",
   "eye-blink-left",
   "eye-blink-right",
+  "eye-smile",
   "gaze-horizontal",
   "gaze-vertical",
   "mouth-open",

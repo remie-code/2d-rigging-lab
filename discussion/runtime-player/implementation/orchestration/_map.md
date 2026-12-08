@@ -6,6 +6,7 @@
 
 | Path | Status | Content |
 |---|---|---|
+| [closed-eye-smile-tracking-plan.md](closed-eye-smile-tracking-plan.md) | にっこり閉じ目のトラッキング | 既存の笑顔校正と目元の接続、普段のPlayerへの反映、配信サイズでの確認 |
 | [player-wave1-plan.md](player-wave1-plan.md) | Completed / final pass | Electron app shell, Control Window placeholder, Stage Window placeholder, no real runtime features |
 | [player-wave2-plan.md](player-wave2-plan.md) | Completed / final pass | Runtime Export directory load, validation, and static default-pose Stage rendering |
 | [player-wave3-plan.md](player-wave3-plan.md) | Completed / final pass | Runtime-core evaluated default pose rendering and session-local Stage pan/zoom/reset view |
