@@ -2,7 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { APP_SERVER_ARGS, MCP_CONFIG_READ_FAILED_WARNING, MODEL_LIST_FAILED_WARNING, SERVICE_TIERS, createCodexSession, mcpServerDisableOverrides, serviceTiersFromModelList, sweepCodexRollouts } from "./codex-session.mjs";
@@ -343,29 +344,70 @@ test("codex-session: untrusted and other-turn records cannot spoof or contaminat
 test("codex-session: vision remains image-first, localImage exists during turn, and caller mutation cannot alter accepted input", async () => {
   await withScratch(async (scratch) => {
     let capturedInput;
-    let imageExisted = false;
+    let imageContents;
     const harness = makeSpawnHarness(() => ({
       onTurn(request, api) {
         capturedInput = request.params.input;
-        imageExisted = existsSync(capturedInput[0].path);
+        imageContents = capturedInput.slice(0, 3).map((item) => readFileSync(item.path, "utf8"));
         successfulTurn(api, request, "見えたよ。");
       }
     }));
     const session = createTestSession(harness, scratch, { systemPrompt: "SYS" });
     const blocks = [
       { type: "image", source: { type: "base64", media_type: "image/png", data: Buffer.from("image-a").toString("base64") } },
+      { type: "image", source: { type: "base64", media_type: "image/jpeg", data: Buffer.from("image-b").toString("base64") } },
+      { type: "image", source: { type: "base64", media_type: "image/jpeg", data: Buffer.from("image-c").toString("base64") } },
       { type: "text", text: "元の質問" }
     ];
     const pending = session.ask(blocks);
     blocks[0].source.data = Buffer.from("mutated").toString("base64");
-    blocks[1].text = "変更後";
+    blocks[3].text = "変更後";
     await pending;
 
-    assert.equal(capturedInput[0].type, "localImage");
-    assert.equal(imageExisted, true);
-    assert.equal(capturedInput[1].text, "SYS\n\n元の質問");
-    assert.equal(existsSync(capturedInput[0].path), false);
+    assert.deepEqual(capturedInput.slice(0, 3).map((item) => item.type), ["localImage", "localImage", "localImage"]);
+    assert.deepEqual(imageContents, ["image-a", "image-b", "image-c"]);
+    assert.equal(capturedInput[3].text, "SYS\n\n元の質問");
+    assert.ok(capturedInput.slice(0, 3).every((item) => !existsSync(item.path)));
     await session.dispose();
+  });
+});
+
+test("codex-session: cleans up completed and partially written images if a later write fails", async (t) => {
+  await withScratch(async (scratch) => {
+    const harness = makeSpawnHarness(() => ({
+      onTurn(request, api) { successfulTurn(api, request, "見えたよ。"); }
+    }));
+    const session = createTestSession(harness, scratch);
+    const attempted = [];
+    const realWrite = fs.writeFileSync;
+    const write = t.mock.method(fs, "writeFileSync", (file, data, ...rest) => {
+      if (typeof file === "string" && path.basename(file).startsWith("image-")) {
+        attempted.push(file);
+        if (attempted.length === 2) {
+          realWrite(file, "partial");
+          throw new Error("fixture partial image write");
+        }
+      }
+      return realWrite(file, data, ...rest);
+    });
+    syncBuiltinESMExports();
+    try {
+      const frames = ["YQ==", "Yg==", "Yw=="].map((data) => ({
+        type: "image", source: { type: "base64", media_type: "image/jpeg", data }
+      }));
+      await assert.rejects(session.ask(frames), /fixture partial image write/);
+      assert.equal(attempted.length, 2);
+      assert.ok(attempted.every((file) => !existsSync(file)));
+      assert.equal(harness.turnRequests.length, 0);
+    } finally {
+      write.mock.restore();
+      syncBuiltinESMExports();
+    }
+    try {
+      assert.equal((await session.ask("再試行")).replyText, "見えたよ。");
+    } finally {
+      await session.dispose();
+    }
   });
 });
 

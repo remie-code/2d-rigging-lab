@@ -62,6 +62,7 @@ export function escapePsSingleQuoted(s) {
  * @param {number} [opts.maxSide]
  * @param {number} [opts.jpegQuality]
  * @param {boolean} [opts.includeWindowIdentity]
+ * @param {boolean} [opts.includeCaptureTimestamp]
  * @returns {string}
  */
 export function buildCaptureScriptText(title, opts = {}) {
@@ -107,6 +108,7 @@ export function buildCaptureScriptText(title, opts = {}) {
     "  $bitmap = New-Object System.Drawing.Bitmap $width, $height",
     "  $graphics = [System.Drawing.Graphics]::FromImage($bitmap)",
     "  $hdc = $graphics.GetHdc()",
+    ...(opts.includeCaptureTimestamp ? ["  $capturedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()"] : []),
     "  $printed = [EyesNative]::PrintWindow($hwnd, $hdc, 2)",
     "  $graphics.ReleaseHdc($hdc)",
     "  $graphics.Dispose()",
@@ -135,7 +137,8 @@ export function buildCaptureScriptText(title, opts = {}) {
     "  Write-Output $outW",
     "  Write-Output $outH",
     "  Write-Output $b64",
-    ...(opts.includeWindowIdentity ? ['  Write-Output "$($proc.Id):$($hwnd.ToInt64())"'] : []),
+    ...(opts.includeWindowIdentity || opts.includeCaptureTimestamp ? ['  Write-Output "$($proc.Id):$($hwnd.ToInt64())"'] : []),
+    ...(opts.includeCaptureTimestamp ? ["  Write-Output $capturedAtMs"] : []),
     "} catch {",
     "  Write-Output 'CAPTURE_FAIL'",
     "  Write-Output 'failed'",
@@ -148,7 +151,7 @@ export function buildCaptureScriptText(title, opts = {}) {
  * captureWindow の stdout を解釈する純関数（powershell を起動せずテストできる）。
  * @param {string} stdout
  * @returns {
- *   { jpegBase64: string; width: number; height: number; windowIdentity?: string } |
+ *   { jpegBase64: string; width: number; height: number; windowIdentity?: string; capturedAtMs?: number } |
  *   { error: { kind: "notFound"|"minimized"|"failed"; message: string } }
  * }
  */
@@ -175,7 +178,14 @@ export function parseCaptureStdout(stdout) {
       };
     }
     const windowIdentity = lines[4];
-    return { jpegBase64, width, height, ...(/^\d+:-?\d+$/.test(windowIdentity ?? "") ? { windowIdentity } : {}) };
+    const capturedAtMs = Number(lines[5]);
+    return {
+      jpegBase64,
+      width,
+      height,
+      ...(/^\d+:-?\d+$/.test(windowIdentity ?? "") ? { windowIdentity } : {}),
+      ...(Number.isSafeInteger(capturedAtMs) && capturedAtMs > 0 ? { capturedAtMs } : {})
+    };
   }
 
   if (lines[0] === "CAPTURE_FAIL") {
@@ -205,8 +215,9 @@ export function parseCaptureStdout(stdout) {
  * @param {*} [options.clearTimeoutImpl]
  * @param {AbortSignal} [options.signal]
  * @param {boolean} [options.includeWindowIdentity]
+ * @param {boolean} [options.includeCaptureTimestamp]
  * @returns {Promise<
- *   { jpegBase64: string; width: number; height: number; elapsedMs: number; windowIdentity?: string } |
+ *   { jpegBase64: string; width: number; height: number; elapsedMs: number; windowIdentity?: string; capturedAtMs?: number } |
  *   { error: { kind: "notFound"|"minimized"|"failed"|"timeout"|"aborted"; message: string } }
  * >}
  */
@@ -219,7 +230,8 @@ export async function captureWindow(title, options = {}) {
   const scriptText = buildCaptureScriptText(title, {
     maxSide: options.maxSide,
     jpegQuality: options.jpegQuality,
-    includeWindowIdentity: options.includeWindowIdentity
+    includeWindowIdentity: options.includeWindowIdentity,
+    includeCaptureTimestamp: options.includeCaptureTimestamp
   });
 
   const result = await runPowerShellScript(scriptText, {

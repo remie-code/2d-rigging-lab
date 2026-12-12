@@ -121,6 +121,7 @@ import {
   CONVERSATION_INSTRUCTION_BRAIN_IDS,
   resolveConversationInstructionProfile
 } from "../mind/fire-orchestrator.mjs";
+import { normalizeVisionHistorySettings } from "../eyes/vision-history.mjs";
 import { normalizeCompactThresholdTokens } from "../mind/context-compactor.mjs";
 import { normalizeLocalSttSettings } from "../ears/local-stt/local-stt-engines.mjs";
 
@@ -142,6 +143,8 @@ export const CONVERSATION_INSTRUCTIONS_SETTINGS_KEY = "conversationInstructions"
  *   getLastChannelUrl: () => string | null;
  *   setLastChannelUrl: (url: string | null) => void;
  *   getVisionTarget: () => string | null;
+ *   getVisionHistory: () => ReturnType<typeof normalizeVisionHistorySettings>;
+ *   setVisionHistory: (value: unknown) => void;
  *   setVisionTarget: (title: string | null) => void;
  *   getAudioDevice: () => string | null;
  *   setAudioDevice: (name: string | null) => void;
@@ -277,6 +280,13 @@ export function createFileSettingsStore(options = {}) {
     setLastChannelUrl(url) {
       writeMerged({ lastChannelUrl: url ?? null });
     },
+    getVisionHistory() {
+      return normalizeVisionHistorySettings(readAll().visionHistory);
+    },
+    setVisionHistory(value) {
+      writeMergedStrict({ visionHistory: normalizeVisionHistorySettings(value) });
+    },
+
     getVisionTarget() {
       return asStringOrNull(readAll().visionTarget);
     },

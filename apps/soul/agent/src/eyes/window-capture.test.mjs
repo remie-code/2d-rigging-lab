@@ -84,6 +84,17 @@ test("cancelling capture terminates the PowerShell child", async () => {
   assert.equal(killed, true);
 });
 
+test("vision capture records the window identity and the time at PrintWindow", () => {
+  const script = buildCaptureScriptText("Game", { includeCaptureTimestamp: true });
+  assert.ok(script.indexOf("$capturedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()") <
+    script.indexOf("$printed = [EyesNative]::PrintWindow"));
+  assert.match(script, /Write-Output \$capturedAtMs/);
+  const jpegBase64 = "A".repeat(200);
+  assert.deepEqual(parseCaptureStdout(`CAPTURE_OK\n2\n1\n${jpegBase64}\n42:123\n1000\n`), {
+    jpegBase64, width: 2, height: 1, windowIdentity: "42:123", capturedAtMs: 1000
+  });
+});
+
 test("parseCaptureStdout: notFound", () => {
   const parsed = parseCaptureStdout("CAPTURE_FAIL\nnotFound\nwindow not found: Foo\n");
   assert.deepEqual(parsed, { error: { kind: "notFound", message: "window not found: Foo" } });

@@ -74,6 +74,7 @@
 import { spawn } from "node:child_process";
 import { createCockpitAssets } from "./http/cockpit-assets.mjs";
 import { createCockpitHttpServer } from "./http/cockpit-http-server.mjs";
+import { boundVisionLogEvent } from "./view-logic/vision-log.mjs";
 import { createCockpitSse } from "./http/cockpit-sse.mjs";
 import { errMessage, readJsonBody, readJsonBodyStrict, sendJson } from "./http/http-messages.mjs";
 
@@ -88,6 +89,7 @@ import { createHaasSttPool } from "../ears/local-stt/haas-local-stt.mjs";
 import { resolveFfmpegPath } from "../ears/ffmpeg-capture.mjs";
 import { normalizeDevice } from "../cli/ears-cli.mjs";
 import { listWindows as defaultListWindows } from "../eyes/window-list.mjs";
+import { normalizeVisionHistorySettings } from "../eyes/vision-history.mjs";
 import { createGameDialogueOcrScheduler } from "../eyes/game-dialogue-ocr-scheduler.mjs";
 import { listAudioDevices as defaultListAudioDevices } from "../voice/audio-devices.mjs";
 import { createYouTubeComments } from "../chat/youtube-comments.mjs";
@@ -274,6 +276,7 @@ export function normalizeVenueExperience(kind, mouth) {
       return VENUE_CONNECTION_STATES.includes(value) ? value : null;
     },
     // Discord モード Domain I: 今いる VC の名前（snapshot の stream.vcName・文字列でなければ null・id は載せない）。
+    voiceChannelKey: () => mouth.voiceChannelKey?.() ?? null,
     voiceChannelName: () => {
       const value = typeof mouth.voiceChannelName === "function" ? mouth.voiceChannelName() : null;
       return typeof value === "string" && value.length > 0 ? value : null;
@@ -567,12 +570,15 @@ export function enumerateDevices(options = {}) {
  *   setLastChannelUrl: (url: string | null) => void;
  *   getStreamOcrEnabled: () => boolean;
  *   setStreamOcrEnabled: (enabled: boolean) => void;
+ *   getVisionHistory: () => ReturnType<typeof normalizeVisionHistorySettings>;
+ *   setVisionHistory: (value: unknown) => void;
  * }}
  */
 export function createInMemorySettingsStore(initialDevice = null, initialChannelUrl = null) {
   let lastDevice = initialDevice;
   let lastChannelUrl = initialChannelUrl;
   let streamOcrEnabled = true;
+  let visionHistory = normalizeVisionHistorySettings();
   return {
     getLastDevice: () => lastDevice,
     setLastDevice: (device) => {
@@ -582,6 +588,8 @@ export function createInMemorySettingsStore(initialDevice = null, initialChannel
     setLastChannelUrl: (url) => {
       lastChannelUrl = url;
     },
+    getVisionHistory: () => ({ ...visionHistory }),
+    setVisionHistory: (value) => { visionHistory = normalizeVisionHistorySettings(value); },
     getStreamOcrEnabled: () => streamOcrEnabled,
     setStreamOcrEnabled: (enabled) => {
       streamOcrEnabled = enabled;
@@ -618,7 +626,7 @@ const MAX_PORT_REROLLS = 50;
  *   許可サブツリー限定でこの配下だけを配る（既存 22 エンドポイント×13 SSE のワイヤ契約は不変・追加ルートのみ）。
  * @param {string} [options.inputFormat]    ffmpeg 入力フォーマット（既定 win32→dshow）。
  * @param {number} [options.transcriptHistory=DEFAULT_TRANSCRIPT_HISTORY]  状態に載せる直近転写件数。
- * @param {{ getLastDevice: () => any; setLastDevice: (d: any) => any; getStreamOcrEnabled?: () => boolean; setStreamOcrEnabled?: (enabled: boolean) => void }} [options.settingsStore]
+ * @param {{ getLastDevice: () => any; setLastDevice: (d: any) => any; getStreamOcrEnabled?: () => boolean; setStreamOcrEnabled?: (enabled: boolean) => void; getVisionHistory?: () => unknown; setVisionHistory?: (settings: unknown) => void }} [options.settingsStore]
  *   既定は in-memory。get/set は同期でも Promise でもよい（await する）。
  * @param {object} [options.pipelineOptions]  createEarPipeline へ渡す追加設定（whisper/segmenter/asr 等）。
  * @param {typeof createEarPipeline} [options.pipelineFactory]  テスト注入（既定 createEarPipeline）。
@@ -641,6 +649,7 @@ const MAX_PORT_REROLLS = 50;
  * @param {() => (object | null)} [options.visionTargetStatus]
  *   視覚発火の対象ウインドウの現況（`{ title: string | null }`）を返す。state snapshot に載せる。
  *   未注入なら visionTarget:null。
+ * @param {Pick<ReturnType<typeof import("../eyes/vision-history.mjs").createVisionHistory>, "setSource" | "stop">} [options.visionHistory]
  * @param {Parameters<typeof createGameDialogueOcrScheduler>[0] & { getTarget: () => string | null }} [options.gameDialogueOcr]
  * @param {(opts?: object) => Promise<{ windows: Array<{ pid: number; processName: string; title: string }> } | { error: { kind: string; message: string } }>} [options.listWindowsImpl]
  *   ウインドウ列挙の差し替え（テスト注入。既定は Domain A の `listWindows`・**実 PowerShell を起動する**）。
@@ -1045,6 +1054,35 @@ export function createCockpitServer(options = {}) {
   const transcriptHistory = options.transcriptHistory ?? DEFAULT_TRANSCRIPT_HISTORY;
   const settings = options.settingsStore ?? createInMemorySettingsStore();
   let ocrEnabled = settings.getStreamOcrEnabled?.() !== false;
+  let visionHistorySettings = normalizeVisionHistorySettings(settings.getVisionHistory?.());
+  let visionSourceKey = null;
+
+  function syncVisionHistory() {
+    if (!options.visionHistory) return;
+    const discord = venueExperience?.kind === "discord";
+    const connection = discord ? venueConnectionStatus() : null;
+    const singleCapture = connection === "disconnected";
+    const active = !closed && venueLifecycle.phase === "open" &&
+      (!discord || connection === "joined" || singleCapture);
+    const title = active
+      ? (discord ? discordVisionTitle() : visionTargetStatusImpl?.()?.title)
+      : null;
+    if (!title) {
+      if (visionSourceKey) options.visionHistory.stop();
+      visionSourceKey = null;
+      return;
+    }
+    const vc = discord ? venueExperience.voiceChannelKey() : null;
+    if (visionSourceKey?.generation !== venueLifecycle.generation ||
+        visionSourceKey.vc !== vc || visionSourceKey.connection !== connection) {
+      visionSourceKey = { generation: venueLifecycle.generation, vc, connection };
+    }
+    // Disconnected manual Fire already allows a fresh capture. Isolate it
+    // from both connections and keep its background sampler off.
+    options.visionHistory.setSource(visionSourceKey, title, singleCapture
+      ? { frameCount: 1, intervalMs: visionHistorySettings.intervalMs }
+      : visionHistorySettings);
+  }
   // SSE と設定 POST の応答が別の順で届いても、配信設定の新旧を比較できるようにする。
   let streamPrepRevision = Date.now();
   function streamOcrEnabled() {
@@ -1064,6 +1102,11 @@ export function createCockpitServer(options = {}) {
     const title = buffer && streamOcrEnabled() ? options.gameDialogueOcr?.getTarget() : null;
     gameDialogueOcr.setSource(buffer, title || null);
   }
+  function syncVisualSources() {
+    syncGameDialogueOcr();
+    syncVisionHistory();
+  }
+
   const onSetChannelUrl = options.onSetChannelUrl;
   const channelStatusImpl = options.channelStatus;
   const onSetVisionTarget = options.onSetVisionTarget;
@@ -1625,6 +1668,7 @@ export function createCockpitServer(options = {}) {
       // S3 追撃 domain-c: Channel の現況（Domain B が redact 済みで返す・未注入なら null）。
       channel: typeof channelStatusImpl === "function" ? (channelStatusImpl() ?? null) : null,
       // S5「目が開く」: 視覚発火の対象ウインドウの現況（未注入なら null）。
+      visionHistory: visionHistorySettings,
       visionTarget: typeof visionTargetStatusImpl === "function" ? (visionTargetStatusImpl() ?? null) : null,
       // S6「会話が続く」: 自発発火の現況（scheduler 未生成 = orchestrator 未注入なら null）。
       selfFire: fireScheduler ? { enabled: effectiveSelfFire() } : null,
@@ -2026,6 +2070,7 @@ export function createCockpitServer(options = {}) {
 
   /** 外から渡された体験の口の状態が変わった（snapshot を放送し直す）。 */
   function venueExperienceChanged() {
+    syncVisionHistory();
     if (!closed) broadcastState();
     deliverLocalTaskResult();
   }
@@ -3020,8 +3065,8 @@ export function createCockpitServer(options = {}) {
     },
     normalizeEntranceResult,
     nowImpl,
-    onOpened: syncGameDialogueOcr,
-    onClosing: syncGameDialogueOcr,
+    onOpened: syncVisualSources,
+    onClosing: syncVisualSources,
     openVenueTranscript,
     resolveVoiceKind(prepared) {
       if (prepared.voiceKind === "aivis" || prepared.voiceKind === "elevenlabs") return prepared.voiceKind;
@@ -3251,6 +3296,7 @@ export function createCockpitServer(options = {}) {
       return;
     }
     syncDiscordVenueEyes();
+    syncVisionHistory();
     sendJson(res, 200, { visionTarget: { title: typeof result.title === "string" ? result.title : null } });
   }
 
@@ -3564,6 +3610,7 @@ export function createCockpitServer(options = {}) {
       handleManualFire,
       handleWindows,
       handleVisionTarget,
+      handleVisionHistory,
       handleVisionFire,
       handleAudioDevices,
       handleAudioDevice,
@@ -3702,9 +3749,29 @@ export function createCockpitServer(options = {}) {
     // タイトル自体はここに保持/ログしない。フックへ橋渡しし、state は visionTargetStatus() だけを載せる
     // （責務境界: cockpit-server は永続化実体を知らない・Channel URL と同型）。
     await onSetVisionTarget(title);
-    syncGameDialogueOcr();
+    syncVisualSources();
     broadcastState();
     sendJson(res, 200, snapshot());
+  }
+
+  async function handleVisionHistory(req, res) {
+    if (req.method === "POST") {
+      if (!settings.setVisionHistory) return sendJson(res, 503, { error: "画面履歴を保存できない" });
+      const input = await readJsonBodyStrict(req);
+      if (!input.ok) {
+        return sendJson(res, 400, { error: "画面履歴の設定を読み取れない" });
+      }
+      const next = normalizeVisionHistorySettings(input.value);
+      try {
+        settings.setVisionHistory(next);
+      } catch {
+        return sendJson(res, 500, { error: "画面履歴を保存できない" });
+      }
+      visionHistorySettings = next;
+      syncVisionHistory();
+      broadcastState();
+    }
+    sendJson(res, 200, { visionHistory: visionHistorySettings });
   }
 
   async function handleVisionFire(req, res) {
@@ -4325,7 +4392,7 @@ export function createCockpitServer(options = {}) {
       onExpression: (info) => broadcast("expression", info),
       // S5「目が開く」: キャプチャ成功の「見た」事実（サムネ用 base64 込み）を SSE "visionCaptured" へ。
       // ディスクには一切書かない（notify-and-forget・domain-b.md §4-1 / domain-c.md §）。
-      onVisionCaptured: (info) => broadcast("visionCaptured", info),
+      onVisionCaptured: (info) => broadcast("visionCaptured", boundVisionLogEvent(info)),
       // askごとの usage（input_tokens 等・通常 Fire/視覚発火共通）を SSE "usage" へ（domain-b.md §4-2）。
       // 多頭化 Domain C: brain 札を additive で乗せる（broadcastSoulTranscript と同じ brainStatusImpl()
       // 読み取り・in-flight 切替時の近似は同節の注記のとおり）。
@@ -5034,7 +5101,7 @@ export function createCockpitServer(options = {}) {
     async close() {
       if (closed) return;
       closed = true;
-      syncGameDialogueOcr();
+      syncVisualSources();
       // CLI shutdown uses endStream before server teardown. If HTTP close is already
       // writing, let it finish before tearing down anything it may still use.
       if (venueLifecycle.phase === "closing") await endStreamForShutdown();

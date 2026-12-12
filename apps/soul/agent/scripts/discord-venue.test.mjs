@@ -16,7 +16,7 @@ import { createDiscordVenueCommands } from "./discord-venue.mjs";
 
 const exec = promisify(execFile);
 const fixture = fileURLToPath(new URL("../src/test-support/discord-remote-venue-fixture.mjs", import.meta.url));
-const target = ["--guild", "合成サーバー", "--vc", "出先のVC", "--role", "visitor", "--model", "codex-astra", "--chat", "資料"];
+const target = ["--guild", "合成サーバー", "--vc", "出先のVC", "--role", "visitor", "--model", "codex-63-astra", "--chat", "資料"];
 
 async function withPort(fn) {
   const guard = createServer();
@@ -104,10 +104,10 @@ test("separate calls own the same detached venue, reject other Cockpits, and ret
   id = opened.venueId;
   assert.equal(opened.status, "open");
   assert.equal(opened.stream.vcName, "出先のVC");
-  assert.deepEqual(opened.role, { id: "visitor", name: "出先テスト", model: "codex-astra" });
+  assert.deepEqual(opened.role, { id: "visitor", name: "出先テスト", model: "codex-63-astra" });
   assert.deepEqual([opened.chat.selectedName, opened.chat.listening], ["資料", true]);
   assert.equal((await json(["status", "--venue", id])).venueId, id);
-  assert.equal(readFileSync(join(root, "conversation-model"), "utf8"), "codex-astra");
+  assert.equal(readFileSync(join(root, "conversation-model"), "utf8"), "codex-63-astra");
   await until(() => existsSync(join(root, "task-started")));
   const materialPath = readFileSync(join(root, "material-path"), "utf8");
   assert.equal(JSON.parse(readFileSync(join(root, "first-join"), "utf8")).channelId, opened.voice.channelId);
@@ -155,9 +155,9 @@ test("separate calls own the same detached venue, reject other Cockpits, and ret
   assert.deepEqual(await json(["status", "--venue", id]), receipt);
   assert.equal((await json(["status"])).status, "idle");
   assert.equal(existsSync(materialPath), false);
-  assert.equal(readFileSync(join(root, "writer-model"), "utf8"), "codex-astra");
+  assert.equal(readFileSync(join(root, "writer-model"), "utf8"), "codex-63-astra");
   assert.equal(readFileSync(join(root, "writer-calls"), "utf8"), "write\n", "organiser retry must not write twice");
-  assert.equal(readFileSync(join(root, "organised"), "utf8"), "codex-astra");
+  assert.equal(readFileSync(join(root, "organised"), "utf8"), "codex-63-astra");
   const saved = await exec("git", ["-C", join(root, "memories", "visitor"), "log", "-1", "--format=%s"]);
   assert.match(saved.stdout, /書き出し役/u);
   assert.deepEqual(readFileSync(join(root, "settings.json")), readFileSync(join(root, "original-settings.json")));

@@ -1037,6 +1037,7 @@ test("fire(vision): 成功時は [image(先行), text] を session.ask へ渡し
   // 「見た」事実は onVisionCaptured にだけ base64 付きで通知される。
   assert.equal(visionCaptures.length, 1);
   assert.deepEqual(visionCaptures[0], {
+    fireId: 1,
     title: "テストゲーム",
     width: 800,
     height: 600,
@@ -1078,7 +1079,12 @@ test("通常と視覚FireはDiscordの資料スナップショットを待たず
   });
   const asked = [];
   const notified = [];
-  const capture = makeFakeCapture({ jpegBase64: "ZmFrZQ==", width: 8, height: 6, elapsedMs: 1 });
+  const frames = [
+    { jpegBase64: "b2xk", width: 8, height: 6, capturedAtMs: 1000, offsetMs: -1032 },
+    { jpegBase64: "bmVhcg==", width: 8, height: 6, capturedAtMs: 1577, offsetMs: -455 },
+    { jpegBase64: "ZmFrZQ==", width: 8, height: 6, capturedAtMs: 2032, offsetMs: 0 }
+  ];
+  const capture = makeFakeCapture({ ...frames[2], elapsedMs: 1, frames });
   const orch = createFireOrchestrator({
     getBuffer: () => buffer,
     getChatMaterials: (askedBuffer) => {
@@ -1106,14 +1112,16 @@ test("通常と視覚FireはDiscordの資料スナップショットを待たず
     pending.resolve(testImage);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal((await orch.fire({ vision: true })).fired, true);
-    assert.equal(asked[1][0].source.data, "ZmFrZQ==");
-    assert.match(asked[1][1].text, /今の画面を見て/);
-    assert.equal(asked[1].filter((block) => block.type === "image").length, 2);
+    assert.deepEqual(asked[1].slice(0, 3).map((block) => block.source.data), frames.map((frame) => frame.jpegBase64));
+    assert.match(asked[1][3].text, /今の画面を見て/);
+    assert.match(asked[1][3].text, /\[-1032, -455, 0\]/);
+    assert.equal(asked[1].filter((block) => block.type === "image").length, 4);
     assert.equal(asked[1].at(-2).source.data, testImage.toString("base64"));
     assert.match(asked[1].at(-3).text, /shape\.png.+共有画像.+利用可能/);
     assert.match(asked[1].at(-1).text, /broken\.png.+利用不可.+画像読み込み失敗/);
     assert.equal(notified.length, 1);
-    assert.equal(notified[0].jpegBase64, "ZmFrZQ==");
+    assert.deepEqual(notified[0].frames, frames);
+    assert.equal(notified[0].fireId, 2);
     assert.doesNotMatch(JSON.stringify(buffer.all()), /共有資料の検索語|shape\.png/);
   } finally {
     orch.dispose();

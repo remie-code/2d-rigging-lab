@@ -224,10 +224,61 @@ test("capture: 止まっている（耳が止まっている）ときも毎回�
   assert.equal(h.events[0].fallbackReason, "stopped");
 });
 
+test("background capture skips an unready or busy worker; foreground fallback carries metadata options", async () => {
+  const options = { includeWindowIdentity: true, includeCaptureTimestamp: true };
+  const fallbackCalls = [];
+  const h = setup({
+    fallbackCaptureImpl: async (title, requestOptions) => {
+      fallbackCalls.push({ title, options: requestOptions });
+      return { jpegBase64: PLAUSIBLE_BASE64, width: 2, height: 1, elapsedMs: 500, windowIdentity: "99:300", capturedAtMs: 1500 };
+    }
+  });
+  h.rc.start();
+  assert.ok("error" in await h.rc.capture("Game", { ...options, background: true }));
+  const child = h.last();
+  child.out("RESIDENT_READY\n");
+  const sample = h.rc.capture("Game", { ...options, background: true });
+  assert.ok("error" in await h.rc.capture("Game", { ...options, background: true }));
+  const current = await h.rc.capture("Game", options);
+  assert.deepEqual(fallbackCalls, [{ title: "Game", options }]);
+  assert.equal(current.windowIdentity, "99:300");
+  assert.equal(child.requests.length, 1);
+  const { id } = parseRequest(child.requests[0]);
+  child.out(`CAPTURE_OK\n2\n1\n${PLAUSIBLE_BASE64}\n42:200\n1200\nCAPTURE_END ${id}\n`);
+  assert.deepEqual(await sample, {
+    jpegBase64: PLAUSIBLE_BASE64, width: 2, height: 1, elapsedMs: 0, windowIdentity: "42:200", capturedAtMs: 1200
+  });
+  h.rc.stop();
+});
+
 test("capture: title が非文字列/空文字なら TypeError（captureWindow と同じ）", async () => {
   const h = setup();
   await assert.rejects(() => h.rc.capture(""), TypeError);
   await assert.rejects(() => h.rc.capture(/** @type {any} */ (undefined)), TypeError); // 意図的な型不正呼び出し
+});
+
+test("cancelled resident capture preserves its slot and forwards later cancellation to the fallback", async () => {
+  const h = setup({
+    fallbackCaptureImpl: (_title, { signal }) => new Promise((resolve) => {
+      signal.addEventListener("abort", () => resolve({ error: { kind: "aborted", message: "fallback cancelled" } }), { once: true });
+    })
+  });
+  h.rc.start();
+  const child = h.last();
+  child.out("RESIDENT_READY\n");
+  const old = new AbortController();
+  const oldCapture = h.rc.capture("Old Game", { signal: old.signal });
+  old.abort();
+  const next = new AbortController();
+  const nextCapture = h.rc.capture("New Game", { signal: next.signal });
+  assert.equal(child.requests.length, 1);
+  next.abort();
+  assert.equal((await nextCapture).error.message, "fallback cancelled");
+  const { id } = parseRequest(child.requests[0]);
+  child.out(`CAPTURE_OK\n2\n1\n${PLAUSIBLE_BASE64}\nCAPTURE_END ${id}\n`);
+  assert.equal((await oldCapture).error.kind, "aborted");
+  assert.equal(h.rc.status(), "ready");
+  h.rc.stop();
 });
 
 // ── 撮影 ──────────────────────────────────────────────────────────────

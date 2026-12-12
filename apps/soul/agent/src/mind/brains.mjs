@@ -113,6 +113,12 @@ export const BRAINS = Object.freeze({
     label: "GPT-6.2 Sol",
     create: (options) => createCodexSession({ ...options, model: "gpt-6.2-sol", effort: "low" }),
     credentialPath: path.join(os.homedir(), ".codex", "auth.json")
+  }),
+  "codex-63-astra": Object.freeze({
+    id: "codex-63-astra",
+    label: "GPT-6.3 Astra",
+    create: (options) => createCodexSession({ ...options, model: "gpt-6.3-astra", effort: "low" }),
+    credentialPath: path.join(os.homedir(), ".codex", "auth.json")
   })
 });
 

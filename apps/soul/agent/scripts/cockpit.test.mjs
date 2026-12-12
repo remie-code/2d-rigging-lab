@@ -938,6 +938,7 @@ test("resolveWriterBrainDef: Codex の頭ならその頭、Claude の頭や不�
   assert.equal(resolveWriterBrainDef("claude").id, "codex");
   assert.equal(resolveWriterBrainDef("codex-62-astra").id, "codex-62-astra");
   assert.equal(resolveWriterBrainDef("codex-62-sol").id, "codex-62-sol");
+  assert.equal(resolveWriterBrainDef("codex-63-astra").id, "codex-63-astra");
 });
 
 // ── isMcpConfigReadFailureWarning（config/read の失敗を alert にする判定）────────────────────

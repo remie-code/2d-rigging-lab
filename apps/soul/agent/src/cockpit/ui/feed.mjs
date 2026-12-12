@@ -70,10 +70,17 @@ export function FeedRow({ row }) {
       </div>`;
     case "vision-marker":
       // addVisionMarkerRow :487-507 同値（サムネは data URI を <img> にだけ渡す・非保存）。
-      return html`<div class="row vision-marker">
+      return html`<div class="row vision-marker" data-fire-id=${row.fireId}>
         <span class="time">${row.timeText}</span><span class="who">${row.whoText}</span>
         <span class="marker">${row.markerText}</span><span class="text">${row.text}</span>
         ${row.thumbSrc ? html`<img class="vision-thumb" alt="captured window thumbnail" src=${row.thumbSrc} />` : null}
+        ${row.frames?.length ? html`<div class="vision-frames">${row.frames.map((frame, index) => html`
+          <figure class="vision-frame" key=${index}>
+            ${frame.src ? html`<img class="vision-thumb" loading="lazy" alt=${"ゲーム画面 " + frame.label} src=${frame.src} />` : null}
+            <figcaption>${frame.label}</figcaption>
+          </figure>`
+        )}</div>` : null}
+        ${row.imagesUnavailable ? html`<span>画像はログの保持上限により省略</span>` : null}
       </div>`;
     case "fire-marker":
     case "barge-in-marker":

@@ -103,6 +103,7 @@ export function settingsFromSnapshot(s) {
   return {
     channel: (s && s.channel) ?? null,
     visionTarget: (s && s.visionTarget) ?? null,
+    visionHistory: (s && s.visionHistory) ?? null,
     selfFire: (s && s.selfFire) ?? null,
     verbosity: (s && s.verbosity) ?? null,
     // 話し始めの方式（"classic" | "speak-now"・scheduler 未生成なら null・verbosity と同型・speak-now 合意 §5）。
@@ -545,6 +546,7 @@ export function App(props) {
               fireNote=${fireNote}
               setFireNote=${setFireNote}
               selfFire=${settings.selfFire}
+              visionHistory=${settings.visionHistory}
               bargeIn=${settings.bargeIn}
               applySnapshot=${applySnapshot}
               fetchImpl=${props.fetchImpl}

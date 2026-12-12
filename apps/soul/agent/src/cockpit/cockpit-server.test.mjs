@@ -6511,3 +6511,60 @@ test("cockpit 体なし（配信の組み直し Domain C）: 遅延のレコー�
     }
   }
 });
+
+test("配信の画面履歴は保存直後に反映し、次回起動で復元する", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cockpit-vision-history-"));
+  const path = join(dir, "settings.json");
+  try {
+    for (const firstBoot of [true, false]) {
+      const settings = createFileSettingsStore({ path });
+      const fakePipe = makeFakePipeline();
+      let source = null;
+      const server = createCockpitServer({
+        settingsStore: settings,
+        ...createVisionTargetHooks(settings),
+        pipelineFactory: /** @type {any} */ (fakePipe.factory),
+        visionHistory: {
+          setSource(key, title, settings) { source = { key, title, settings }; },
+          stop() { source = null; }
+        }
+      });
+      try {
+        const url = await server.listen(0);
+        const loaded = { frameCount: 3, intervalMs: firstBoot ? 500 : 1250 };
+        assert.deepEqual((await getJson(`${url}/api/vision-history`)).json, { visionHistory: loaded });
+        assert.deepEqual((await getJson(`${url}/api/state`)).json.visionHistory, loaded);
+        assert.equal(source, null);
+        if (!firstBoot) continue;
+
+        await postJson(`${url}/api/vision-target`, { title: "Game" });
+        assert.equal(source, null);
+        assert.equal((await postJson(`${url}/api/stream/start`, { device: "Mic" })).status, 200);
+        assert.equal(source?.title, "Game");
+        assert.deepEqual(source?.settings, loaded);
+        const venue = source.key;
+        const single = await postJson(`${url}/api/vision-history`, { frameCount: 1, intervalMs: 250 });
+        assert.deepEqual(single.json.visionHistory, { frameCount: 1, intervalMs: 250 });
+        assert.deepEqual(source.settings, single.json.visionHistory);
+
+        const changed = await postJson(`${url}/api/vision-history`, { frameCount: 20, intervalMs: 1250 });
+        assert.deepEqual(changed.json.visionHistory, { frameCount: 3, intervalMs: 1250 });
+        assert.deepEqual(source.settings, changed.json.visionHistory);
+        await postJson(`${url}/api/vision-target`, { title: "Next game" });
+        assert.equal(source?.title, "Next game");
+        await postJson(`${url}/api/vision-target`, { title: null });
+        assert.equal(source, null);
+        await postJson(`${url}/api/vision-target`, { title: "Next game" });
+        await postJson(`${url}/api/stream/stop`, {});
+        assert.equal(source, null);
+        await postJson(`${url}/api/stream/start`, { device: "Mic" });
+        assert.notEqual(source?.key, venue);
+      } finally {
+        await server.close();
+        assert.equal(source, null);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

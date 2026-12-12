@@ -11,6 +11,8 @@ export function createCockpitSse(snapshot) {
     if (sseClients.size === 0) return;
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of sseClients) {
+      // A stalled reader can queue at most one large image event.
+      if (event === "visionCaptured" && res.writableNeedDrain) continue;
       try {
         res.write(frame);
       } catch {

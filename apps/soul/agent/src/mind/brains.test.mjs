@@ -15,10 +15,10 @@ import path from "node:path";
 
 import { BRAINS, BRAIN_IDS } from "./brains.mjs";
 
-const EXPECTED_IDS = ["claude", "claude-opus-55", "codex", "codex-56-sol", "codex-astra", "codex-61-sol", "codex-62-astra", "codex-62-sol"];
-const CODEX_IDS = ["codex", "codex-56-sol", "codex-astra", "codex-61-sol", "codex-62-astra", "codex-62-sol"];
+const EXPECTED_IDS = ["claude", "claude-opus-55", "codex", "codex-56-sol", "codex-astra", "codex-61-sol", "codex-62-astra", "codex-62-sol", "codex-63-astra"];
+const CODEX_IDS = ["codex", "codex-56-sol", "codex-astra", "codex-61-sol", "codex-62-astra", "codex-62-sol", "codex-63-astra"];
 
-test("brains: registry はフラット 8 項目（Claude 2 頭 + Codex 6 頭・GPT-5.5 は削除済み）", () => {
+test("brains: registry はフラット 9 項目（Claude 2 頭 + Codex 7 頭・GPT-5.5 は削除済み）", () => {
   assert.deepEqual(Object.keys(BRAINS).sort(), [...EXPECTED_IDS].sort());
   assert.deepEqual([...BRAIN_IDS].sort(), [...EXPECTED_IDS].sort());
 });
@@ -106,6 +106,8 @@ function makeFakeAppServer(onTurnStart) {
         const response = (result) => send({ id: request.id, result });
         const notify = (method, params) => send({ method, params });
         if (request.method === "initialize") response({});
+        else if (request.method === "config/read") response({ config: {} });
+        else if (request.method === "model/list") response({ data: [], nextCursor: null });
         else if (request.method === "thread/start") response({ thread: { id: "fake-thread-id" } });
         else if (request.method === "turn/start") {
           onTurnStart(request.params);
@@ -145,7 +147,8 @@ for (const [brainId, expectedModel, expectedEffort] of [
   ["codex-astra", "gpt-6-astra", "low"],
   ["codex-61-sol", "gpt-6.1-sol", "low"],
   ["codex-62-astra", "gpt-6.2-astra", "low"],
-  ["codex-62-sol", "gpt-6.2-sol", "low"]
+  ["codex-62-sol", "gpt-6.2-sol", "low"],
+  ["codex-63-astra", "gpt-6.3-astra", "low"]
 ]) {
 test(`brains: ${brainId}.create は共通 App Server route で model=${expectedModel}, effort=${expectedEffort}`, async () => {
   await withScratchHome(async ({ homeDir, ledgerPath }) => {

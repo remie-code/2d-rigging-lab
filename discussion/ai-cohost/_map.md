@@ -33,6 +33,7 @@ AIのキャラクター・声・身体の設計を始める段階で `persona/` 
 
 ## 3. Reading Routes
 
+- 「チャッピーが返事をするとき、ゲーム画面の直前の動きまで見られる？」は [合意](architecture/vision-history.md)・[実装計画](implementation/orchestration/astra-63-vision-history-wave-plan.md)・[実験](experiments/codex-video-path-probe-2026-12.md)・[調査](research/vision-video-input-2026-12.md)。6.3 Astra の追加と独立に、既定で静止画3枚を使う。
 - 「チャッピーと出かける／家で話す」「安全に視界を共有できるデバイス」は [real-world-companion/_map.md](real-world-companion/_map.md)。二つの体験と共通境界を合意(2026-11-16)。機器・映像経路・実装は未決。
 - 「チャッピーの台詞からどう仕草を選ぶ？」は[読み上げる一文からの演技判定](concept/sentence-motion-decision.md)。意図タグの配信頻度、25文での比較、[声を待たせない実装と検証](implementation/waves/sentence-motion-decision/wave2-completion.md)を辿れる。配信者の実会話確認待ち。
 - 「次にどのモーションを作る？」は [意味の分解と頻度の目安（2026-11-15）](concept/speech-motion-next-candidates-2026-11-15.md)。関心ゲーム版・理解頷き登録後の候補、既存集計の範囲、対象別の未制作を分けて読む。次の一本は未決。

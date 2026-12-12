@@ -304,11 +304,10 @@ function removeFromLedger(ledgerPath, ownedThreadIds) {
 }
 
 /** Snapshot caller-owned input and create local-image files before the first await. */
-function snapshotInput(content, workingDirectory) {
-  const tempFiles = [];
+function snapshotInput(content, workingDirectory, tempFiles) {
   if (typeof content === "string") {
     if (content.length === 0) throw new TypeError("ask(content): content must be non-empty.");
-    return { input: [{ type: "text", text: content }], tempFiles };
+    return [{ type: "text", text: content }];
   }
   if (!Array.isArray(content) || content.length === 0) {
     throw new TypeError("ask(content): content must be a non-empty string or a non-empty content block array.");
@@ -319,13 +318,13 @@ function snapshotInput(content, workingDirectory) {
       input.push({ type: "text", text: `${block.text}` });
     } else if (block?.type === "image" && block.source?.type === "base64" && typeof block.source.data === "string") {
       const filePath = path.join(workingDirectory, `image-${randomUUID()}.${mediaTypeToExt(block.source.media_type)}`);
-      writeFileSync(filePath, Buffer.from(`${block.source.data}`, "base64"));
       tempFiles.push(filePath);
+      writeFileSync(filePath, Buffer.from(`${block.source.data}`, "base64"));
       input.push({ type: "localImage", path: filePath });
     }
   }
   if (input.length === 0) throw new TypeError("ask(content): no supported text or image content blocks.");
-  return { input, tempFiles };
+  return input;
 }
 
 /** Preserve image-first order by merging the prompt into the first text item. */
@@ -1154,15 +1153,10 @@ export function createCodexSession(options = {}) {
       const onTextDelta = typeof askOptions?.onTextDelta === "function" ? askOptions.onTextDelta : null;
       const onTextDone = typeof askOptions?.onTextDone === "function" ? askOptions.onTextDone : null;
       const onTurnStarted = typeof askOptions?.onTurnStarted === "function" ? askOptions.onTurnStarted : null;
-      let snapshotted;
+      const tempFiles = [];
       try {
-        snapshotted = snapshotInput(content, workingDirectory);
-      } catch (error) {
-        askInProgress = false;
-        throw error;
-      }
-      const startedAt = performance.now();
-      try {
+        const snapshotted = snapshotInput(content, workingDirectory, tempFiles);
+        const startedAt = performance.now();
         // 圧縮の処理中なら終わるまで待つ（上限 compactionWaitMs。超えたら待つのをやめて turn を始める）。
         if (compactionProcess) {
           let waitTimer;
@@ -1190,7 +1184,7 @@ export function createCodexSession(options = {}) {
           }
         }
         const prompt = threadHasSuccessfulTurn ? null : systemPrompt;
-        const input = prompt === null ? snapshotted.input.map((item) => ({ ...item })) : withSystemPrompt(snapshotted.input, prompt);
+        const input = prompt === null ? snapshotted.map((item) => ({ ...item })) : withSystemPrompt(snapshotted, prompt);
         let terminalResolve;
         let terminalReject;
         const terminal = new Promise((resolve, reject) => { terminalResolve = resolve; terminalReject = reject; });
@@ -1235,7 +1229,7 @@ export function createCodexSession(options = {}) {
         activeAsk = null;
         askInProgress = false;
         askTurnActive = false;
-        for (const filePath of snapshotted.tempFiles) {
+        for (const filePath of tempFiles) {
           try { unlinkSync(filePath); } catch {}
         }
       }

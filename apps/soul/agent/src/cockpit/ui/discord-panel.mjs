@@ -19,6 +19,7 @@
  * トップレベル副作用ゼロ（export function / const のみ）。
  */
 
+import { VisionHistorySettings } from "./vision-history-settings.mjs";
 import { html, useState, useEffect, useRef } from "../vendor/htm.preact.standalone.mjs";
 import { SelfFirePill, BargeInPill, FireButtons, useDriveControls } from "./control-bar.mjs";
 import {
@@ -259,7 +260,7 @@ export function DiscordVisionSection({ options, value, onChange = () => {}, onRe
  * Discord の操作パネル本体（hooks を使う取りまとめ）。app.mjs が Discord の場の間だけ右の領域に描く。
  * @param {{ stream: any; soul?: string; setSoul: (s: string) => void; fireNote?: string; setFireNote: (t: string) => void;
  *   selfFire?: { enabled?: boolean } | null; bargeIn?: { enabled?: boolean } | null;
- *   applySnapshot: (s: any) => void; fetchImpl?: any; setIntervalImpl?: typeof setInterval; clearIntervalImpl?: typeof clearInterval }} props
+ *   visionHistory?: any; applySnapshot: (s: any) => void; fetchImpl?: any; setIntervalImpl?: typeof setInterval; clearIntervalImpl?: typeof clearInterval }} props
  */
 export function DiscordPanel(props) {
   const { stream, soul, setSoul, fireNote = "", setFireNote, selfFire, bargeIn, applySnapshot, fetchImpl } = props;
@@ -438,6 +439,7 @@ export function DiscordPanel(props) {
           statusText=${discordVisionLabel(visionTitle)}
           error=${visionError}
         />
+        <${VisionHistorySettings} settings=${props.visionHistory} fetchImpl=${fetchImpl} />
       </div>
     </section>
   `;
