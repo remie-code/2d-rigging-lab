@@ -14,6 +14,7 @@
 
 | Path | Content | Status |
 |---|---|---|
+| [vision-video-input-2026-12.md](vision-video-input-2026-12.md) | 発話時の視覚を静止画から直前の動画に変えられるか。GPT-6.3 Astra、Codex App Server、Soul の接続条件 | 2026-12-12 公式資料・入力仕様を確認。実配信の遅延と会話への効果は未測定 |
 | [embarrassed-smile-2026-11-16.md](embarrassed-smile-2026-11-16.md) | 照れ笑いの笑顔抑制・顔をそらす順序、認識の条件依存。既存モデルでの改善候補を分離 | 本人が顔をそらすv2を採用。新規表情は追加せず、相方向けに登録 |
 | [human-conversational-motion-2026-11.md](human-conversational-motion-2026-11.md) | 人間の呼吸・瞬き・姿勢・視線と会話の関係、行動実現と連続軌跡生成の研究10本。「自然な動きと反応の重ね合わせ」の足場と限界 | Recorded(2026-11-10)。一次研究の調査。2Dへの転用・合成方式は未決 |
 | [shizuku-ai-motion-2026-11.md](shizuku-ai-motion-2026-11.md) | Shizuku-DuplexのAction HeadによるLive2Dモーション選択。公式設計、動作生成・同期の未公開範囲、チャッピーとの比較論点 | Recorded(2026-11-10)。外部公開資料の調査。実行・採用判断は未実施 |
