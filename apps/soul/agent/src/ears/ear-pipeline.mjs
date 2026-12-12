@@ -92,6 +92,7 @@ import { createPcmFramer, int16ToFloat32 } from "./pcm-framing.mjs";
 import { createSileroVad } from "./silero-vad.mjs";
 import { createSpeechSegmenter } from "./speech-segmenter.mjs";
 import { createPcmRingBuffer } from "./pcm-ring-buffer.mjs";
+import { createDirectAudioHistory } from "./direct-audio-history.mjs";
 import { encodeWav } from "../voice/wav-encode.mjs";
 import { createWhisperServer } from "./whisper-server.mjs";
 import { createWhisperInference, computeAudioCtx } from "./whisper-inference.mjs";
@@ -180,6 +181,7 @@ export const EAR_DEFAULTS = Object.freeze({
  *   正本のときは**この耳が積んだ行だけ**で呼ぶ（ほかの行の購読は正本の持ち主の場が 1 回だけ張る）。
  * @param {(diag: object) => void} [options.onDiagnostic]    落とした発話・死・破棄などの診断。
  * @param {() => number} [options.nowImpl]  壁時計（レイテンシ計測用）。既定 Date.now。
+ * @param {() => number} [options.directAudioNow]  直接音声用の単調時計（テスト注入）。
  * @param {typeof setTimeout} [options.setTimeoutImpl]
  * @param {typeof clearTimeout} [options.clearTimeoutImpl]
  * @param {typeof createFfmpegCapture} [options.captureFactory]   テスト注入。
@@ -192,6 +194,7 @@ export const EAR_DEFAULTS = Object.freeze({
  *   start: () => Promise<void>;
  *   dispose: () => Promise<void>;
  *   isDisposed: () => boolean;
+ *   directAudio: Pick<ReturnType<typeof createDirectAudioHistory>, "configure" | "snapshot" | "isCurrent" | "acknowledge">;
  *   transcriptBuffer: ReturnType<typeof createTranscriptBuffer>;
  *   streamMs: () => number;
  *   stats: () => object;
@@ -199,6 +202,7 @@ export const EAR_DEFAULTS = Object.freeze({
  */
 export function createEarPipeline(options = {}) {
   const sampleRate = options.capture?.sampleRate ?? EAR_DEFAULTS.sampleRate;
+  const directAudio = createDirectAudioHistory({ sampleRate, continuous: true, now: options.directAudioNow });
   const segmenterOptions = {
     minSilenceMs: EAR_DEFAULTS.minSilenceMs,
     ...(options.segmenter ?? {}),
@@ -524,6 +528,7 @@ export function createEarPipeline(options = {}) {
   /** ffmpeg からの PCM チャンク → フレーム化 → リング書き込み + VAD 直列チェーン（+ ElevenLabs へ送信）。 */
   function handlePcm(chunk) {
     if (disposed) return;
+    directAudio.pushStream(chunk);
     // ElevenLabs へは取り込みのバイト列をそのまま流す（繋ぎ直し中は stt 側で捨てる）。
     if (stt) stt.sendPcm(chunk);
     const frames = framer.push(chunk);
@@ -552,6 +557,7 @@ export function createEarPipeline(options = {}) {
   /** ffmpeg の exit（再起動耐性は capture 自身が持つ）。持ち越し状態だけ仕切り直す。 */
   function handleCaptureExit(info) {
     if (disposed) return;
+    directAudio.breakStream();
     onDiagnostic({ type: "ffmpegExit", ...info });
     framer.reset(); // 半端バイトはプロセス境界をまたがない。
     vad?.reset(); // 再帰状態と入力文脈を仕切り直す（ストリーム時計とリングは単調のまま）。
@@ -583,6 +589,14 @@ export function createEarPipeline(options = {}) {
 
   return {
     transcriptBuffer: buffer,
+    directAudio: Object.freeze({
+      configure(config) {
+        if (!disposed) directAudio.configure(config);
+      },
+      snapshot: directAudio.snapshot,
+      isCurrent: directAudio.isCurrent,
+      acknowledge: directAudio.acknowledge
+    }),
 
     /**
      * 常駐開始: VAD init + whisper-server ready を待ってから ffmpeg を開く
@@ -739,6 +753,7 @@ export function createEarPipeline(options = {}) {
     async dispose() {
       if (disposed) return;
       disposed = true;
+      directAudio.configure({ enabled: false });
       capture?.dispose();
       asrQueue.length = 0;
       try {

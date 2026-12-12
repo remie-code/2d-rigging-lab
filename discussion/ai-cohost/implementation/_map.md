@@ -4,6 +4,7 @@
 
 ## 現在の到達と残るゲート
 
+- **音声の直接入力（2026-12-12）**。[配信と Discord の2 Wave](orchestration/direct-audio-wave-plan.md) が独立レビューに合格、本人了承。[隔離環境の確認結果](waves/direct-audio/wave-2-completion.md) と [操作手順](../../../apps/soul/README.md#音声の直接入力)。
 - **GPT-6.3 Astra と直前の画面（2026-12-12）**。[2 Wave](orchestration/astra-63-vision-history-wave-plan.md) が独立レビュー合格。既定3枚・500 ms。[実機4条件の比較](waves/astra-63-vision-history/wave-2-completion.md)後、配信者が採用を了承。
 
 - **Soul全体の責務と配置 (2026-11-19)**。[全5 Wave](orchestration/soul-structure-refactor-wave-plan.md)が合格し、実配信とDiscord通話も本人確認済み。配信とDiscordの正規閉場で隔離したロールの記憶保存を検証し、最終回帰はSoul 2,594件・器1,095件成功。現在の構造は[Soulの案内](../../../apps/soul/README.md)、可読性・残る制約は[最終記録](waves/soul-structure-refactor/wave5-completion.md)を参照。

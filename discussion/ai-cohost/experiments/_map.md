@@ -6,6 +6,7 @@
 
 | Path | Scope | Status |
 |---|---|---|
+| [direct-audio-probe-2026-12.md](direct-audio-probe-2026-12.md) | 6.3 Astra への複数音声と2分の直接入力 | 2026-12-12 事前実験 |
 | [codex-video-path-probe-2026-12.md](codex-video-path-probe-2026-12.md) | GPT-6.3 Astra の動画理解と、配信の1秒を静止画3枚にした場合の比較 | 2026-12-12 起動済みで一文が揃うまでの中央値は動画ツール明示11.67秒、静止画3枚2.87秒。音声は未測定 |
 | [surprise-nuances-astra-62/README.md](surprise-nuances-astra-62/README.md) | 実発話に合わせて、目を留める・追う・引く・寄る・笑うの五面比較と個別演技を作成 | 新作4本も採用・登録。ゲーム画面・視聴者向けの驚きは計5種 |
 | [motion-library-astra-62/README.md](motion-library-astra-62/README.md) | 登録済みの全28本を同一モデル・台詞でGPT-6 Astraと6.2 Astraの左右比較にまとめる | 全28本を本人採用。配布定義・現用スロットに配置済み |

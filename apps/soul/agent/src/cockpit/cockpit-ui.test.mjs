@@ -317,6 +317,30 @@ test("feedAfterSseEvent: fire は accepted:true のみマーカー行（false �
   assert.equal(feedAfterSseEvent(base, "fire", { accepted: false, reason: "busy" }, T0), base);
 });
 
+test("ログは音声の送信結果と送信後の失敗を該当する発話の行に表示する", () => {
+  let feed = feedAfterSseEvent(emptyFeed(), "fire", { accepted: true, fireId: 10 }, T0);
+  feed = feedAfterSseEvent(feed, "fire", { accepted: true, fireId: 11 }, T0);
+  feed = feedAfterSseEvent(feed, "diagnostic", {
+    type: "fireAudioInput", fireId: 11, status: "unsupported-model"
+  }, T0);
+  feed = feedAfterSseEvent(feed, "diagnostic", {
+    type: "fireAudioInput", fireId: 10, status: "sent", seconds: 1.24, speakerCount: 2, retentionLimited: true
+  }, T0);
+  feed = feedAfterSseEvent(feed, "diagnostic", {
+    type: "fireAudioOutcome", fireId: 10, status: "inference-failed"
+  }, T0);
+  assert.equal(feed.rows.length, 2);
+  assert.match(feed.rows[0].text, /音声を送信（合計1\.2秒、2人、保持上限で一部省略） · 送信後に推論が失敗$/);
+  assert.match(feed.rows[1].text, /音声未送信（モデルが音声入力に未対応）$/);
+  feed = feedAfterSseEvent(feed, "diagnostic", {
+    type: "fireAudioInput", fireId: 12, status: "unreported"
+  }, T0);
+  assert.equal(feed.rows[2].text, "発話 #12 — 音声の送信未確認（送信状況の通知がなかった）");
+  assert.equal(feedAfterSseEvent(feed, "diagnostic", {
+    type: "fireAudioInput", fireId: 12, status: "unknown"
+  }, T0), feed);
+});
+
 test("feedAfterSseEvent: selfFire は fired:true でマーカー行・fired:false でゴースト行", () => {
   let feed = feedAfterSseEvent(emptyFeed(), "selfFire", { kind: "comment-call", fired: true }, T0);
   assert.deepEqual([feed.rows[0].kind, feed.rows[0].text], ["self-fire-marker", "self-fire (comment-call)"]);
@@ -383,6 +407,7 @@ test("settingsFromSnapshot: 設定系現況の取り出し（欠落は null・ap
     compaction: null, // 圧縮の目安: memory と同型の null 許容（contextCompactionStatus 未注入なら null）。
     streamPrep: null,
     streamPrepRevision: null,
+    directAudioSupported: null,
     codexFast: null, // ①の Codex の頭の fast: compaction と同型の null 許容（codexFastStatus 未注入なら null）。
     stream: null // 配信の組み直し Domain D: 場の状態（無い古いサーバは null）。
   });
@@ -405,6 +430,7 @@ test("settingsFromSnapshot: 設定系現況の取り出し（欠落は null・ap
     compaction: { thresholdTokens: 200_000 },
     streamPrep: { sttEngine: "haas", ocrEnabled: false },
     streamPrepRevision: 2,
+    directAudioSupported: true,
     codexFast: { enabled: true, applicable: true, supported: true },
     stream: { phase: "open", error: null, openedAtMs: 1721234560000 }
   };

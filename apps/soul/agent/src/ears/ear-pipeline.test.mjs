@@ -153,6 +153,42 @@ test("ear-pipeline: 縦貫通（合成 PCM → speechStart/End → 切り出し 
   }
 });
 
+test("ear-pipeline: 直接音声は VAD 前の無音を含み、文字起こしや停止とは独立した増分を持つ", async () => {
+  let time = 1000;
+  const h = makeHarness({ pipelineOptions: { directAudioNow: () => time, ringMs: 200 } });
+  await h.pipeline.start();
+  const direct = h.pipeline.directAudio;
+  const feedBytes = h.record.captureOptions.onPcm;
+  try {
+    assert.equal(direct.snapshot(), null);
+    feedBytes(Buffer.from([0xff])); // Disabled during the first byte of a sample.
+    direct.configure({ enabled: true });
+    time += 32;
+    feedBytes(Buffer.concat([Buffer.from([0xff]), Buffer.alloc(1024), Buffer.from([0x34])]));
+    const first = direct.snapshot();
+    assert.deepEqual(first.segments[0].pcm, Buffer.alloc(1024));
+    assert.equal(first.segments[0].speakerId, null);
+    assert.equal(first.segments[0].sampleRate, 16000);
+    assert.equal(h.pipeline.transcriptBuffer.size(), 0);
+    feedBytes(Buffer.from([0x12]));
+    assert.equal(direct.acknowledge(first), true);
+    assert.deepEqual(direct.snapshot().segments[0].pcm, Buffer.from([0x34, 0x12]));
+    h.feedUtterance(160);
+    await until(() => h.pipeline.transcriptBuffer.size() === 1, 3000, "transcript appended with direct audio enabled");
+    assert.equal(direct.snapshot().segments[0].pcm.length, 2 + (96 + 160 + 160) * 32);
+    direct.configure({ enabled: false });
+    assert.equal(direct.isCurrent(first), false);
+    direct.configure({ enabled: true });
+    assert.equal(direct.snapshot().segments.length, 0);
+    assert.equal(h.pipeline.transcriptBuffer.size(), 1);
+  } finally {
+    await h.pipeline.dispose();
+  }
+  feedBytes(Buffer.alloc(1024));
+  direct.configure({ enabled: true });
+  assert.equal(direct.snapshot(), null);
+});
+
 test("ear-pipeline: transcribeImpl 未指定時は本番経路の whisper-inference が既定 prompt を常時注入する（wave-plan §2 裁定B）", async () => {
   // options.transcribeImpl を省略する = ear-pipeline.mjs:387-392 の
   // `createWhisperInference({ baseUrl: server.baseUrl, timeoutMs })`（options.prompt 省略）を実際に

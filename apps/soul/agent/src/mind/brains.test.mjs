@@ -13,10 +13,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { BRAINS, BRAIN_IDS } from "./brains.mjs";
+import { BRAINS, BRAIN_IDS, supportsDirectAudioForBrain } from "./brains.mjs";
 
 const EXPECTED_IDS = ["claude", "claude-opus-55", "codex", "codex-56-sol", "codex-astra", "codex-61-sol", "codex-62-astra", "codex-62-sol", "codex-63-astra"];
 const CODEX_IDS = ["codex", "codex-56-sol", "codex-astra", "codex-61-sol", "codex-62-astra", "codex-62-sol", "codex-63-astra"];
+
+test("brains: 直接音声は実効の GPT-6.3 Astra のみ対応する", () => {
+  assert.deepEqual(BRAIN_IDS.filter(supportsDirectAudioForBrain), ["codex-63-astra"]);
+  assert.equal(supportsDirectAudioForBrain("gpt-6.3-astra"), false);
+  assert.equal(supportsDirectAudioForBrain(null), false);
+});
 
 test("brains: registry はフラット 9 項目（Claude 2 頭 + Codex 7 頭・GPT-5.5 は削除済み）", () => {
   assert.deepEqual(Object.keys(BRAINS).sort(), [...EXPECTED_IDS].sort());

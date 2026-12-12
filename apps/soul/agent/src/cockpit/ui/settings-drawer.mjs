@@ -63,6 +63,7 @@ import {
   channelPostErrorText,
   chatConnectErrorText,
   chatSourceSaveErrorText,
+  directAudioToggleView,
   CHAT_EMPTY_SOURCE_ERROR,
   earsStartFailureText,
   STT_ENGINE_OPTIONS,
@@ -147,6 +148,36 @@ export function SettingsSelect({ id, className, options, value, onChange, disabl
  */
 export function DrawerStatus({ view }) {
   return html`<span class=${"drawer-status " + view.className}>${view.text}</span>`;
+}
+
+/**
+ * @param {{ experience: "stream" | "discord"; enabled?: boolean; supported?: boolean | null;
+ *           saving: boolean; error?: string; onSave: (enabled: boolean) => void }} props
+ */
+export function DirectAudioToggle({ experience, enabled, supported, saving, error, onSave }) {
+  const id = `${experience}-direct-audio-enabled`;
+  const statusId = `${id}-status`;
+  const scopeId = `${id}-scope`;
+  const view = directAudioToggleView(enabled, supported);
+  const inDiscord = experience === "discord";
+  return html`
+    <div class="drawer-row">
+      <label for=${id}>音声の直接入力</label>
+      <input id=${id} type="checkbox" checked=${view.checked} disabled=${saving || typeof enabled !== "boolean"}
+        aria-describedby=${inDiscord ? `${statusId} ${scopeId}` : statusId}
+        onChange=${(/** @type {any} */ event) => {
+          const input = event.currentTarget;
+          const next = input.checked;
+          input.checked = view.checked;
+          onSave(next);
+        }} />
+    </div>
+    <div class="drawer-note">
+      <span id=${statusId} class="drawer-hint">${view.text}</span>
+      ${inDiscord ? html`<span id=${scopeId} class="drawer-hint">有効時は、自分を含む VC の参加者全員（チャッピー自身を除く）の声をモデルに送ります。</span>` : null}
+      ${error ? html`<span class="err" role="alert">${error}</span>` : null}
+    </div>
+  `;
 }
 
 /**
@@ -301,6 +332,9 @@ export function CockpitSettingsModal({
   const [sttSaveError, setSttSaveError] = useState("");
   const [ocrSaving, setOcrSaving] = useState(/** @type {boolean | null} */ (null));
   const [ocrSaveError, setOcrSaveError] = useState("");
+  const [directAudioSaveError, setDirectAudioSaveError] = useState(
+    /** @type {"stream" | "discord" | null} */ (null)
+  );
   // ── 配信の準備: 「配信を始める」（選んだマイク・文字起こしで始める）──
   const [startBusy, setStartBusy] = useState(false);
   const [startRequestError, setStartRequestError] = useState(""); // 要求そのものの失敗（通信・409）。理由の正は stream.error。
@@ -684,6 +718,16 @@ export function CockpitSettingsModal({
       setOcrSaveError("画面の文字起こしの設定を保存できない");
     } finally {
       setOcrSaving(null);
+    }
+  };
+
+  /** @param {"stream" | "discord"} experience @param {boolean} enabled */
+  const saveDirectAudio = async (experience, enabled) => {
+    setDirectAudioSaveError(null);
+    try {
+      await saveStreamPrep(() => postJson("/api/direct-audio", { experience, enabled }));
+    } catch {
+      setDirectAudioSaveError(experience);
     }
   };
 
@@ -1242,6 +1286,14 @@ export function CockpitSettingsModal({
           </div>
           <div class="drawer-note"><span class="err">${commentBusyError}</span></div>
         </details>
+        <${DirectAudioToggle}
+          experience="stream"
+          enabled=${streamPrep?.directAudio?.stream}
+          supported=${settings?.directAudioSupported}
+          saving=${streamPrepSaving}
+          error=${directAudioSaveError === "stream" ? "音声の直接入力の設定を保存できません。" : ""}
+          onSave=${(/** @type {boolean} */ enabled) => saveDirectAudio("stream", enabled)}
+        />
         ${startView.phase === "open" ? html`
           <div class="drawer-note prepare-start-note">
             <span class="drawer-hint">${discordVenue ? DISCORD_OPEN_NOTE_IN_STREAM_PREP : "配信中（終えるときは下の帯の「配信を終える」）"}</span>
@@ -1322,6 +1374,14 @@ export function CockpitSettingsModal({
             ${discordLocked ? html`<span class="drawer-hint">${DISCORD_PREP_LOCKED_NOTE}</span>` : null}
             <span class="err discord-prep-error">${discordPrepError}</span>
           </div>
+          <${DirectAudioToggle}
+            experience="discord"
+            enabled=${streamPrep?.directAudio?.discord}
+            supported=${settings?.directAudioSupported}
+            saving=${streamPrepSaving}
+            error=${directAudioSaveError === "discord" ? "音声の直接入力の設定を保存できません。" : ""}
+            onSave=${(/** @type {boolean} */ enabled) => saveDirectAudio("discord", enabled)}
+          />
           ${discordJoinErrorView.phase === "open" ? html`
             <div class="drawer-note discord-join-note">
               <span class="drawer-hint">${discordVenue ? DISCORD_OPEN_NOTE : STREAM_OPEN_NOTE_IN_DISCORD_PREP}</span>

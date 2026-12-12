@@ -48,10 +48,34 @@ import { roleIdentityOf } from "./ui/app.mjs";
 import { BottomBar } from "./ui/bottom-bar.mjs";
 import { FireButtons, VerbositySelect, SpeakStartSelect } from "./ui/control-bar.mjs";
 import { ConversationInstructionEditor } from "./ui/conversation-instruction-editor.mjs";
+import { DirectAudioToggle } from "./ui/settings-drawer.mjs";
 import { COCKPIT_CSS } from "./ui/styles.mjs";
 
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "ui");
 const read = (/** @type {string} */ name) => readFileSync(path.join(UI_DIR, name), "utf8").replace(/\r\n/g, "\n");
+
+test("配信と Discord の準備は独立した音声トグルを同じ保存経路に接続する", () => {
+  const source = read("settings-drawer.mjs");
+  assert.match(source, /experience="stream"\s+enabled=\$\{streamPrep\?\.directAudio\?\.stream\}[\s\S]*?saveDirectAudio\("stream", enabled\)/);
+  assert.match(source, /experience="discord"\s+enabled=\$\{streamPrep\?\.directAudio\?\.discord\}[\s\S]*?saveDirectAudio\("discord", enabled\)/);
+  assert.match(source, /saveStreamPrep\(\(\) => postJson\("\/api\/direct-audio", \{ experience, enabled \}\)\)/);
+  assert.doesNotMatch(source, /CHAPPY_DIRECT_AUDIO_MAX_SECONDS/);
+
+  for (const experience of /** @type {const} */ (["stream", "discord"])) {
+    const clicked = [];
+    const view = DirectAudioToggle({ experience, enabled: true, supported: false, saving: false, onSave: (value) => clicked.push(value) });
+    const input = collectElements(view).find((node) => node.type === "input");
+    assert.equal(input.props.id, `${experience}-direct-audio-enabled`);
+    assert.equal(input.props.checked, true);
+    const currentTarget = { checked: false };
+    input.props.onChange({ currentTarget });
+    assert.deepEqual(clicked, [false]);
+    assert.equal(currentTarget.checked, true);
+    const content = collectText(view).join(" ");
+    assert.match(content, /GPT-6.3 Astra/);
+    assert.equal(content.includes("自分を含む VC の参加者全員（チャッピー自身を除く）"), experience === "discord");
+  }
+});
 
 /** @param {any} node @param {any[]} [out] */
 function collectElements(node, out = []) {

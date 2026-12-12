@@ -17,6 +17,7 @@ import {
   DEFAULT_COCKPIT_HOST
 } from "./cockpit-server.mjs";
 import { createTranscriptBuffer } from "../ears/transcript-buffer.mjs";
+import { createDirectAudioHistory } from "../ears/direct-audio-history.mjs";
 import { createFireOrchestrator } from "../mind/fire-orchestrator.mjs";
 import { createFireScheduler } from "../mind/fire-scheduler.mjs";
 import { MODEL_IDENTITIES } from "../mind/model-identity.mjs";
@@ -195,6 +196,356 @@ function makeFakePipeline() {
   };
   return { factory, record };
 }
+
+test("fire audio log broadcasts only recognized status and public audio totals for the matching fire", async () => {
+  const pipeline = makeFakePipeline();
+  const orchestrator = makeFakeOrchestrator({
+    drive(hooks) {
+      hooks.onFire({ accepted: true, fireId: 19 });
+      const privateFields = { wav: "private bytes", filePath: "private path", label: "private label", speakerId: "private id" };
+      hooks.onTrace({ event: "llm.ask.started", fireId: 19, ...privateFields });
+      hooks.onTrace({ event: "llm.audio.input", fireId: 19, status: "private payload", ...privateFields });
+      hooks.onTrace({ event: "llm.audio.input", fireId: "private id", status: "disabled", ...privateFields });
+      hooks.onTrace({ event: "llm.audio.input", fireId: 19, status: "sent", seconds: 1.24, speakerCount: 2,
+        clipCount: 3, retentionLimited: true, ...privateFields });
+      hooks.onTrace({ event: "llm.audio.outcome", fireId: 19, status: "inference-failed", ...privateFields });
+    }
+  });
+  const server = createCockpitServer({
+    pipelineFactory: /** @type {any} */ (pipeline.factory),
+    fireOrchestratorFactory: /** @type {any} */ (orchestrator.factory)
+  });
+  const url = await server.listen(0);
+  const sse = openSseClient(`${url}/api/events`);
+  try {
+    await sse.waitFor(({ event }) => event === "state");
+    await openStreamForFire(url);
+    await postJson(`${url}/api/fire`, {});
+    await sse.waitFor(({ event, data }) => event === "diagnostic" && data.type === "fireAudioOutcome");
+    const events = sse.events.filter(({ event }) => event === "fire" || event === "diagnostic");
+    assert.deepEqual(events, [
+      { event: "fire", data: { accepted: true, fireId: 19 } },
+      { event: "diagnostic", data: {
+        type: "fireAudioInput", fireId: 19, status: "sent", seconds: 1.24, speakerCount: 2, retentionLimited: true
+      } },
+      { event: "diagnostic", data: { type: "fireAudioOutcome", fireId: 19, status: "inference-failed" } }
+    ]);
+  } finally {
+    sse.close();
+    await server.close();
+  }
+});
+
+test("direct audio preferences share the SSE and POST revision, including changes to model support", async () => {
+  const settingsStore = createInMemorySettingsStore();
+  const persist = settingsStore.setDirectAudioEnabled;
+  let reject = false;
+  settingsStore.setDirectAudioEnabled = (experience, enabled) => reject ? false : persist(experience, enabled);
+  let supported = false;
+  let finishSttSave;
+  let startSttSave;
+  const sttSaveStarted = new Promise((resolve) => { startSttSave = resolve; });
+  const server = createCockpitServer({
+    settingsStore,
+    directAudio: { isSupported: () => supported },
+    onSetRole: (role) => {
+      supported = role === "astra";
+      return { ok: true };
+    },
+    onSetSttEngine: () => new Promise((resolve) => {
+      finishSttSave = resolve;
+      startSttSave();
+    })
+  });
+  const url = await server.listen(0);
+  const sse = openSseClient(`${url}/api/events`);
+  try {
+    const initial = (await sse.waitFor(({ event }) => event === "state")).data;
+    assert.deepEqual(initial.streamPrep.directAudio, { stream: false, discord: false });
+    assert.equal(initial.directAudioSupported, false);
+    for (const body of [null, { experience: "both", enabled: true }, { experience: "stream", enabled: "true" }]) {
+      assert.equal((await postJson(`${url}/api/direct-audio`, body)).status, 400);
+    }
+    const savingStt = postJson(`${url}/api/stream/stt-engine`, { sttEngine: "elevenlabs" });
+    await sttSaveStarted;
+    const saved = await postJson(`${url}/api/direct-audio`, { experience: "stream", enabled: true });
+    assert.equal(saved.status, 200);
+    assert.ok(saved.json.streamPrepRevision > initial.streamPrepRevision);
+    assert.deepEqual(saved.json.streamPrep.directAudio, { stream: true, discord: false });
+    const pushed = (await sse.waitFor(({ event, data }) => event === "state" &&
+      data.streamPrepRevision === saved.json.streamPrepRevision)).data;
+    assert.deepEqual(pushed.streamPrep, saved.json.streamPrep);
+    assert.equal(pushed.directAudioSupported, saved.json.directAudioSupported);
+
+    const role = await postJson(`${url}/api/role`, { role: "astra" });
+    assert.equal(role.status, 200);
+    const model = (await sse.waitFor(({ event, data }) => event === "state" && data.directAudioSupported)).data;
+    assert.equal(model.streamPrepRevision, role.json.streamPrepRevision);
+    assert.ok(model.streamPrepRevision > saved.json.streamPrepRevision);
+    assert.deepEqual(model.streamPrep.directAudio, saved.json.streamPrep.directAudio);
+    finishSttSave();
+    const stt = await savingStt;
+    assert.equal(stt.status, 200);
+    assert.equal(stt.json.streamPrep.sttEngine, "elevenlabs");
+    assert.equal(stt.json.directAudioSupported, true);
+    assert.deepEqual(stt.json.streamPrep.directAudio, model.streamPrep.directAudio);
+    assert.ok(stt.json.streamPrepRevision > model.streamPrepRevision);
+    const ocr = await postJson(`${url}/api/stream/ocr-enabled`, { enabled: false });
+    assert.equal(ocr.status, 200);
+    assert.deepEqual(ocr.json.streamPrep.directAudio, model.streamPrep.directAudio);
+    assert.equal(ocr.json.directAudioSupported, true);
+    assert.ok(ocr.json.streamPrepRevision > stt.json.streamPrepRevision);
+
+    reject = true;
+    assert.equal((await postJson(`${url}/api/direct-audio`, { experience: "stream", enabled: false })).status, 500);
+    const afterFailure = (await getJson(`${url}/api/state`)).json;
+    assert.deepEqual(afterFailure.streamPrep, ocr.json.streamPrep);
+    assert.equal(afterFailure.streamPrepRevision, ocr.json.streamPrepRevision);
+    assert.deepEqual(settingsStore.getDirectAudioSettings(), { stream: true, discord: false });
+  } finally {
+    finishSttSave?.();
+    sse.close();
+    await server.close();
+  }
+});
+
+test("saved direct audio preference is restored through a fresh server with file-backed settings", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cockpit-direct-audio-"));
+  const path = join(dir, "settings.json");
+  try {
+    for (const firstBoot of [true, false]) {
+      const server = createCockpitServer({ settingsStore: createFileSettingsStore({ path }) });
+      try {
+        const url = await server.listen(0);
+        const initial = (await getJson(`${url}/api/state`)).json;
+        assert.deepEqual(initial.streamPrep.directAudio, { stream: false, discord: !firstBoot });
+        if (firstBoot) {
+          const saved = await postJson(`${url}/api/direct-audio`, { experience: "discord", enabled: true });
+          assert.equal(saved.status, 200);
+          assert.deepEqual(saved.json.streamPrep.directAudio, { stream: false, discord: true });
+        }
+      } finally {
+        await server.close();
+      }
+    }
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+function directAudioCapture(continuous) {
+  let time = 0;
+  const history = createDirectAudioHistory({ sampleRate: 1000, continuous, now: () => time });
+  const changes = [];
+  return {
+    history,
+    advance: () => { time += 10; },
+    changes,
+    source: {
+      configure(settings) {
+        changes.push(settings);
+        history.configure(settings);
+      },
+      snapshot: history.snapshot,
+      isCurrent: history.isCurrent,
+      acknowledge: history.acknowledge
+    }
+  };
+}
+
+test("stream capture follows persisted preference, support and the lifetime of the transcript buffer", async () => {
+  const settingsStore = createInMemorySettingsStore();
+  settingsStore.setDirectAudioEnabled("stream", true);
+  const fake = makeFakePipeline();
+  const orchestrator = makeFakeOrchestrator();
+  const captures = [];
+  const sessionChanges = [];
+  let supported = true;
+  const server = createCockpitServer({
+    settingsStore,
+    pipelineFactory: (options) => {
+      const capture = directAudioCapture(true);
+      captures.push(capture);
+      return { .../** @type {any} */ (fake.factory(options)), directAudio: capture.source };
+    },
+    fireOrchestratorFactory: /** @type {any} */ (orchestrator.factory),
+    directAudio: {
+      maxDurationMs: 5000,
+      isSupported: () => supported,
+      onSessionRequiredChange: (value) => sessionChanges.push(value)
+    }
+  });
+  const url = await server.listen(0);
+  const toggle = (experience, enabled) => postJson(`${url}/api/direct-audio`, { experience, enabled });
+  const input = (buffer = fake.record.buffer) => orchestrator.record.hooks.getDirectAudioInput(buffer);
+  try {
+    assert.equal(server.directAudioSessionRequired(), false);
+    await openStreamForFire(url);
+    assert.equal(server.directAudioSessionRequired(), true);
+    const [first] = captures;
+    assert.deepEqual(first.changes, [{ enabled: true, maxDurationMs: 5000 }]);
+    fake.record.buffer.append({ startMs: 0, endMs: 2, text: "聞いて" });
+    first.advance();
+    first.history.pushStream(Buffer.from([0, 0, 1, 0]));
+    const oldBuffer = fake.record.buffer;
+    const old = input();
+    const audio = old.source.snapshot();
+    assert.equal(audio.segments.length, 1);
+
+    await toggle("discord", true);
+    assert.equal(old.isCurrent(), true);
+    assert.equal(first.changes.length, 1);
+    await toggle("stream", false);
+    assert.equal(old.isCurrent(), false);
+    assert.equal(old.source.isCurrent(audio), false);
+    assert.deepEqual(input(), { source: null, reason: "disabled" });
+    assert.equal(first.history.snapshot(), null);
+    assert.equal(server.getTranscript()[0].text, "聞いて");
+    await toggle("stream", true);
+    assert.equal(old.isCurrent(), false, "一時的な OFF より前の発話は新しい音を取れない");
+
+    const beforeSwitch = input();
+    supported = false;
+    server.directAudioSupportChanged();
+    assert.equal(beforeSwitch.isCurrent(), false);
+    assert.deepEqual(input(), { source: null, reason: "unsupported-model" });
+    supported = true;
+    server.directAudioSupportChanged();
+    assert.equal(beforeSwitch.isCurrent(), false);
+    const beforeClose = input();
+    assert.equal((await server.endStream()).stream.phase, "closed");
+    assert.equal(beforeClose.isCurrent(), false);
+    assert.deepEqual(first.changes.at(-1), { enabled: false });
+
+    fake.record.startShouldThrow = new Error("fake worker failed");
+    assert.equal((await postJson(`${url}/api/stream/start`, { device: "Mic" })).status, 500);
+    assert.deepEqual(captures[1].changes, [{ enabled: true, maxDurationMs: 5000 }, { enabled: false }]);
+    fake.record.startShouldThrow = null;
+    await openStreamForFire(url);
+    assert.deepEqual(input(oldBuffer), { source: null, reason: "not-available" });
+    assert.equal(input().source, captures[2].source);
+    assert.deepEqual(sessionChanges, [true, false, true, false, true, false, true, false, true]);
+  } finally {
+    await server.close();
+  }
+  assert.deepEqual(captures.at(-1).changes.at(-1), { enabled: false });
+});
+
+test("Discord source tracks VC generations and speakers while the conversation stays available outside a VC", async () => {
+  const capture = directAudioCapture(false);
+  const fake = makeFakeOrchestrator();
+  const settingsStore = createInMemorySettingsStore();
+  settingsStore.setDirectAudioEnabled("stream", true);
+  const persist = settingsStore.setDirectAudioEnabled;
+  let rejectDiscordSave = false;
+  settingsStore.setDirectAudioEnabled = (experience, enabled) => {
+    if (experience === "discord" && rejectDiscordSave) throw new Error("fake replace failure");
+    return persist(experience, enabled);
+  };
+  const sessionChanges = [];
+  let venue;
+  let channel = null;
+  let connection = null;
+  const relocate = (next, status) => {
+    if (next !== channel) capture.history.reset();
+    channel = next;
+    connection = status;
+    venue.changed();
+  };
+  let server;
+  server = createCockpitServer({
+    settingsStore,
+    resolveDiscordVenueRole: () => ({ id: "astra", brain: "codex-63-astra", voice: { engine: "aivis" } }),
+    directAudio: {
+      isSupported: () => server?.discordVenueRole()?.brain === "codex-63-astra",
+      onSessionRequiredChange: (value) => sessionChanges.push(value)
+    },
+    experiences: { discord: {
+      directAudio: capture.source,
+      voiceChannelKey: () => channel,
+      connectionStatus: () => connection,
+      openEntrance(_plan, context) {
+        venue = context;
+        relocate("first", "joined");
+        return { ok: true };
+      },
+      closeEntrance() {
+        relocate(null, null);
+      }
+    } },
+    fireOrchestratorFactory: /** @type {any} */ (fake.factory)
+  });
+  const url = await server.listen(0);
+  const sse = openSseClient(`${url}/api/events`);
+  const input = () => fake.record.hooks.getDirectAudioInput(venue.transcriptBuffer);
+  try {
+    const initial = (await sse.waitFor(({ event }) => event === "state")).data;
+    const started = await server.startStream({ experience: "discord", discordVenue: {
+      guildId: "123456789012345678", channelId: "234567890123456789"
+    } });
+    assert.equal(started.ok, true);
+    const opened = (await sse.waitFor(({ event, data }) => event === "state" && data.stream.phase === "open")).data;
+    assert.equal(opened.directAudioSupported, true);
+    assert.ok(opened.streamPrepRevision > initial.streamPrepRevision);
+    assert.equal(server.directAudioSessionRequired(), false, "配信の ON を Discord は引き継がない");
+    assert.deepEqual(input(), { source: null, reason: "disabled" });
+    const enabled = await postJson(`${url}/api/direct-audio`, { experience: "discord", enabled: true });
+    assert.equal(enabled.status, 200);
+    assert.equal(server.directAudioSessionRequired(), true);
+    capture.advance();
+    capture.history.pushSpeaker(Buffer.from([1, 0]), "one", "Alice");
+    capture.history.pushSpeaker(Buffer.from([2, 0]), "two", "Bob");
+    const first = input();
+    const audio = first.source.snapshot();
+    assert.deepEqual(audio.segments.map(({ speakerId, speakerName }) => [speakerId, speakerName]),
+      [["one", "Alice"], ["two", "Bob"]]);
+    rejectDiscordSave = true;
+    const failed = await postJson(`${url}/api/direct-audio`, { experience: "discord", enabled: false });
+    assert.equal(failed.status, 500);
+    const afterFailure = (await getJson(`${url}/api/state`)).json;
+    assert.equal(afterFailure.streamPrepRevision, enabled.json.streamPrepRevision);
+    assert.deepEqual(afterFailure.streamPrep.directAudio, { stream: true, discord: true });
+    assert.deepEqual(settingsStore.getDirectAudioSettings(), { stream: true, discord: true });
+    assert.equal(server.directAudioSessionRequired(), true);
+    assert.equal(first.isCurrent(), true);
+    assert.equal(first.source.isCurrent(audio), true);
+    assert.equal(capture.changes.length, 1);
+    venue.transcriptBuffer.append({ startMs: 0, endMs: 2, text: "テスト" });
+    relocate("second", "joined");
+    relocate("first", "joined");
+    assert.equal(first.isCurrent(), false);
+    assert.equal(first.source.isCurrent(audio), false);
+    assert.equal(input().source.snapshot().segments.length, 0);
+    assert.equal(capture.changes.length, 1, "接続先が変わっても捕捉の設定は保持する");
+
+    const beforeLeave = input();
+    relocate(null, "outside");
+    assert.equal(beforeLeave.isCurrent(), false);
+    assert.deepEqual(input(), { source: null, reason: "not-available" });
+    assert.equal(server.directAudioSessionRequired(), true);
+    relocate("first", "joining");
+    relocate("first", "joined");
+    const beforeReconnect = input();
+    relocate("first", "disconnected");
+    assert.equal(beforeReconnect.isCurrent(), false);
+    assert.deepEqual(input(), { source: null, reason: "not-available" });
+    relocate("first", "joined");
+    assert.equal(beforeReconnect.isCurrent(), false);
+    assert.equal(input().source, capture.source);
+    assert.equal(capture.changes.length, 1, "同じ VC への一時切断中も設定を切り替えない");
+    assert.equal(server.getTranscript()[0].text, "テスト");
+    assert.deepEqual(sessionChanges, [true]);
+    await server.endStream();
+    assert.deepEqual(capture.changes.at(-1), { enabled: false });
+    assert.deepEqual(sessionChanges, [true, false]);
+    const closed = (await getJson(`${url}/api/state`)).json;
+    assert.equal(closed.directAudioSupported, false);
+    assert.ok(closed.streamPrepRevision > opened.streamPrepRevision);
+  } finally {
+    sse.close();
+    await server.close();
+  }
+});
 
 test("stream game OCR follows the selected window and open venue without triggering Fire", async () => {
   const settingsStore = createInMemorySettingsStore();

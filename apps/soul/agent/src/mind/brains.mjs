@@ -39,7 +39,14 @@
 import os from "node:os";
 import path from "node:path";
 import { createLlmSession } from "./llm-session.mjs";
-import { createCodexSession } from "./codex-session.mjs";
+import { createCodexSession, DIRECT_AUDIO_CODEX_MODEL } from "./codex-session.mjs";
+
+const DIRECT_AUDIO_BRAIN_ID = "codex-63-astra";
+
+/** 判定には場で実際に選ばれた頭の ID を渡す。 @param {unknown} brainId */
+export function supportsDirectAudioForBrain(brainId) {
+  return brainId === DIRECT_AUDIO_BRAIN_ID;
+}
 
 /**
  * 頭の表（フラット registry・v0 裁定=brain-swap.md §2・2026-07-17 追撃で claude/codex の 2 項目から
@@ -114,10 +121,10 @@ export const BRAINS = Object.freeze({
     create: (options) => createCodexSession({ ...options, model: "gpt-6.2-sol", effort: "low" }),
     credentialPath: path.join(os.homedir(), ".codex", "auth.json")
   }),
-  "codex-63-astra": Object.freeze({
-    id: "codex-63-astra",
+  [DIRECT_AUDIO_BRAIN_ID]: Object.freeze({
+    id: DIRECT_AUDIO_BRAIN_ID,
     label: "GPT-6.3 Astra",
-    create: (options) => createCodexSession({ ...options, model: "gpt-6.3-astra", effort: "low" }),
+    create: (options) => createCodexSession({ ...options, model: DIRECT_AUDIO_CODEX_MODEL, effort: "low" }),
     credentialPath: path.join(os.homedir(), ".codex", "auth.json")
   })
 });

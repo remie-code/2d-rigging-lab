@@ -180,6 +180,7 @@ import { createIncrementalSentenceTagBuffer } from "./incremental-sentence-tag-b
 import { createSpeechSentenceDelivery } from "./speech-sentence-delivery.mjs";
 import { DEFAULT_MODEL_IDENTITY, normalizeModelIdentity } from "./model-identity.mjs";
 import { createFireTiming } from "./fire-latency.mjs";
+import { acquireFireAudio, prepareFireAudio } from "./fire-direct-audio.mjs";
 import { appendSoulSkills, loadSoulSkills } from "./soul-skills.mjs";
 import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
@@ -324,6 +325,7 @@ export const FIRE_SYSTEM_PROMPT = appendSoulSkills(buildFireSystemPrompt(), load
  * @param {(buffer: any) => import("../discord/discord-chat-materials.mjs").ChatMaterial[] | null} [options.getChatMaterials]
  * @param {(buffer: any) => {id:string,name:string,kind?:string}[] | null} [options.getTaskDocuments]
  * @param {(buffer: any) => { text: string; delivered: () => void } | null} [options.getLocalTaskResults]
+ * @param {(buffer: any) => import("./fire-direct-audio.mjs").AudioLease | null} [options.getDirectAudioInput]
  *   会話ログ（転写バッファ）を返す。null = 耳未起動（cockpit が pipeline?.transcriptBuffer を渡す）。
  * @param {{ ask: (content: string | Array<any>) => Promise<{ replyText: string; usage?: any }> }} options.session
  *   常駐 LLM セッション（createLlmSession の返り）。ask のみ使う。ここでは作らない/変えない。
@@ -521,7 +523,7 @@ export function createFireOrchestrator(options) {
    * single-flight なので 1 つで足りる。body は受理の時点のロールの体の有無（資源を取るまでは既定の値）。
    * recall は思い出しの目印の拾い場所（streamed = 逐次の部品が読んだもの・final = 最後の parser の結果・
    * discard = 渡さない返事）。
-   * @type {null | { fireId: number | null; cause: object | null; vision: boolean; body: boolean; timing: ReturnType<typeof createFireTiming>; latencyEmitted: boolean; recall: { sawDelta: boolean; streamed: Array<{ request: string; local?: boolean }>; final: Array<{ request: string; local?: boolean }> | null; discard: boolean } }}
+   * @type {null | { fireId: number | null; cause: object | null; vision: boolean; body: boolean; intentCancelled: boolean; serviceTier: string | null; audio: ReturnType<typeof acquireFireAudio> | null; timing: ReturnType<typeof createFireTiming>; latencyEmitted: boolean; recall: { sawDelta: boolean; streamed: Array<{ request: string; local?: boolean }>; final: Array<{ request: string; local?: boolean }> | null; discard: boolean } }}
    */
   let currentFire = null;
 
@@ -1025,6 +1027,8 @@ export function createFireOrchestrator(options) {
       if (status !== "completed") boundary.stop();
     });
     let hasChatMaterials = false;
+    /** @type {ReturnType<typeof prepareFireAudio> | null} */
+    let directAudio = null;
     try {
       // 先頭から: progressive correction → 黙って渡す前置き（思い出し）→ この 1 発の内部指示（コメント反応・
       // 思い出しの結果）→ 会話窓（+ 画像）。
@@ -1045,20 +1049,38 @@ export function createFireOrchestrator(options) {
       const configuredServiceTier =
         typeof resources.configuration?.serviceTier === "string" ? resources.configuration.serviceTier : null;
       const askFire = currentFire;
+      const audioFireId = askFire?.fireId;
       onWillAsk();
-      const asked = await resources.session.ask(askContent, {
-        onTextDelta: (delta) => boundary.append(delta),
-        onTextDone: () => boundary.flush(),
-        ...(hasChatMaterials ? { redactProviderErrors: true } : {}),
-        ...(configuredServiceTier
-          ? {
-              serviceTier: configuredServiceTier,
-              onTurnStarted: (/** @type {any} */ meta) => {
-                if (askFire) askFire.serviceTier = typeof meta?.serviceTier === "string" ? meta.serviceTier : null;
+      if (askFire?.audio && typeof audioFireId === "number") {
+        directAudio = prepareFireAudio(askFire.audio, () =>
+          currentFire === askFire && currentFireResources === resources && getBuffer() === buffer &&
+          !killed && !disposed && !askFire.intentCancelled,
+        (event, fields) => trace(event, { ...fields, fireId: audioFireId }));
+      }
+      let asked;
+      try {
+        asked = await resources.session.ask(askContent, {
+          onTextDelta: (delta) => boundary.append(delta),
+          onTextDone: () => boundary.flush(),
+          ...(hasChatMaterials ? { redactProviderErrors: true } : {}),
+          ...(configuredServiceTier ? { serviceTier: configuredServiceTier } : {}),
+          ...directAudio?.askOptions,
+          ...(configuredServiceTier || directAudio?.askOptions
+            ? {
+                onTurnStarted: (/** @type {any} */ meta) => {
+                  if (askFire && configuredServiceTier) {
+                    askFire.serviceTier = typeof meta?.serviceTier === "string" ? meta.serviceTier : null;
+                  }
+                  directAudio?.accepted(meta?.audioInput);
+                }
               }
-            }
-          : {})
-      });
+            : {})
+        });
+      } catch (error) {
+        directAudio?.failed();
+        throw error;
+      }
+      directAudio?.complete(asked?.audioInput);
       taskResults?.delivered();
       // delta を出さない頭（Claude）の「LLM 最初の文字」は session が測った ttftMs を使う（fire-latency.mjs）。
       if (currentFire && asked && typeof asked === "object") currentFire.timing.noteTtft(/** @type {any} */ (asked).ttftMs);
@@ -1073,7 +1095,8 @@ export function createFireOrchestrator(options) {
     } catch (upstreamError) {
       // Provider errors can include submitted material or its temporary local path.
       // The ordinary Fire error projection is public, including its name and code.
-      const error = hasChatMaterials ? new Error("Discordチャット資料を含むモデルへの問い合わせに失敗") : upstreamError;
+      const error = directAudio?.askOptions ? new Error("音声入力を準備したモデルへの問い合わせに失敗") :
+        hasChatMaterials ? new Error("Discordチャット資料を含むモデルへの問い合わせに失敗") : upstreamError;
       if (delivery) {
         delivery.abort("llm-failed");
         boundary.stop();
@@ -2044,6 +2067,9 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
         vision: false,
         body: defaultBody,
         intentCancelled: false,
+        audio: options.getDirectAudioInput
+          ? acquireFireAudio(() => options.getDirectAudioInput(buffer))
+          : null,
         timing: createFireTiming({ nowImpl: monotonicNowImpl }),
         latencyEmitted: false,
         /** @type {string | null} その返事の turn/start に送った速さの段（Codex の頭・onTurnStarted で知る）。 */

@@ -60,6 +60,7 @@
  */
 
 import { STT_ENGINES } from "../ears/ear-pipeline.mjs";
+import { createDirectAudioHistory } from "../ears/direct-audio-history.mjs";
 import { loadDiscordBotToken, DEFAULT_DISCORD_BOT_KEY_FILE } from "./discord-token.mjs";
 import { loadDiscordLibraries } from "./discord-libraries.mjs";
 import { createDiscordChatReceiver, readableDiscordChat, discordMessageContentStatus, registerSoulVcCommand, SOUL_VC_COMMAND } from "./discord-companion-gateway.mjs";
@@ -70,6 +71,7 @@ import { DISCORD_RECALL_AVOID_QUESTIONS } from "../mind/recall.mjs";
 import {
   createOpusDecoder16k,
   createSpeakerAudioSource,
+  DISCORD_EAR_SAMPLE_RATE,
   isOpusSilenceFrame,
   silencePcm,
   toPcmBuffer
@@ -319,6 +321,7 @@ export function speakerTranscriptMouth(buffer, person) {
  * @param {number} [deps.tailSilenceMs=DISCORD_TAIL_SILENCE_MS]
  * @param {number} [deps.minSpeechMs=DISCORD_MIN_SPEECH_MS]
  * @param {number} [deps.disconnectGraceMs=DISCORD_DISCONNECT_GRACE_MS]  切れたあとの猶予（Domain I・テストは短くする）。
+ * @param {() => number} [deps.directAudioNow]  直接音声用の単調時計（テスト注入）。
  */
 export function createDiscordExperience(deps) {
   const settings = deps.settings;
@@ -333,6 +336,10 @@ export function createDiscordExperience(deps) {
   const tailSilenceMs = deps.tailSilenceMs ?? DISCORD_TAIL_SILENCE_MS;
   const minSpeechMs = deps.minSpeechMs ?? DISCORD_MIN_SPEECH_MS;
   const disconnectGraceMs = deps.disconnectGraceMs ?? DISCORD_DISCONNECT_GRACE_MS;
+  // VoiceReceiver supplies Opus payloads. Allow modest receive-time jitter
+  // while retaining the gap from a missing 20 ms Discord packet.
+  const directAudio = createDirectAudioHistory({ sampleRate: DISCORD_EAR_SAMPLE_RATE, speakerJitterMs: 15, now: deps.directAudioNow });
+  let directAudioEnabled = false;
 
   /** @type {"joining" | "joined" | "disconnected" | "outside" | null} */
   let connection = null;
@@ -478,7 +485,17 @@ export function createDiscordExperience(deps) {
    */
   const ensurePerson = (x, c, userId) => {
     const existing = c.people.get(userId);
-    if (existing) return existing.failed ? null : existing;
+    if (existing) {
+      if (existing.failed && !directAudio.isEnabled()) return null;
+      if (!existing.decoder && existing.failed) {
+        try {
+          existing.decoder = createOpusDecoder16k(x.OpusScript);
+        } catch {
+          return null;
+        }
+      }
+      return existing;
+    }
     if (!linkLive(x, c) || !x.ears || x.ears.isDisposed()) return null;
     x.seq += 1;
     const person = {
@@ -501,7 +518,7 @@ export function createDiscordExperience(deps) {
       return null;
     }
     c.people.set(userId, person);
-    void fetchName(x, person);
+    void fetchName(x, c, person);
     /** @type {any} */
     let ear;
     try {
@@ -517,7 +534,7 @@ export function createDiscordExperience(deps) {
       x.ears.add(person.key, ear);
     } catch {
       failPerson(x, c, person, null);
-      return null;
+      return directAudio.isEnabled() ? person : null;
     }
     person.ear = ear;
     Promise.resolve()
@@ -549,7 +566,8 @@ export function createDiscordExperience(deps) {
    */
   const failPerson = (x, c, person, reason) => {
     person.failed = true;
-    releasePerson(c, person);
+    if (directAudio.isEnabled()) person.source.dispose();
+    else releasePerson(c, person);
     try {
       void x.ears?.drop(person.key);
     } catch {
@@ -603,12 +621,15 @@ export function createDiscordExperience(deps) {
     }
   };
 
-  /** 名前は 1 人 1 回だけ取る（特権 Intent なしで取れる・受信の試し）。取れなければ名前なし。 @param {any} x @param {any} person */
-  const fetchName = async (x, person) => {
+  /** 名前は 1 人 1 回だけ取る（特権 Intent なしで取れる・受信の試し）。取れなければ名前なし。 @param {any} x @param {any} c @param {any} person */
+  const fetchName = async (x, c, person) => {
     try {
       const member = await x.guild.members.fetch(person.userId);
       const name = member && typeof member.displayName === "string" ? member.displayName.trim() : "";
-      if (name.length > 0) person.name = name;
+      if (name.length > 0 && linkLive(x, c) && !person.gone) {
+        person.name = name;
+        directAudio.nameSpeaker(person.userId, name);
+      }
     } catch {
       // 名前が取れなくても聞く（行は名前なしの you）。
     }
@@ -620,6 +641,8 @@ export function createDiscordExperience(deps) {
    */
   const handleSpeakingStart = (x, c, userId) => {
     if (!linkLive(x, c) || typeof userId !== "string" || userId === x.botId) return;
+    const knownChannel = x.guild?.voiceStates?.cache?.get(userId)?.channelId;
+    if (knownChannel != null && knownChannel !== c.channelId) return;
     const receiver = c.receiver;
     // 同じ人の購読が続いている間（黙って閉じる前）は、同じ購読のまま。
     if (receiver.subscriptions.has(userId)) return;
@@ -634,18 +657,27 @@ export function createDiscordExperience(deps) {
       return;
     }
     x.counters.utterances += 1;
+    directAudio.breakSpeaker(userId);
+    const channelId = c.channelId;
+    let open = true;
     stream.on("data", (/** @type {Buffer} */ packet) => {
-      if (!linkLive(x, c) || person.gone || person.failed) return;
+      if (!open || !linkLive(x, c) || c.channelId !== channelId || person.gone || !person.decoder) return;
       x.counters.packets += 1;
       // §6.4 の 1: 3 バイトの無音のフレームはデコードの前に捨てる。
       if (isOpusSilenceFrame(packet)) {
         x.counters.silenceFrames += 1;
+        directAudio.breakSpeaker(userId);
         return;
       }
       try {
-        person.source.push(toPcmBuffer(person.decoder.decode(packet)));
+        const pcm = toPcmBuffer(person.decoder.decode(packet));
+        if (directAudio.isEnabled() && x.guild?.voiceStates?.cache?.get(userId)?.channelId === channelId) {
+          directAudio.pushSpeaker(pcm, userId, person.name);
+        }
+        if (!person.failed) person.source.push(pcm);
       } catch {
         x.counters.decodeErrors += 1;
+        directAudio.breakSpeaker(userId);
       }
     });
     stream.on("error", () => {
@@ -653,7 +685,8 @@ export function createDiscordExperience(deps) {
     });
     // 購読の終わり（黙った）: 耳の区切りが閉じるよう短い無音を足す（Discord は黙っている間は音を送らない）。
     stream.once("close", () => {
-      if (!linkLive(x, c) || person.gone || person.failed) return;
+      open = false;
+      if (!linkLive(x, c) || c.channelId !== channelId || person.gone || person.failed) return;
       person.source.push(silencePcm(tailSilenceMs));
     });
   };
@@ -798,11 +831,12 @@ export function createDiscordExperience(deps) {
     // Discord の画面で動かされた: ライブラリは同じ接続のまま動いた先へつなぎ直す（joinConfig.channelId を書き換える）。
     // 動いた先を今の VC として追う（名前・人の出入りを見る先を替える）。前の VC の人の耳は drop。出口と receiver は同じ接続のまま。
     const fromName = c.channelName;
+    directAudio.reset();
     c.channelId = to;
     c.channelName = channelNameOf(newState?.channel) ?? null;
-    notifyChanged(x);
     const people = [...c.people.values()];
     for (const person of people) void dropPerson(x, c, person);
+    notifyChanged(x);
     say(`moved by someone (dropped speakers ${people.length})`);
     const notify = () => {
       emitVc(x, { kind: "vc-moved", fromChannelName: fromName, channelName: c.channelName });
@@ -939,7 +973,10 @@ export function createDiscordExperience(deps) {
     if (!c || c.closed) return;
     c.closed = true;
     // 畳み始めた時点で「今の VC」ではない（畳んでいる間に届く知らせ・操作は、この接続の分を今の VC とみなさない）。
-    if (x.link === c) x.link = null;
+    if (x.link === c) {
+      x.link = null;
+      directAudio.configure({ enabled: false });
+    }
     clearGrace(c);
     for (const off of c.offs.splice(0)) {
       try {
@@ -1117,6 +1154,7 @@ export function createDiscordExperience(deps) {
     // 耳の束（体験の間 1 つ・人ごとの耳は話し始めたときに束ねる）。
     if (!x.ears) x.ears = x.venue.createEars();
     c.receiver = c.connection.receiver;
+    directAudio.configure({ enabled: directAudioEnabled });
     listen(c.offs, c.receiver.speaking, "start", (/** @type {string} */ userId) => handleSpeakingStart(x, c, userId));
     if (!x.voiceStateListening) {
       // client の購読は体験の分（抜けても外さない）。
@@ -1160,6 +1198,7 @@ export function createDiscordExperience(deps) {
     if (!x || (x.closed && !x.pendingVoiceDestroy)) return;
     if (!x.closed) {
       x.closed = true;
+      if (experience === x) directAudio.configure({ enabled: false });
       x.companionAbort.abort();
       x.chat?.clear();
       for (const off of x.offs.splice(0)) {
@@ -1753,6 +1792,22 @@ export function createDiscordExperience(deps) {
   });
 
   return Object.freeze({
+    directAudio: Object.freeze({
+      /** @param {{ enabled: boolean; maxDurationMs?: number }} config */
+      configure({ enabled, maxDurationMs }) {
+        directAudioEnabled = enabled;
+        const c = experience?.link;
+        directAudio.configure({ enabled: enabled && c?.readyOnce === true && !c.closed && !experience.closed, maxDurationMs });
+        if (!enabled && c) {
+          for (const person of c.people.values()) {
+            if (person.failed) releasePerson(c, person);
+          }
+        }
+      },
+      snapshot: directAudio.snapshot,
+      isCurrent: directAudio.isCurrent,
+      acknowledge: directAudio.acknowledge
+    }),
     prepareEntrance,
     abortEntrance,
     openEntrance,
