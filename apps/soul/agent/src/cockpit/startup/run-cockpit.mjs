@@ -55,6 +55,7 @@ import {
 } from "../../mind/conversation-instructions.mjs";
 import { createSessionProxy } from "../../mind/conversation-session-proxy.mjs";
 import { createLazyChannel, resolveFireChannel } from "../../channel/cockpit-channel.mjs";
+import { createVisionHistory } from "../../eyes/vision-history.mjs";
 import { createVisionTargetHooks, createVenueVisionTarget } from "../../eyes/cockpit-vision-target.mjs";
 import {
   createSelfFireHooks,
@@ -339,6 +340,7 @@ export async function runCockpit(args, remoteVenueId) {
   const residentCapture = createResidentCapture({
     onEvent: (event) => process.stdout.write(formatCaptureEventLine(event))
   });
+  const visionHistory = createVisionHistory({ captureImpl: residentCapture.capture });
   const lazyChannel = createLazyChannel(initialUrl, {
     onTrace: (event, fields) => fireDiagnostics.record(event, fields)
   });
@@ -939,7 +941,7 @@ export async function runCockpit(args, remoteVenueId) {
       // （vision-capture-latency §4・使えない間は captureWindow＝毎回起動に戻る）。
       // Discord モード Domain G: Discord の場では Discord の準備の見る窓（§createVenueVisionTarget）。
       getVisionTarget: venueVisionTarget,
-      captureImpl: residentCapture.capture,
+      captureImpl: visionHistory.capture,
       speakDeps: productionSpeakDeps(),
       ...(windowMs != null ? { windowMs } : {}),
       ...(maxChars != null ? { maxChars } : {})
@@ -1041,6 +1043,7 @@ export async function runCockpit(args, remoteVenueId) {
     // をそのまま使う・差し替え不要）。
     onSetVisionTarget: visionTargetHooks.onSetVisionTarget,
     visionTargetStatus: visionTargetHooks.visionTargetStatus,
+    visionHistory,
     gameDialogueOcr: {
       intervalMs: resolveStreamGameOcrInterval(process.env.STREAM_GAME_OCR_INTERVAL_MS),
       getTarget: visionTargetHooks.getVisionTarget
@@ -1200,6 +1203,7 @@ export async function runCockpit(args, remoteVenueId) {
     forceExit: () => process.exit(130),
     finalize: async () => {
       // 撮る係は close() の onEyesStop で止まっているはずだが、途中で throw しても取り残さない（冪等）。
+      visionHistory.stop();
       residentCapture.stop();
       quotaMonitor.stop();
       // 記録の書き残しを少しだけ待つ（固まらないよう上限つき）。

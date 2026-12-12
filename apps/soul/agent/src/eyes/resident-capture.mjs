@@ -115,6 +115,7 @@ export function buildResidentCaptureScriptText(opts = {}) {
     "  $bitmap = New-Object System.Drawing.Bitmap $width, $height",
     "  $graphics = [System.Drawing.Graphics]::FromImage($bitmap)",
     "  $hdc = $graphics.GetHdc()",
+    "  $capturedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()",
     "  $printed = [EyesNative]::PrintWindow($hwnd, $hdc, 2)",
     "  $graphics.ReleaseHdc($hdc)",
     "  $graphics.Dispose()",
@@ -134,7 +135,7 @@ export function buildResidentCaptureScriptText(opts = {}) {
     "  $resized.Dispose()",
     "  $b64 = [Convert]::ToBase64String($ms.ToArray())",
     "  $ms.Dispose()",
-    "  return @('CAPTURE_OK', [string]$outW, [string]$outH, $b64)",
+    '  return @(\'CAPTURE_OK\', [string]$outW, [string]$outH, $b64, "$($proc.Id):$($hwnd.ToInt64())", [string]$capturedAtMs)',
     "}",
     "$out = [Console]::Out",
     "$reader = [Console]::In",
@@ -171,8 +172,9 @@ export function buildResidentCaptureRequestLine(id, title) {
 }
 
 /**
- * @typedef {{ jpegBase64: string; width: number; height: number; elapsedMs: number } |
- *   { error: { kind: "notFound"|"minimized"|"failed"|"timeout"; message: string } }} CaptureResult
+ * @typedef {{ jpegBase64: string; width: number; height: number; elapsedMs: number; windowIdentity?: string; capturedAtMs?: number } |
+ *   { error: { kind: "notFound"|"minimized"|"failed"|"timeout"|"aborted"; message: string } }} CaptureResult
+ * @typedef {{ background?: boolean; includeWindowIdentity?: boolean; includeCaptureTimestamp?: boolean; signal?: AbortSignal }} CaptureOptions
  */
 
 /**
@@ -197,7 +199,7 @@ export function buildResidentCaptureRequestLine(id, title) {
  * @param {number} [options.startupTimeoutMs=RESIDENT_STARTUP_TIMEOUT_MS]
  * @param {number} [options.restartDelayMs=RESIDENT_RESTART_DELAY_MS]
  * @param {number} [options.maxStartFailures=RESIDENT_MAX_START_FAILURES]
- * @param {(title: string) => Promise<CaptureResult>} [options.fallbackCaptureImpl]
+ * @param {(title: string, options?: CaptureOptions) => Promise<CaptureResult>} [options.fallbackCaptureImpl]
  *   撮る係が使えないときの撮り方（既定 window-capture.mjs の captureWindow = 毎回起動）。
  * @param {*} [options.spawnImpl]  テスト用 spawn 差し替え。
  * @param {() => number} [options.nowImpl]
@@ -208,7 +210,7 @@ export function buildResidentCaptureRequestLine(id, title) {
  * @returns {{
  *   start: () => void;
  *   stop: () => void;
- *   capture: (title: string) => Promise<CaptureResult>;
+ *   capture: (title: string, options?: CaptureOptions) => Promise<CaptureResult>;
  *   status: () => "stopped" | "starting" | "ready" | "gaveUp";
  * }}
  */
@@ -468,14 +470,15 @@ export function createResidentCapture(options = {}) {
    * 撮る係が使えないときの撮り方（毎回起動）。
    * @param {string} title
    * @param {string} fallbackReason
+   * @param {CaptureOptions} options
    * @returns {Promise<CaptureResult>}
    */
-  async function captureByFallback(title, fallbackReason) {
+  async function captureByFallback(title, fallbackReason, options) {
     const startedAt = nowImpl();
     /** @type {CaptureResult} */
     let result;
     try {
-      result = await fallbackCaptureImpl(title);
+      result = await fallbackCaptureImpl(title, options);
     } catch (error) {
       result = { error: { kind: "failed", message: error instanceof Error ? error.message : String(error) } };
     }
@@ -522,16 +525,20 @@ export function createResidentCapture(options = {}) {
     /**
      * 窓を 1 枚撮る。撮る係が使えるならそれに頼み、使えないなら毎回起動に戻す（冒頭の注記）。
      * @param {string} title 完全一致タイトル。
+     * @param {CaptureOptions} [options] background の場合、常駐側が空いている時だけ撮影する。
+     * signal は単発側を終了する。すでに常駐側へ送った撮影はワーカーのスロットを維持し、完了時に結果を破棄する。
      * @returns {Promise<CaptureResult>}
      */
-    async capture(title) {
+    async capture(title, options = {}) {
       if (typeof title !== "string" || title.length === 0) {
         throw new TypeError("captureWindow: title must be a non-empty string");
       }
+      if (options.signal?.aborted) return { error: { kind: "aborted", message: "capture was cancelled" } };
       const w = worker;
       if (state !== "ready" || !w || inflight) {
         const fallbackReason = inflight ? "busy" : state;
-        return captureByFallback(title, fallbackReason);
+        if (options.background) return { error: { kind: "failed", message: `capture helper unavailable: ${fallbackReason}` } };
+        return captureByFallback(title, fallbackReason, options);
       }
       requestSeq += 1;
       const id = String(requestSeq);
@@ -563,6 +570,7 @@ export function createResidentCapture(options = {}) {
           });
         }
       });
+      if (options.signal?.aborted) return { error: { kind: "aborted", message: "capture was cancelled" } };
       emit({
         type: "capture",
         via: "resident",
@@ -570,7 +578,13 @@ export function createResidentCapture(options = {}) {
         ok: !("error" in result),
         kind: "error" in result ? result.error.kind : null
       });
-      return result;
+      if ("error" in result) return result;
+      const { windowIdentity, capturedAtMs, ...image } = result;
+      return {
+        ...image,
+        ...(options.includeWindowIdentity && windowIdentity ? { windowIdentity } : {}),
+        ...(options.includeCaptureTimestamp && capturedAtMs !== undefined ? { capturedAtMs } : {})
+      };
     }
   };
 }

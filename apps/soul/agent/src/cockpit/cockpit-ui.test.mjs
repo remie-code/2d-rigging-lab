@@ -371,7 +371,7 @@ test("isStuckToBottom: 末尾近傍のみ true（閾値 STICK_THRESHOLD_PX）", 
 
 test("settingsFromSnapshot: 設定系現況の取り出し（欠落は null・applyState :279-283 の入力）", () => {
   assert.deepEqual(settingsFromSnapshot(null), {
-    channel: null, visionTarget: null, selfFire: null, verbosity: null, audioDevice: null, chat: null,
+    channel: null, visionTarget: null, visionHistory: null, selfFire: null, verbosity: null, audioDevice: null, chat: null,
     bargeIn: null, // 「朗読と合いの手」: gate 未生成なら null（selfFire と同型）。
     speakStart: null, // speak-now 合意 §5: scheduler 未生成なら null（verbosity と同型）。
     commentBusy: null, // コメント反応の合意 §2: scheduler 未生成なら null（speakStart と同型）。
@@ -389,6 +389,7 @@ test("settingsFromSnapshot: 設定系現況の取り出し（欠落は null・ap
   const s = {
     channel: { configured: true, url: "ws://x — redacted" },
     visionTarget: { title: "FooGame" },
+    visionHistory: { frameCount: 3, intervalMs: 500 },
     selfFire: { enabled: true },
     verbosity: "chatty",
     speakStart: "speak-now",
@@ -966,16 +967,16 @@ test("SettingsSelect vnode: view-logic の option 列（{value,label}）を機�
   assert.equal(collectText(vnode).join(""), "MV7+FooGame (foo.exe)");
 });
 
-test("SettingsSelect vnode: モデル欄の8選択肢（BRAIN_LABELS 由来）", () => {
+test("SettingsSelect vnode: モデル欄の9選択肢（BRAIN_LABELS 由来）", () => {
   const options = Object.keys(BRAIN_LABELS).map((id) => ({ value: id, label: BRAIN_LABELS[id] }));
   const vnode = SettingsSelect({ options, value: "codex", onChange: () => {} });
   const select = collectElements(vnode).find((n) => n.type === "select");
   assert.equal(select.props.value, "codex");
   const opts = collectElements(vnode).filter((n) => n.type === "option");
-  assert.deepEqual(opts.map((o) => o.props.value), ["claude", "claude-opus-55", "codex", "codex-56-sol", "codex-astra", "codex-61-sol", "codex-62-astra", "codex-62-sol"]);
+  assert.deepEqual(opts.map((o) => o.props.value), ["claude", "claude-opus-55", "codex", "codex-56-sol", "codex-astra", "codex-61-sol", "codex-62-astra", "codex-62-sol", "codex-63-astra"]);
   assert.equal(
     collectText(vnode).join(""),
-    "Claude (Opus 4.8)Claude (Opus 5.5)Codex (GPT-5.6 Terra)Codex (GPT-5.6 Sol)GPT-6 AstraGPT-6.1 SolGPT-6.2 AstraGPT-6.2 Sol"
+    "Claude (Opus 4.8)Claude (Opus 5.5)Codex (GPT-5.6 Terra)Codex (GPT-5.6 Sol)GPT-6 AstraGPT-6.1 SolGPT-6.2 AstraGPT-6.2 SolGPT-6.3 Astra"
   );
 });
 
@@ -1104,4 +1105,28 @@ test("声の方式は配信の準備から外れてロールの声になった�
   assert.doesNotMatch(app, /ttsEngine=\$\{tts \? tts\.engine : null\}/, "設定のダイアログへ声の方式を渡さない");
   assert.match(app, /if \(s\.tts\) setTts\(s\.tts\)/);
   assert.match(app, /<\$\{HealthLine\}[^>]*tts=\$\{tts\}/, "ログのタブの健康 1 行の tts: は今のまま");
+});
+
+test("画面履歴ログは最新の画像グループを残し、上限を超えた画像を解放する", () => {
+  let feed = emptyFeed();
+  const frames = [-990, -482, 0].map((offsetMs) => ({ offsetMs, jpegBase64: "a" }));
+  for (let fireId = 1; fireId <= 100; fireId++) {
+    feed = feedWithVisionMarker(feed, { title: "Game", fireId, frames }, fireId);
+  }
+  assert.equal(feed.rows.length, 100);
+  assert.equal(feed.rows.flatMap((row) => row.frames).filter((frame) => frame.src).length, 24);
+  assert.equal(feed.rows[91].imagesUnavailable, true);
+  assert.deepEqual(feed.rows.at(-1).frames.map((frame) => frame.label), ["-990 ms", "-482 ms", "現在"]);
+
+  const jpegBase64 = "a".repeat(3 * 1024 * 1024);
+  for (let fireId = 101; fireId <= 105; fireId++) {
+    feed = feedWithVisionMarker(feed, { fireId, frames: [{ offsetMs: 0, jpegBase64 }] }, fireId);
+  }
+  assert.equal(feed.rows.flatMap((row) => row.frames).filter((frame) => frame.src).length, 4);
+  assert.equal(feed.rows[100].frames[0].src, null);
+
+  const oversized = { offsetMs: -485, jpegBase64: "a".repeat(12 * 1024 * 1024 + 1) };
+  feed = feedWithVisionMarker(feed, { fireId: 106, frames: [oversized, frames.at(-1)] }, 106);
+  assert.deepEqual(feed.rows.at(-1).frames, [{ label: "-485 ms", src: null }, { label: "現在", src: null }]);
+  assert.equal(feed.rows[104].frames[0].src.length > jpegBase64.length, true);
 });

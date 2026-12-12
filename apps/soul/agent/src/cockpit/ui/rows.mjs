@@ -52,6 +52,7 @@ import {
   speakNowErrorGhostLabel,
   commentJudgmentErrorGhostLabel
 } from "../view-logic/ghost.mjs";
+import { boundVisionLogEvent, MAX_VISION_LOG_IMAGE_CHARS, MAX_VISION_LOG_IMAGES } from "../view-logic/vision-log.mjs";
 import { formatClock } from "../view-logic/format-time.mjs";
 
 /** @typedef {{ rows: any[]; nextId: number }} FeedState */
@@ -139,14 +140,44 @@ export function feedWithExpression(feed, d, nowMs) {
  * @param {FeedState} feed  @param {any} d  SSE visionCaptured ペイロード。  @param {number} nowMs
  */
 export function feedWithVisionMarker(feed, d, nowMs) {
-  return appended(feed, {
+  const event = boundVisionLogEvent(d ?? {});
+  const src = (jpeg) => jpeg ? "data:image/jpeg;base64," + jpeg : null;
+  const frames = event.frames?.map((frame) => ({
+    src: src(frame.jpegBase64),
+    label: frame.offsetMs === 0 ? "現在" : `${frame.offsetMs} ms`
+  }));
+  const next = appended(feed, {
     kind: "vision-marker",
     timeText: formatClock(nowMs),
     whoText: "vision",
     markerText: "*",
     text: visionMarkerText(d),
-    thumbSrc: d && d.jpegBase64 ? "data:image/jpeg;base64," + d.jpegBase64 : null
+    fireId: event.fireId ?? null,
+    thumbSrc: src(event.jpegBase64),
+    frames,
+    imagesUnavailable: event.imagesUnavailable === true
   });
+
+  // Discard oldest groups atomically, keeping their text and relative times.
+  let count = 0;
+  let chars = 0;
+  const dataUrlPrefixLength = "data:image/jpeg;base64,".length;
+  for (let index = next.rows.length - 1; index >= 0; index--) {
+    const row = next.rows[index];
+    if (row.kind !== "vision-marker" || row.imagesUnavailable) continue;
+    const sources = (row.frames?.map((frame) => frame.src) ?? [row.thumbSrc]).filter(Boolean);
+    count += sources.length;
+    chars += sources.reduce((total, source) => total + source.length - dataUrlPrefixLength, 0);
+    if (sources.length && (count > MAX_VISION_LOG_IMAGES || chars > MAX_VISION_LOG_IMAGE_CHARS)) {
+      next.rows[index] = {
+        ...row,
+        thumbSrc: null,
+        frames: row.frames?.map((frame) => ({ ...frame, src: null })),
+        imagesUnavailable: true
+      };
+    }
+  }
+  return next;
 }
 
 /**

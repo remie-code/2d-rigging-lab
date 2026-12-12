@@ -218,7 +218,7 @@ test("App（ソース）: Discord の場の間は右の領域に DiscordPanel（
   assert.match(app, /import \{ DiscordPanel \} from "\.\/discord-panel\.mjs";/);
   assert.match(
     app,
-    /\? html`<\$\{DiscordPanel\}\n\s+stream=\$\{settings\.stream\}\n\s+soul=\$\{soul\}\n\s+setSoul=\$\{setSoul\}\n\s+fireNote=\$\{fireNote\}\n\s+setFireNote=\$\{setFireNote\}\n\s+selfFire=\$\{settings\.selfFire\}\n\s+bargeIn=\$\{settings\.bargeIn\}\n\s+applySnapshot=\$\{applySnapshot\}\n\s+fetchImpl=\$\{props\.fetchImpl\}\n\s+\/>`\n\s+: html`<\$\{CommentsPanel\} rows=\$\{commentRows\} \/>`/
+    /\? html`<\$\{DiscordPanel\}\n\s+stream=\$\{settings\.stream\}\n\s+soul=\$\{soul\}\n\s+setSoul=\$\{setSoul\}\n\s+fireNote=\$\{fireNote\}\n\s+setFireNote=\$\{setFireNote\}\n\s+selfFire=\$\{settings\.selfFire\}\n\s+visionHistory=\$\{settings\.visionHistory\}\n\s+bargeIn=\$\{settings\.bargeIn\}\n\s+applySnapshot=\$\{applySnapshot\}\n\s+fetchImpl=\$\{props\.fetchImpl\}\n\s+\/>`\n\s+: html`<\$\{CommentsPanel\} rows=\$\{commentRows\} \/>`/
   );
 });
 

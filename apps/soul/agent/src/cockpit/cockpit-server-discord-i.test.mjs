@@ -27,6 +27,8 @@ import { controlUsageRecord, fireRefusedUsageRecord } from "../mind/session-usag
 import { createRoleHooks, resolveWriterBrainDef } from "../../scripts/cockpit.mjs";
 import { normalizeRole, roleIdentity, writeRole } from "../roles/role-store.mjs";
 import { MODEL_IDENTITIES } from "../mind/model-identity.mjs";
+import { createVisionTargetHooks, createVenueVisionTarget } from "../eyes/cockpit-vision-target.mjs";
+import { createVisionHistory } from "../eyes/vision-history.mjs";
 import { createFireOrchestrator } from "../mind/fire-orchestrator.mjs";
 import { runLocalTask } from "../mind/local-task.mjs";
 import { makeLocalTaskPdf } from "../test-support/local-task-pdf.mjs";
@@ -293,6 +295,7 @@ function companionGateway(fake, { intent = true, denyOnLogin = false, commands =
 /**
  * @param {{ discord?: boolean; graceMs?: number; companion?: { intent?: boolean; denyOnLogin?: boolean; commands?: any[]; openSession?: Promise<any> };
  *   remote?: { failBody?: boolean };
+ *   visionHistory?: ReturnType<typeof createVisionHistory>;
  *   localTasks?: { ask: (content: any, callbacks: any) => Promise<any>; spoken: string[]; run: NonNullable<Parameters<typeof createCockpitServer>[0]["localTaskRunner"]> } }} [p]
  */
 async function startServer(p = {}) {
@@ -385,16 +388,29 @@ async function startServer(p = {}) {
     };
   }
   const local = p.localTasks;
+  const visionHooks = createVisionTargetHooks(settings);
+  const visionTarget = createVenueVisionTarget({
+    stream: visionHooks.getVisionTarget,
+    discord: () => server.discordVisionTitle(),
+    experience: () => server.venueContext()?.experience ?? null
+  });
+  const visionAsks = [];
   server = createCockpitServer({
+    ...visionHooks,
+    visionHistory: p.visionHistory,
     pipelineFactory: /** @type {any} */ (ears.factory),
-    fireOrchestratorFactory: local ? (hooks) => {
+    fireOrchestratorFactory: local || p.visionHistory ? (hooks) => {
       orchestrator.record.hooks = hooks;
       return createFireOrchestrator({
         ...hooks,
         nowImpl: () => now,
-        session: { ask: local.ask },
+        session: { ask: local?.ask ?? (async (content) => {
+          visionAsks.push(content);
+          return { replyText: "見えたよ" };
+        }) },
+        ...(p.visionHistory ? { getVisionTarget: visionTarget, captureImpl: p.visionHistory.capture } : {}),
         speakImpl: async (text) => {
-          local.spoken.push(text);
+          local?.spoken.push(text);
           return { timeline: [], rttMs: 0, wavDurationSec: 0, wavPath: "fake.wav" };
         },
         channel: { sendSpeech: async () => ({ result: "accepted", error: null, rttMs: 0 }) },
@@ -436,6 +452,7 @@ async function startServer(p = {}) {
     gateway,
     ears,
     orchestrator,
+    visionAsks,
     refused,
     controls,
     judgeRequests,
@@ -1280,6 +1297,110 @@ test("Domain I 配信の場は変わらない: vcName は null・connection は 
     assert.deepEqual(h.refused, []);
     assert.deepEqual(h.controls, []);
   } finally {
+    await h.cleanup();
+  }
+});
+
+test("配信・Discord VC の画面履歴を分離し、切断中の単発と再接続の競合を扱う", async () => {
+  let now = 2000;
+  let sampler;
+  let blocked;
+  let signal;
+  let blockNext = false;
+  const captures = [];
+  const visionHistory = createVisionHistory({
+    nowImpl: () => now,
+    setIntervalImpl(fn) { sampler = fn; return 1; },
+    clearIntervalImpl() { sampler = null; },
+    async captureImpl(title, { background, signal: captureSignal }) {
+      const frame = { jpegBase64: `${title}:${now}`, width: 3, height: 2, capturedAtMs: now, windowIdentity: title };
+      captures.push({ title, background });
+      if (blockNext && !background) {
+        blockNext = false;
+        signal = captureSignal;
+        blocked = Promise.withResolvers();
+        await blocked.promise;
+      }
+      return frame;
+    }
+  });
+  const h = await startServer({ visionHistory });
+  const sse = openEvents(h.url);
+  const fire = () => {
+    h.orchestrator.record.hooks.getBuffer().append({ startMs: 0, endMs: 900, text: "今の見た？" });
+    return post(h.url, "/api/vision-fire", {});
+  };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const screenImages = (index) => h.visionAsks[index].filter((item) => item.type === "image").map((item) => item.source.data);
+  try {
+    await waitUntil(() => sse.events.some((e) => e.event === "state"));
+    await post(h.url, "/api/vision-target", { title: "配信の窓" });
+    assert.equal((await post(h.url, "/api/stream/start", { device: "Mic" })).status, 200);
+    await settle();
+    now += 500;
+    assert.equal((await fire()).status, 202);
+    assert.deepEqual(screenImages(0), ["配信の窓:2000", "配信の窓:2500"]);
+    await post(h.url, "/api/stream/stop", {});
+    assert.equal(sampler, null);
+
+    await post(h.url, "/api/discord/vision-target", { title: null });
+    await openDiscord(h);
+    const beforeNoTarget = captures.length;
+    assert.equal((await fire()).json.reason, "vision-no-target");
+    assert.equal(captures.length, beforeNoTarget);
+    assert.equal(sampler, null);
+
+    await post(h.url, "/api/discord/vision-target", { title: "Discord の窓" });
+    await settle();
+    now += 500;
+    assert.equal((await fire()).status, 202);
+    assert.deepEqual(screenImages(1), ["Discord の窓:2500", "Discord の窓:3000"]);
+
+    h.fake.setConnectionStatus("disconnected");
+    assert.equal(sampler, null);
+    now += 500;
+    assert.equal((await fire()).status, 202);
+    assert.deepEqual(screenImages(2), ["Discord の窓:3500"]);
+
+    blockNext = true;
+    now += 500;
+    const stale = fire();
+    await waitUntil(() => blocked != null);
+    now += 100;
+    h.fake.setConnectionStatus("ready");
+    assert.equal(signal.aborted, true);
+    assert.equal(typeof sampler, "function");
+    blocked.resolve();
+    assert.equal((await stale).json.reason, "vision-capture-failed");
+
+    await settle();
+    now += 500;
+    assert.equal((await fire()).status, 202);
+    assert.deepEqual(screenImages(3), ["Discord の窓:4100", "Discord の窓:4600"]);
+    await waitUntil(() => sse.events.filter((e) => e.event === "visionCaptured").length === 4);
+    assert.deepEqual(sse.events.filter((e) => e.event === "visionCaptured")
+      .map((event) => event.data.frames.map((frame) => frame.jpegBase64)),
+      h.visionAsks.map((_, index) => screenImages(index)));
+
+    const beforeMove = sampler;
+    h.fake.moveBot(CHANNEL_2);
+    await waitUntil(() => typeof sampler === "function" && sampler !== beforeMove);
+    const beforeLeave = sampler;
+    await post(h.url, "/api/discord/vc", { action: "leave" });
+    const afterLeaving = captures.length;
+    assert.equal(sampler, null);
+    beforeLeave();
+    await settle();
+    assert.equal((await fire()).json.reason, "not-in-vc");
+    assert.equal(captures.length, afterLeaving);
+    await post(h.url, "/api/discord/vc", { action: "join", channelId: CHANNEL_2 });
+    assert.equal(typeof sampler, "function");
+    await post(h.url, "/api/discord/vision-target", { title: null });
+    assert.equal(sampler, null);
+    await post(h.url, "/api/stream/stop", {});
+  } finally {
+    blocked?.resolve();
+    sse.close();
     await h.cleanup();
   }
 });

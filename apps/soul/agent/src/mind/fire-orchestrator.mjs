@@ -184,6 +184,8 @@ import { appendSoulSkills, loadSoulSkills } from "./soul-skills.mjs";
 import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
 
+/** @typedef {{ jpegBase64: string; width: number; height: number; capturedAtMs: number; offsetMs: number }} VisionFrame */
+
 
 /** 視覚発火の最小指示文（wave 計画 §2 裁定・人格の作り込みはしない＝persona の領分）。 */
 const VISION_INSTRUCTION_TEXT = "今の画面を見て、直近の会話と合わせて自然に反応してください。";
@@ -346,7 +348,7 @@ export const FIRE_SYSTEM_PROMPT = appendSoulSkills(buildFireSystemPrompt(), load
  * @param {number} [options.windowMs=FIRE_WINDOW_MS]  注入窓幅。
  * @param {number} [options.maxChars=FIRE_MAX_CHARS]  注入文字数上限。
  * @param {() => number} [options.nowImpl=Date.now]  窓の起点となる壁時計（注入可）。
- * @param {typeof defaultCaptureWindow} [options.captureImpl]  視覚発火のキャプチャ実装（既定 captureWindow・テスト差し替え可能）。
+ * @param {(title: string) => Promise<Awaited<ReturnType<typeof defaultCaptureWindow>> & { frames?: VisionFrame[] }>} [options.captureImpl]  視覚発火のキャプチャ実装（既定 captureWindow・テスト差し替え可能）。
  * @param {() => (string | null | undefined) | Promise<string | null | undefined>} [options.getVisionTarget]
  *   視覚発火の対象ウインドウタイトルを解決する関数（cockpit-settings 等・orchestrator は対象設定を所有しない）。
  *   未注入 or null/空文字を返せば「対象未設定」として視覚発火を中止する。
@@ -360,7 +362,7 @@ export const FIRE_SYSTEM_PROMPT = appendSoulSkills(buildFireSystemPrompt(), load
  *   非数値なら null）を additive で乗せる（多頭化 Domain C・観測層の応答レイテンシ実値化）。
  *   NG ブロック時/barge-in 中断時の soul 追記は既存どおり latencyMs を持たない entry（結線層側で null 扱い）。
  * @param {(info: object) => void} [options.onExpression]  演出適用の通知（語ごとに {word, args?, applied, rejected}）。
- * @param {(info: { title: string; width: number; height: number; jpegBase64: string; elapsedMs: number }) => void} [options.onVisionCaptured]
+ * @param {(info: { fireId: number | null; title: string; width: number; height: number; elapsedMs: number; jpegBase64?: string; frames?: VisionFrame[] }) => void} [options.onVisionCaptured]
  *   視覚発火のキャプチャ成功通知（「見た」事実・サムネ用 base64 はここにだけ載る。会話ログには積まない）。
  * @param {(info: { usage: any; vision: boolean }) => void} [options.onUsage]
  *   ask ごとの usage 通知（通常 Fire・視覚発火の両方・usage が null/undefined のときは発火しない）。
@@ -1673,19 +1675,13 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
    * **呼び出し元が thinking 遷移・accept emit・失敗の握り（fireError）・finally idle を持つ**（この関数は
    * throw しうる。それを catch するのは呼び出し元の責務）。S5 の元インライン実装と完全に同一の外形。
    * @param {{ all: Function; append: Function }} buffer
-   * @param {{ jpegBase64: string; width: number; height: number; elapsedMs: number }} captured
+   * @param {{ jpegBase64: string; width: number; height: number; elapsedMs: number; frames?: VisionFrame[] }} captured
    * @param {string} title
    * @returns {Promise<object>}
    */
   const askWithVision = async (buffer, captured, title, resources) => {
-    // 「見た」事実の通知（サムネ用 base64 はここにだけ載る・会話ログの正本には積まない）。
-    emit(onVisionCaptured, {
-      title,
-      width: captured.width,
-      height: captured.height,
-      jpegBase64: captured.jpegBase64,
-      elapsedMs: captured.elapsedMs
-    });
+    const historyFrames = captured.frames;
+    const frames = historyFrames ?? [captured];
 
     // 会話窓 + 視覚指示テキストと画像ブロックを content 配列（**画像先行**）にして注入。
     const nowMs = nowImpl();
@@ -1693,10 +1689,14 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
     const injectedText = injection.text;
     const injectedChars = injection.charCount;
     const includedCount = injection.includedCount;
-    const instructionText =
-      injectedText.length > 0 ? `${injectedText}\n${VISION_INSTRUCTION_TEXT}` : VISION_INSTRUCTION_TEXT;
+    const timingText = historyFrames
+      ? `これに先立つ${historyFrames.length}枚がゲーム画面の画像で、古い順です。その最後の一枚（現在）を基準にした撮影時刻の差（ms）: [${historyFrames.map((frame) => frame.offsetMs).join(", ")}]。`
+      : "";
+    const instructionText = [injectedText, VISION_INSTRUCTION_TEXT, timingText].filter(Boolean).join("\n");
     const contentBlocks = [
-      { type: "image", source: { type: "base64", data: captured.jpegBase64, media_type: "image/jpeg" } },
+      ...frames.map((frame) => ({
+        type: "image", source: { type: "base64", data: frame.jpegBase64, media_type: "image/jpeg" }
+      })),
       { type: "text", text: instructionText }
     ];
 
@@ -1708,7 +1708,18 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
     let deliveryOutcome;
     let intentContext;
     try {
-      const attempt = await askIncrementally(contentBlocks, resources, buffer, () => emitAsk(injection, true));
+      const attempt = await askIncrementally(contentBlocks, resources, buffer, () => {
+        emitAsk(injection, true);
+        // Images are live diagnostics for this ask, never part of the transcript.
+        emit(onVisionCaptured, {
+          fireId: currentFire?.fireId ?? null,
+          title,
+          width: captured.width,
+          height: captured.height,
+          elapsedMs: captured.elapsedMs,
+          ...(captured.frames ? { frames } : { jpegBase64: captured.jpegBase64 })
+        });
+      });
       if (attempt.cancellation) return cancelledFire(attempt.cancellation);
       ({ asked, progressive, deliveryOutcome, intentContext } = attempt);
     } catch (error) {

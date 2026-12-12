@@ -800,6 +800,7 @@ export function createDiscordExperience(deps) {
     const fromName = c.channelName;
     c.channelId = to;
     c.channelName = channelNameOf(newState?.channel) ?? null;
+    notifyChanged(x);
     const people = [...c.people.values()];
     for (const person of people) void dropPerson(x, c, person);
     say(`moved by someone (dropped speakers ${people.length})`);
@@ -808,7 +809,6 @@ export function createDiscordExperience(deps) {
       void announcePresent(x, c);
     };
     if (c.channelName != null) {
-      notifyChanged(x);
       notify();
       return;
     }
@@ -1772,6 +1772,7 @@ export function createDiscordExperience(deps) {
     /** snapshot の `stream.connection`（"joining" | "joined" | "disconnected" | "outside" | null）。 */
     connectionStatus: () => connection,
     /** 今いる（入っている途中・つなぎ直している途中を含む）VC の名前（Domain I・snapshot の stream.vcName・どこにもいなければ null）。 */
+    voiceChannelKey: () => experience?.link?.channelId ?? null,
     voiceChannelName: () =>
       experience && !experience.closed && experience.link && !experience.link.closed ? experience.link.channelName ?? null : null,
     /**

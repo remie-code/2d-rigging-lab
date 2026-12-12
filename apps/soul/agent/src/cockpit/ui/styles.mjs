@@ -616,6 +616,10 @@ html, body { overflow: hidden; }
   vertical-align: middle;
   align-self: center;
 }
+.vision-frames { display: flex; flex-wrap: wrap; gap: 8px; }
+.vision-frame { display: grid; justify-items: center; gap: 2px; margin: 0; }
+.vision-frame .vision-thumb { margin-left: 0; }
+.vision-frame figcaption { font-size: 0.8em; }
 /* barge-in マーカー行（§7: 赤・"interrupted (X/Y字, Nms)"） */
 .row.barge-in-marker, .row.barge-in-marker .who, .row.barge-in-marker .text { color: var(--marker-barge); }
 /* 自発マーカー行（§7: 淡 teal） */
@@ -732,6 +736,8 @@ html, body { overflow: hidden; }
 .drawer-section h3.drawer-subhead { margin-top: 14px; }
 .drawer-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 4px 0; }
 .drawer-row > label:not([class]) { flex: 0 0 9em; color: var(--muted); } /* ラベル幅揃え（§7）。 */
+.vision-history-settings .drawer-row > label { flex-basis: auto; }
+.vision-history-settings input { width: 5.5em; }
 /* 状態/エラーの補助行（ラベル幅ぶんインデントして入力列に揃える）。 */
 .drawer-note {
   display: flex;

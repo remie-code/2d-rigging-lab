@@ -49,6 +49,7 @@
  * トップレベル副作用ゼロ（export function/const のみ）。
  */
 
+import { VisionHistorySettings } from "./vision-history-settings.mjs";
 import { html, useState, useEffect, useRef } from "../vendor/htm.preact.standalone.mjs";
 import {
   visionTargetLabel,
@@ -1154,6 +1155,7 @@ export function CockpitSettingsModal({
           <span class="vision-target-status">${visionTargetLabel(settings && settings.visionTarget)}</span>
           <span class="err">${visionError}</span>
         </div>
+        <${VisionHistorySettings} settings=${settings?.visionHistory} fetchImpl=${fetchImpl} />
         <div class="drawer-row">
           <label for="stream-ocr-enabled">ゲーム画面の文字起こし</label>
           <input id="stream-ocr-enabled" type="checkbox" checked=${ocrEnabled}
@@ -1304,6 +1306,7 @@ export function CockpitSettingsModal({
             <span class="discord-vision-status">${discordVisionLabel(discordVision)}</span>
             <span class="err">${discordVisionError}</span>
           </div>
+          <${VisionHistorySettings} settings=${settings?.visionHistory} fetchImpl=${fetchImpl} />
           <div class="drawer-row">
             <label for="discord-stt-engine-select">文字起こし</label>
             <${SettingsSelect}
