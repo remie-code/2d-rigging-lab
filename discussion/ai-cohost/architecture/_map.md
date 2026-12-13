@@ -4,6 +4,7 @@
 
 | Path | Content | Status |
 |---|---|---|
+| [cockpit-settings-redesign.md](cockpit-settings-redesign.md) | 準備・設定の6タブ、位置の安定性、通知とログ | 2026-12-13 合意 |
 | [window-audio.md](window-audio.md) | マイク・VCと見る窓の音を同じ区間で渡す | 2026-12-13 配信と Discord で合意 |
 | [direct-audio.md](direct-audio.md) | 文字起こしに声と間を加え、普段の会話で試す | 2026-12-12 配信と Discord で合意 |
 | [vision-history.md](vision-history.md) | 返事の直前の変化を指定窓の画像で共有する体験と、6.3 Astra の選択 | 2026-12-12 合意。既定3枚・500 ms、ログ表示 |

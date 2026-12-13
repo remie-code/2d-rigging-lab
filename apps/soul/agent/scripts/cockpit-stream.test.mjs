@@ -4,6 +4,7 @@
 // 記憶の置き場（createRoleMemoryPlaces）・器（createLazyChannel）・終わりの手順（createCockpitShutdown）を、偽物の耳・
 // orchestrator・判定・器の接続・頭のセッション・②でつなぐ。実データ・本物の LLM・外部 API・マイクには触れない
 // （ファイルを書くのは OS の一時フォルダだけ）。
+import { settingsSource } from "../src/cockpit/cockpit-settings-source.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -1586,7 +1587,7 @@ test("Ctrl+C: 場が閉じていても、走っている保存があれば追加
 
 test("設定のダイアログの「配信を始める」は場の関数（/api/stream/start）を通り、場が開いている間はマイク・文字起こしを触れない（Stop は下の帯の 2 回押しだけ・配信の組み直し Domain E）", async () => {
   const { readFileSync } = await import("node:fs");
-  const drawer = readFileSync(new URL("../src/cockpit/ui/settings-drawer.mjs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const drawer = settingsSource();
   assert.match(drawer, /postJson\("\/api\/stream\/start", \{ device \}\)/);
   assert.doesNotMatch(drawer, /\/api\/stream\/stop/, "設定のダイアログから 1 回押しで終える口は外した（下の帯の 2 回押しだけ）");
   assert.doesNotMatch(drawer, /\/api\/ears\/(start|stop)/, "耳だけを起こす・止める道を残さない");

@@ -70,10 +70,20 @@ export const SPEAK_START_OPTIONS = optionsFrom(SPEAK_START_LABELS);
  * Fire / Fire+視覚ボタン（hooks 非使用・vnode 走査テスト対象）。
  * disable は soulStatusView の busy 導出 + ローカル連打防止 + 場の外（配信の組み直し Domain E）の OR。
  * @param {{ soulView: { text: string; className: string; fireDisabled: boolean };
- *           localBusy: boolean; onFire: () => void; onVisionFire: () => void; streamBlocked?: boolean }} props
+ *           localBusy: boolean; onFire: () => void; onVisionFire: () => void; cards?: boolean; streamBlocked?: boolean }} props
  */
-export function FireButtons({ soulView, localBusy, onFire, onVisionFire, streamBlocked = false }) {
+export function FireButtons({ soulView, localBusy, onFire, onVisionFire, cards = false, streamBlocked = false }) {
   const disabled = soulView.fireDisabled || localBusy || streamBlocked;
+  if (cards) return html`
+    <button class="btn-fire" type="button" disabled=${streamBlocked} aria-disabled=${disabled} onClick=${disabled ? undefined : onFire}>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v13H9l-6 4z M7 9h10 M7 12h6"/></svg>
+      会話から返事<small>直近の会話をもとに返事をします。</small>
+    </button>
+    <button class="btn-vision-fire" type="button" disabled=${streamBlocked} aria-disabled=${disabled} onClick=${disabled ? undefined : onVisionFire}>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v13H3z M8 21h8 M12 17v4 M6 14l4-4 3 3 2-2 3 3"/></svg>
+      画面も見て返事<small>会話に加えて、選んだ窓の様子も見ます。</small>
+    </button>
+  `;
   return html`
     <button class="btn-fire" type="button" disabled=${disabled} onClick=${onFire}>🎤 Fire</button>
     <button class="btn-vision-fire" type="button" disabled=${disabled} onClick=${onVisionFire}>🖼 Fire+視覚</button>
@@ -83,7 +93,7 @@ export function FireButtons({ soulView, localBusy, onFire, onVisionFire, streamB
 /**
  * 自発トグル pill（hooks 非使用・vnode 走査テスト対象）。view は selfFireToggleView 導出済み。
  * label は Discord の操作パネル（Discord モード Domain K）が「自発的にしゃべる」に替える（既定は運転のタブの「自発」）。
- * @param {{ view: { disabled: boolean; checked: boolean; statusText: string; statusClassName: string };
+ * @param {{ view: { saving?: boolean; disabled: boolean; checked: boolean; statusText: string; statusClassName: string };
  *           onChange: (ev: any) => void; label?: string }} props
  */
 export function SelfFirePill({ view, onChange, label = "自発" }) {
@@ -94,6 +104,8 @@ export function SelfFirePill({ view, onChange, label = "自発" }) {
         type="checkbox"
         class="self-fire-toggle"
         disabled=${view.disabled}
+        aria-disabled=${view.saving || undefined}
+        onClick=${view.saving ? (/** @type {Event} */ ev) => ev.preventDefault() : undefined}
         checked=${view.checked}
         onChange=${onChange}
       />
@@ -107,7 +119,7 @@ export function SelfFirePill({ view, onChange, label = "自発" }) {
  * view は bargeInToggleView 導出済み。既定 ON（裁定 1）は server 側 born-disabled の話であり、
  * この部品自体は selfFire pill と同型の controlled component（checked = state 由来・onChange = POST のみ）。
  * label は Discord の操作パネル（Discord モード Domain K）が「かぶり判定」に替える（既定は運転のタブの「かぶり」）。
- * @param {{ view: { disabled: boolean; checked: boolean; statusText: string; statusClassName: string };
+ * @param {{ view: { saving?: boolean; disabled: boolean; checked: boolean; statusText: string; statusClassName: string };
  *           onChange: (ev: any) => void; label?: string }} props
  */
 export function BargeInPill({ view, onChange, label = "かぶり" }) {
@@ -118,6 +130,8 @@ export function BargeInPill({ view, onChange, label = "かぶり" }) {
         type="checkbox"
         class="barge-in-toggle"
         disabled=${view.disabled}
+        aria-disabled=${view.saving || undefined}
+        onClick=${view.saving ? (/** @type {Event} */ ev) => ev.preventDefault() : undefined}
         checked=${view.checked}
         onChange=${onChange}
       />
@@ -208,11 +222,11 @@ export function CommentBusySelect({ commentBusy, onChange }) {
  * 運転の操作（自発・かぶりのトグルと手動の発火）の POST とローカルの状態（Discord モード Domain K で DrivePanel から切り出した
  * hook）。運転のタブ（DrivePanel）と Discord の操作パネル（ui/discord-panel.mjs）が同じ API・同じ流れで使う（ふるまいは
  * 切り出す前の DrivePanel のまま）。
- * @param {{ setSoul: (s: string) => void; setFireNote: (t: string) => void; applySnapshot: (s: any) => void; fetchImpl?: any }} deps
- * @returns {{ localBusy: boolean; controlError: string; fireWith: (path: string, kind: "fire" | "vision") => void;
+ * @param {{ setSoul: (s: string) => void; setFireNote: (t: string) => void; notifications?: any; applySnapshot: (s: any) => void; fetchImpl?: any }} deps
+ * @returns {{ localBusy: boolean; saving: string; controlError: string; fireWith: (path: string, kind: "fire" | "vision") => void;
  *   onToggleSelfFire: (ev: any) => void; onToggleBargeIn: (ev: any) => void }}
  */
-export function useDriveControls({ setSoul, setFireNote, applySnapshot, fetchImpl }) {
+export function useDriveControls({ setSoul, setFireNote, applySnapshot, notifications, fetchImpl }) {
   // Fire 連打防止のローカル busy（:556 :574 の即時 disable 相当・応答/失敗で復帰）。
   const [localBusy, setLocalBusy] = useState(false);
   // 自発トグル/barge-in のエラー欄。
@@ -231,69 +245,54 @@ export function useDriveControls({ setSoul, setFireNote, applySnapshot, fetchImp
       .then((/** @type {any} */ r) => r.json().then((/** @type {any} */ j) => ({ status: r.status, j })))
       .then((/** @type {any} */ res) => {
         const note = fireNoteFromFireResponse(res); // 503 / fired:false のみ非 null（:561-563 :580-582）。
-        if (note != null) setFireNote(note);
+        if (note != null || res.status >= 400) {
+          const record = notifications?.report({
+            operation: kind === "fire" ? "fire" : "fireVision",
+            status: res.status, code: res.j?.reason ?? res.j?.error
+          });
+          setFireNote(record?.cause ?? note ?? "返事を要求できませんでした");
+        }
         setSoul(res.j && res.j.state ? res.j.state : "idle"); // :564 :583 applySoulState 相当。
       })
       .catch((/** @type {unknown} */ e) => {
-        setFireNote(fireRequestErrorNote(kind, e)); // :566-567 :585-586
+        const record = notifications?.report({ operation: kind === "fire" ? "fire" : "fireVision", code: "network" });
+        setFireNote(record?.cause ?? fireRequestErrorNote(kind, e)); // :566-567 :585-586
         setSoul("idle");
       })
       .then(() => setLocalBusy(false));
   };
 
-  /**
-   * 自発トグル（:635-652）。controlled のため change はユーザー操作でのみ発火する
-   * （programmatic 反映で POST が飛ばない = selfFireSyncing の構造的不要化）。
-   * @param {any} ev
-   */
-  const onToggleSelfFire = (ev) => {
-    const enabled = !!(ev && ev.target && ev.target.checked); // :637
-    const doFetch = fetchImpl || globalThis.fetch;
-    setControlError(""); // :638
-    doFetch("/api/self-fire", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ enabled })
-    })
-      .then((/** @type {any} */ r) => r.json().then((/** @type {any} */ j) => ({ ok: r.ok, status: r.status, j })))
-      .then((/** @type {any} */ res) => {
-        const err = selfFirePostErrorText(res); // :645-647
-        if (err != null) {
-          setControlError(err);
-          return;
-        }
-        applySnapshot(res.j); // 200 応答は snapshot 全体（原実装 applySelfFire(res.j.selfFire) と同源 :648）。
-      })
-      .catch((/** @type {unknown} */ e) => setControlError(selfFireRequestErrorText(e))); // :649-650
-  };
-
-  /**
-   * barge-in トグル（onToggleSelfFire の写経・「朗読と合いの手」）。controlled のため change は
-   * ユーザー操作でのみ発火する（selfFire pill と同型の一方向データフロー）。
-   * @param {any} ev
-   */
-  const onToggleBargeIn = (ev) => {
-    const enabled = !!(ev && ev.target && ev.target.checked);
-    const doFetch = fetchImpl || globalThis.fetch;
+  const [saving, setSaving] = useState("");
+  /** @param {"selfFire" | "bargeIn"} operation @param {any} ev */
+  const saveToggle = async (operation, ev) => {
+    if (saving && notifications) return;
+    const enabled = !!ev.target.checked;
+    const self = operation === "selfFire";
+    setSaving(operation);
     setControlError("");
-    doFetch("/api/barge-in", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ enabled })
-    })
-      .then((/** @type {any} */ r) => r.json().then((/** @type {any} */ j) => ({ ok: r.ok, status: r.status, j })))
-      .then((/** @type {any} */ res) => {
-        const err = bargeInPostErrorText(res);
-        if (err != null) {
-          setControlError(err);
-          return;
-        }
-        applySnapshot(res.j); // 200 応答は snapshot 全体（selfFire 経路と同源）。
-      })
-      .catch((/** @type {unknown} */ e) => setControlError(bargeInRequestErrorText(e)));
+    try {
+      const r = await (fetchImpl || globalThis.fetch)(self ? "/api/self-fire" : "/api/barge-in", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled })
+      });
+      const res = { ok: r.ok, status: r.status, j: await r.json() };
+      const err = (self ? selfFirePostErrorText : bargeInPostErrorText)(res);
+      if (err == null) applySnapshot(res.j);
+      else {
+        notifications?.report({ operation, status: r.status, code: res.j?.error });
+        setControlError(notifications ? "変更を保存できませんでした" : err);
+      }
+    } catch (e) {
+      notifications?.report({ operation, code: "network" });
+      setControlError(notifications ? "変更を保存できませんでした" :
+        (self ? selfFireRequestErrorText : bargeInRequestErrorText)(e));
+    } finally {
+      setSaving("");
+    }
   };
+  const onToggleSelfFire = (/** @type {any} */ ev) => saveToggle("selfFire", ev);
+  const onToggleBargeIn = (/** @type {any} */ ev) => saveToggle("bargeIn", ev);
 
-  return { localBusy, controlError, fireWith, onToggleSelfFire, onToggleBargeIn };
+  return { localBusy, saving, controlError, fireWith, onToggleSelfFire, onToggleBargeIn };
 }
 
 /**
@@ -302,13 +301,14 @@ export function useDriveControls({ setSoul, setFireNote, applySnapshot, fetchImp
  *           selfFire?: { enabled?: boolean } | null;
  *           bargeIn?: { enabled?: boolean } | null;
  *           stream?: { phase?: string } | null;
- *           applySnapshot: (s: any) => void; fetchImpl?: any }} props
+ *           notifications?: any; applySnapshot: (s: any) => void; fetchImpl?: any }} props
  */
-export function DrivePanel({ soul, setSoul, fireNote, setFireNote, selfFire, bargeIn, stream = null, applySnapshot, fetchImpl }) {
-  const { localBusy, controlError, fireWith, onToggleSelfFire, onToggleBargeIn } = useDriveControls({
+export function DrivePanel({ soul, setSoul, fireNote, setFireNote, selfFire, bargeIn, stream = null, applySnapshot, notifications, fetchImpl }) {
+  const { localBusy, saving, controlError, fireWith, onToggleSelfFire, onToggleBargeIn } = useDriveControls({
     setSoul,
     setFireNote,
     applySnapshot,
+    notifications,
     fetchImpl
   });
 
@@ -318,29 +318,29 @@ export function DrivePanel({ soul, setSoul, fireNote, setFireNote, selfFire, bar
   // Discord モード Domain K: Discord の場で VC にいない間・入っている途中も押せない（manualFireStreamView）。
   const fireStream = manualFireStreamView(stream);
 
+  /** @param {typeof sfView} view @param {string} key */
+  const toggle = (view, key) => ({
+    ...view, saving: !!saving,
+    statusText: view.disabled ? "利用不可" : saving === key ? "保存中…" : view.checked ? "ON" : "OFF"
+  });
+  const status = localBusy ? "送信中" : soulView.text === "thinking" ? "考え中" :
+    soulView.text === "speaking" ? "発話中" : "待機中";
   return html`
     <div class="drive-panel">
-      <div class="drawer-row drive-row">
-        <label>運転</label>
-        <${SelfFirePill} view=${sfView} onChange=${onToggleSelfFire} />
-        <${BargeInPill} view=${biView} onChange=${onToggleBargeIn} />
-      </div>
-      <div class="drawer-note"><span class="control-error err">${controlError}</span></div>
-      <div class="drawer-row drive-row">
-        <label>手動の発火</label>
-        <${FireButtons}
-          soulView=${soulView}
-          localBusy=${localBusy}
+      <${SelfFirePill} label="自発的にしゃべる" view=${toggle(sfView, "selfFire")} onChange=${onToggleSelfFire} />
+      <div class="drawer-note">呼びかけや会話の区切り、沈黙をきっかけに、自分から話し始めます。</div>
+      <${BargeInPill} label="かぶり判定" view=${toggle(biView, "bargeIn")} onChange=${onToggleBargeIn} />
+      <div class="drawer-note">発話中にあなたが話し始めたら、発話を中断するか判断します。</div>
+      <div class="drawer-note" role="status">${controlError || "変更は自動で保存されます。"}</div>
+      <h3>手動で話してもらう</h3>
+      <div class="drive-status"><strong>${status}</strong>　${fireStream.note || "どちらかを押すと、その場で一度だけ返事をします。"}</div>
+      <div class="drive-actions">
+        <${FireButtons} cards=${true} soulView=${soulView} localBusy=${localBusy}
           onFire=${() => fireWith("/api/fire", "fire")}
           onVisionFire=${() => fireWith("/api/vision-fire", "vision")}
-          streamBlocked=${fireStream.blocked}
-        />
-        <span class="soul-note">soul: <span class=${soulView.className}>${soulView.text}</span></span>
+          streamBlocked=${fireStream.blocked} />
       </div>
-      <div class="drawer-note">
-        <span class="fire-note">${fireNote}</span>
-        ${fireStream.note ? html`<span class="fire-stream-note">${fireStream.note}</span>` : null}
-      </div>
+      <div class="fire-note" role="status">${fireNote}</div>
     </div>
   `;
 }

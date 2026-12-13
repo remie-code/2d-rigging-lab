@@ -77,7 +77,7 @@ export function shouldRestoreChatSource({ edited, currentValue, source }) {
 /** YouTube の欄の案内: この起動で入れた URL（「配信を始める」でつなぐ）。 */
 export const CHAT_CONNECT_ON_START_HINT = "配信を始めるとつなぐ";
 /** YouTube の欄の案内: 前回の起動から欄に残っているだけの URL（自動ではつながない）。 */
-export const CHAT_PREVIOUS_SOURCE_HINT = "前回の URL（自動ではつながない。今日の URL を入れるか Connect を押す）";
+export const CHAT_PREVIOUS_SOURCE_HINT = "前回の URL です。自動ではつながないので、今回も使う場合は「接続」を押してください。";
 
 /**
  * YouTube の欄に添える案内（配信の組み直し 仕上げ・体験の素描 場面 3 の注記: この起動で入れた・Connect した URL は

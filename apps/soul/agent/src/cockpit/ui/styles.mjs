@@ -2,8 +2,7 @@
 /**
  * ui: 操縦席の視覚仕様の CSS。メイン画面は操縦席の作り直し（cockpit-glance-redesign.md・4 枚目の模型
  * tmp/cockpit-mock/cockpit-mock-v4.png）: 上の細い帯・会話（左）+ コメント（右）・下の細い帯。配色の基調は
- * 旧操縦席（cockpit-redesign.md §7・モック承認済み 2026-07-14）のトークンを流用する。準備・設定（ダイアログ）と
- * ログのタブの観測フィードは旧来の意匠のまま。
+ * 旧操縦席（cockpit-redesign.md §7・モック承認済み 2026-07-14）のトークンを流用する。準備・設定の共通スタイルは settings/styles.mjs に置く。
  *
  * 置き場の裁定（Domain B・タスク B-3 の推奨 (a) を採用）: CSS 文字列を .mjs で export し、
  * mount 時に <style> 要素として注入する。根拠: ソース=実行物（配信される .mjs がそのまま
@@ -23,6 +22,8 @@
  * このモジュールはトップレベル副作用ゼロ（文字列定義のみ）。document へ触るのは
  * injectStyles(doc) が呼ばれた時だけ（Node からの import が安全に通る＝スモークテスト対象）。
  */
+
+import { SETTINGS_CSS } from "./settings/styles.mjs";
 
 /** 注入する <style> 要素の id（二重注入防止・再 mount 冪等）。 */
 export const COCKPIT_STYLE_ID = "cockpit-styles";
@@ -824,38 +825,6 @@ html, body { overflow: hidden; }
 .role-body-toggle { accent-color: var(--teal); }
 .settings-drawer .btn-role-save, .cockpit-settings-modal .btn-role-save { color: var(--up); }
 
-/* Cockpit Settings modal shell. Existing drawer control classes remain as
-   aliases so migrated controls retain their visual and endpoint behaviour. */
-.cockpit-settings-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 20;
-  display: grid;
-  place-items: center;
-  padding: 5vh 4vw;
-  background: rgba(5, 8, 12, 0.72);
-}
-.cockpit-settings-backdrop[hidden] { display: none; }
-.cockpit-settings-modal {
-  width: min(980px, 94vw);
-  max-height: 90vh;
-  overflow: auto;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: 0 18px 70px rgba(0, 0, 0, 0.52);
-  padding: 16px 20px;
-}
-.cockpit-settings-modal[hidden] { display: none; }
-.cockpit-settings-head { margin-bottom: 12px; }
-.cockpit-settings-head h2 { color: var(--fg); text-transform: none; letter-spacing: 0; font-size: 17px; }
-.cockpit-settings-close { margin-left: auto; }
-.cockpit-settings-tabs { display: flex; gap: 6px; flex-wrap: wrap; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 8px; }
-.cockpit-settings-tab[aria-selected="true"] { color: var(--teal); border-color: var(--teal); }
-.cockpit-settings-tab:focus-visible, .cockpit-settings-close:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
-.cockpit-settings-dirty-warning { display: flex; align-items: center; gap: 8px; padding: 8px 0; color: var(--speaking); }
-.cockpit-settings-dirty-warning span { margin-right: auto; }
-.cockpit-settings-prompt-slot { border-top: 1px solid var(--border); margin-top: 8px; }
 /* Conversation-instruction editor (Domain C). Status always has text; the
    class is an additional cue and is never the sole indication of state. */
 .conversation-instruction-editor { padding: 8px 0; }
@@ -901,6 +870,7 @@ html, body { overflow: hidden; }
   margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
   white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 220px; overflow: auto;
 }
+${SETTINGS_CSS}
 `;
 
 /**

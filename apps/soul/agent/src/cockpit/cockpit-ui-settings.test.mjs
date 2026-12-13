@@ -4,6 +4,7 @@
 //  - view-logic の新しい導出（ロールの編集・保存した値の select・記憶のタブ・手動の発火・状態のピル・下の帯）
 //  - 設定のダイアログの 5 タブの中身（配信の準備 / ロール / 運転 / 記憶）の置き場と、場の途中の固まり方
 // このファイルは src/cockpit/ 直下（配信サブツリー外）に置く（静的配信ツリーへ node:test を import するファイルを混ぜない）。
+import { settingsSource } from "./cockpit-settings-source.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -56,7 +57,7 @@ const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "ui");
 const read = (/** @type {string} */ name) => readFileSync(path.join(UI_DIR, name), "utf8").replace(/\r\n/g, "\n");
 
 test("配信と Discord の準備は独立した音声トグルを同じ保存経路に接続する", () => {
-  const source = read("settings-drawer.mjs");
+  const source = settingsSource();
   assert.match(source, /experience="stream"\s+enabled=\$\{streamPrep\?\.directAudio\?\.stream\}[\s\S]*?saveDirectAudio\("stream", enabled\)/);
   assert.match(source, /experience="discord"\s+enabled=\$\{streamPrep\?\.directAudio\?\.discord\}[\s\S]*?saveDirectAudio\("discord", enabled\)/);
   assert.match(source, /saveStreamPrep\(\(\) => postJson\("\/api\/direct-audio", \{ experience, enabled \}\)\)/);
@@ -79,7 +80,7 @@ test("配信と Discord の準備は独立した音声トグルを同じ保存�
 });
 
 test("窓音のトグルは各準備画面の確定した見る窓のすぐ下に出る", () => {
-  const source = read("settings-drawer.mjs");
+  const source = settingsSource();
   assert.match(source, /vision-target-status[^]*?<\$\{WindowAudioSettings\}\s+experience="stream"\s+enabled=\$\{streamPrep\?\.windowAudio\?\.stream\}[^]*?targetTitle=\$\{savedWindow\}/);
   assert.match(source, /discord-vision-status[^]*?<\$\{WindowAudioSettings\}\s+experience="discord"\s+enabled=\$\{streamPrep\?\.windowAudio\?\.discord\}[^]*?targetTitle=\$\{discordVision\}/);
   assert.match(source, /saveStreamPrep\(\(\) => postJson\("\/api\/window-audio", \{ experience, enabled \}\)\)/);
@@ -140,10 +141,12 @@ function collectText(node, out = []) {
   return collectText(node.props && node.props.children, out);
 }
 
-/** 設定のダイアログのタブ（パネル）の中身だけを切り出す。 @param {string} id @param {string} nextId */
-function panel(id, nextId) {
-  const source = read("settings-drawer.mjs");
-  return source.slice(source.indexOf(`id="cockpit-settings-panel-${id}"`), source.indexOf(`id="cockpit-settings-panel-${nextId}"`));
+/** 設定のダイアログのタブ（パネル）の中身だけを切り出す。 @param {string} id */
+function panel(id) {
+  const source = read(`settings/${id === "prepare" ? "stream" : id}.mjs`);
+  const start = source.indexOf(`id="cockpit-settings-panel-${id}"`);
+  assert.ok(start >= 0, id);
+  return source.slice(start);
 }
 
 // ── ロールの id の形: 画面側は view-logic/role.mjs の 1 か所・魂側と一致 ─────────────────────
@@ -352,14 +355,14 @@ test("使われなくなった CSS（旧「頭脳」の会話指示の select・
 
 // ── 設定のダイアログ: 配信の準備 ──────────────────────────────────────────────
 
-test("配信の準備: 毎回見るもの（YouTube → ゲームの窓 → 体があるときだけ器の URL）とたたんだもの（マイク・文字起こし・声の出力先・忙しい間のコメント）の並び", () => {
-  const prepare = panel("prepare", "role");
+test("配信の準備: 毎回見るもの（YouTube → 体があるときだけ器の URL → ゲームの窓）とたたんだもの（マイク・文字起こし・声の出力先・忙しい間のコメント）の並び", () => {
+  const prepare = panel("prepare");
   const at = (/** @type {string} */ needle) => prepare.indexOf(needle);
   assert.ok(at('id="chat-source"') > 0);
   assert.ok(at('id="vision-target-select"') > at('id="chat-source"'), "ゲームの窓は YouTube の下");
-  assert.ok(at('id="channel-url"') > at('id="vision-target-select"'), "器の URL はその下");
+  assert.ok(at('id="channel-url"') > at('id="chat-source"') && at('id="channel-url"') < at('id="vision-target-select"'), "器の URL は接続欄にまとめる");
   assert.match(prepare, /\$\{showChannel \? html`\n\s+<div class="drawer-row channel-row">/, "器の URL はロールに体があるときだけ");
-  assert.match(read("settings-drawer.mjs"), /const showChannel = channelFieldVisible\(settings\);/);
+  assert.match(settingsSource(), /const showChannel = channelFieldVisible\(settings\);/);
   const detailsAt = at('<details class="prepare-more">');
   assert.ok(detailsAt > at('id="channel-url"'), "たたんだものは毎回見るものの下");
   for (const id of ['id="device-select"', 'id="stt-engine-select"', 'id="audio-device-select"', "<${CommentBusySelect}"]) {
@@ -370,7 +373,7 @@ test("配信の準備: 毎回見るもの（YouTube → ゲームの窓 → 体�
 });
 
 test("配信の準備: ゲームの窓・声の出力先の select は保存した値を選んだ状態で出す（savedDeviceSelection・選び直したら上書きしない）", () => {
-  const source = read("settings-drawer.mjs");
+  const source = settingsSource().replaceAll("/** @type {string} */ ", "");
   assert.match(source, /const savedWindow = settings && settings\.visionTarget \? settings\.visionTarget\.title \?\? null : null;/);
   assert.match(source, /setWinSelected\(\(current\) => savedDeviceSelection\(winOptions, savedWindow, current, winEditedRef\.current\)\);\n\s+\}, \[winOptions, savedWindow\]\);/);
   assert.match(source, /const savedAudioDevice = settings && settings\.audioDevice \? settings\.audioDevice\.name \?\? null : null;/);
@@ -383,7 +386,7 @@ test("配信の準備: ゲームの窓・声の出力先の select は保存し�
 });
 
 test("配信の準備: 場が開いている間はマイク・文字起こしだけ触れない（YouTube の URL・Connect・ゲームの窓は触れる）", () => {
-  const prepare = panel("prepare", "role");
+  const prepare = panel("prepare");
   assert.match(prepare, /id="device-select"[\s\S]{0,200}?disabled=\$\{inputsLocked\}/);
   assert.match(prepare, /id="stt-engine-select"[\s\S]{0,200}?disabled=\$\{inputsLocked \|\| streamPrepSaving\}/);
   assert.match(prepare, /\$\{inputsLocked \? html`<span class="drawer-hint">\$\{STREAM_LOCKED_INPUTS_NOTE\}<\/span>` : null\}/);
@@ -395,8 +398,8 @@ test("配信の準備: 場が開いている間はマイク・文字起こしだ
 });
 
 test("配信の準備: YouTube の欄は離れたら保存する（POST /api/chat/source）・「配信を始める」は保存が済んでから頼む・欄の下に案内（配信の組み直し 仕上げ）", () => {
-  const prepare = panel("prepare", "role");
-  const source = read("settings-drawer.mjs");
+  const prepare = panel("prepare");
+  const source = settingsSource();
   assert.match(prepare, /id="chat-source"[\s\S]{0,600}?onChange=\$\{onChatSourceCommit\}/, "欄の change（入れ終えて離れた・Enter）で保存する");
   assert.match(source, /const saving = postJson\("\/api\/chat\/source", \{ source \}\)/);
   assert.match(source, /chatSaveRef\.current = saving;/);
@@ -406,8 +409,8 @@ test("配信の準備: YouTube の欄は離れたら保存する（POST /api/cha
 });
 
 test("配信の準備: STT は配信設定を表示して選択時に保存し、OCR はゲームの窓の設定と別に保存する", () => {
-  const prepare = panel("prepare", "role");
-  const source = read("settings-drawer.mjs");
+  const prepare = panel("prepare");
+  const source = settingsSource();
   assert.match(prepare, /id="stt-engine-select"[\s\S]{0,360}?value=\$\{sttSelected\}[\s\S]*?saveStreamSttEngine\(ev.target.value\)/);
   assert.match(source, /sttEngineSelection\(\{ engine: streamPrep\?\.sttEngine \}\)/);
   assert.match(source, /postJson\("\/api\/stream\/stt-engine", \{ sttEngine: engine \}\)/);
@@ -417,7 +420,7 @@ test("配信の準備: STT は配信設定を表示して選択時に保存し�
 
 test("配信設定の保存中は設定を閉じてもメイン画面と設定画面で開始できない", () => {
   const app = read("app.mjs");
-  const drawer = read("settings-drawer.mjs");
+  const drawer = settingsSource();
   assert.match(app, /startDisabled: streamStart\.startDisabled \|\| streamPrepSaving/);
   assert.match(app, /disabled: discordJoin\.disabled \|\| streamPrepSaving/);
   assert.match(app, /const startStream = \(\) => \{\s*if \(streamPrepSavingRef\.current\) return/);
@@ -452,37 +455,37 @@ test("chatConnectErrorText は 409（配信を始めている・終えている�
 });
 
 test("配信の準備: 「配信を始める」は選んだマイク・文字起こしで始め、始められなかった理由は stream.error（メイン画面と同じ値）を出す・配信中は案内だけ", () => {
-  const prepare = panel("prepare", "role");
+  const prepare = panel("prepare");
   assert.match(prepare, /\$\{startView\.phase === "open" \? html`/);
   assert.match(prepare, /配信中（終えるときは下の帯の「配信を終える」）/);
-  assert.match(prepare, /class="btn-start" type="button" disabled=\$\{startBusy \|\| streamPrepSaving \|\| startView\.startDisabled\} onClick=\$\{onStart\}/);
+  assert.match(prepare, /class="btn-start" type="button" disabled=\$\{streamPrepSaving \|\| startView\.startDisabled\} aria-disabled=\$\{startBusy \|\| streamPrepSaving \|\| startView\.startDisabled\} onClick=\$\{onStart\}/);
   assert.match(prepare, /\$\{startView\.errorText\}/);
-  assert.match(read("settings-drawer.mjs"), /const startView = streamStartView\(settings && settings\.stream, startRequestError\);/);
+  assert.match(settingsSource(), /const startView = streamStartView\(settings && settings\.stream, startRequestError\);/);
 });
 
 // ── 設定のダイアログ: ロール ───────────────────────────────────────────────
 
 test("ロール: 今日のロールの選択は場が閉じている間だけ・ロールの編集（名前・モデル・性格の指示・声・口数・話し始め・体）と新しいロール", () => {
-  const role = panel("role", "drive");
+  const role = panel("role");
   const list = role.slice(role.indexOf("` : html`"));
   assert.match(list, /id="role-select"[\s\S]{0,300}?disabled=\$\{roleLocked\}/);
-  assert.match(list, /class="btn-role-set" type="button" disabled=\$\{roleLocked\}/);
+  assert.match(list, /class="btn-role-set" type="button" disabled=\$\{streamLocked\} aria-disabled=\$\{roleLocked\}/);
   const order = [
+    '<h3 class="drawer-subhead">新しいロール</h3>',
+    "今のロールの保存済みの設定と性格を写して作り、切り替えます。",
     '<label for="role-display">見せる名前</label>',
     '<label for="role-canonical">呼び名</label>',
     '<label for="role-latin">ローマ字</label>',
     '<label for="role-model-select">モデル</label>',
     "性格の指示を編集",
+    'class="role-body-toggle"',
     '<label for="role-voice-engine-select">声</label>',
     '<label for="role-aivis-speaker">AivisSpeech の話者</label>',
     '<label for="role-elevenlabs-voice">ElevenLabs の声の id</label>',
     "<${VerbositySelect}",
     "<${SpeakStartSelect}",
-    'class="role-body-toggle"',
-    'class="btn-role-save"',
-    '<h3 class="drawer-subhead">新しいロール</h3>',
-    "今のロールを写して作る",
-    '<h3 class="drawer-subhead">会話の圧縮</h3>'
+    '<h3 class="drawer-subhead">会話の圧縮</h3>',
+    'class="btn-role-save btn-primary"',
   ];
   let last = -1;
   for (const needle of order) {
@@ -492,13 +495,13 @@ test("ロール: 今日のロールの選択は場が閉じている間だけ・
   }
   // 編集の入力はどれも場の途中は固まる（roleInputsDisabled = roleLocked || 置き場が無い || 下書きが無い）。
   assert.equal((list.match(/disabled=\$\{roleInputsDisabled\}/g) || []).length, 10, "見せる名前・呼び名・ローマ字・モデル・声・話者・声の id・口数・話し始め・体");
-  assert.match(read("settings-drawer.mjs"), /const roleInputsDisabled = roleLocked \|\| !roleEditable \|\| !roleDraft;/);
-  assert.match(list, /disabled=\$\{roleInputsDisabled \|\| roleEditBusy \|\| !roleDraftIsDirty\} onClick=\$\{onRoleSave\}/, "変えていなければ保存を押せない");
-  assert.match(list, /disabled=\$\{roleLocked \|\| !roleEditable \|\| newRoleBusy\} onClick=\$\{onRoleCreate\}/);
+  assert.match(settingsSource(), /const roleInputsDisabled = roleLocked \|\| !roleEditable \|\| !roleDraft;/);
+  assert.match(list, /disabled=\$\{streamLocked \|\| !roleEditable \|\| !roleDraftIsDirty\} aria-disabled=\$\{roleInputsDisabled \|\| !roleDraftIsDirty\} onClick=\$\{onRoleSave\}/, "変えていなければ保存を押せない");
+  assert.match(list, /disabled=\$\{streamLocked \|\| !roleEditable\} aria-disabled=\$\{roleBusy \|\| streamLocked \|\| !roleEditable\} onClick=\$\{onRoleCreate\}/);
 });
 
 test("ロール: 保存は POST /api/role/edit（rolePatchFromDraft）・新しいロールは POST /api/role/new（今のロールを写す）・どちらも成功で snapshot を適用", () => {
-  const source = read("settings-drawer.mjs");
+  const source = settingsSource();
   assert.match(source, /const built = rolePatchFromDraft\(roleDraft\);[\s\S]*?postJson\("\/api\/role\/edit", built\.patch\)[\s\S]*?roleEditPostErrorText\(res\)[\s\S]*?applySnapshot\(res\.j\)/);
   assert.match(source, /const err = newRoleIdError\(newRoleId, existing\);[\s\S]*?postJson\("\/api\/role\/new", \{ id: newRoleId\.trim\(\), name: newRoleName\.trim\(\) \|\| null \}\)[\s\S]*?applySnapshot\(res\.j\)/);
   // 下書きは snapshot の role から作り、未保存の間は上書きしない。
@@ -507,11 +510,13 @@ test("ロール: 保存は POST /api/role/edit（rolePatchFromDraft）・新し�
 });
 
 test("ロール: 今の会話指示の編集はロールの編集の「性格の指示」に収めた（同じタブの中のページ・戻り先はロール・場の途中は書けない）", () => {
-  const role = panel("role", "drive");
+  const role = panel("role");
   const editorSide = role.slice(0, role.indexOf("` : html`"));
   assert.match(editorSide, /<\$\{ConversationInstructionEditor\}/);
   assert.match(editorSide, /locked=\$\{roleLocked\}/);
-  assert.equal(panel("prepare", "role").includes("ConversationInstructionEditor"), false);
+  for (const tab of ["prepare", "discord"]) {
+    assert.equal(panel(tab).includes("ConversationInstructionEditor"), false);
+  }
   const locked = ConversationInstructionEditor({ roleId: "chappy", roleName: "チャッピー", brainLabel: "GPT-6.1 Sol", state: { draft: "x", status: "idle", dirty: true }, locked: true });
   const elements = collectElements(locked);
   assert.equal(elements.find((n) => n.type === "textarea").props.disabled, true, "場の途中は書けない");
@@ -549,9 +554,11 @@ test("運転: 自発・かぶり・手動の発火だけ（口数・話し始め
 });
 
 test("記憶: そのロールの記憶（memoryPlaceLabel）と「今日を記録」（場が開いている間だけ押せる見た目）", () => {
-  const memory = panel("memory", "log");
+  const memory = panel("memory");
   assert.match(memory, /\$\{memoryPlaceLabel\(settings && settings\.memory\)\}/);
   assert.match(memory, /class="btn-memory-record" type="button" disabled=\$\{recordView\.disabled\} onClick=\$\{onMemoryRecord\}/);
-  assert.match(memory, /\$\{recordView\.note \? html`<span class="drawer-hint">\$\{recordView\.note\}<\/span>` : null\}/);
-  assert.match(read("settings-drawer.mjs"), /const recordView = memoryRecordButtonView\(settings && settings\.stream, recordBusy\);/);
+  assert.match(memory, /場を開いている間に使えます/);
+  assert.match(settingsSource(), /pending \|\| memory\?\.recording === true \|\| !available/);
+  assert.match(settingsSource(), /const recordView = memoryRecordButtonView\(settings && settings\.stream, !available\);/);
+  assert.match(memory, /aria-disabled=\$\{recordBusy \|\| recordView\.disabled\}/);
 });

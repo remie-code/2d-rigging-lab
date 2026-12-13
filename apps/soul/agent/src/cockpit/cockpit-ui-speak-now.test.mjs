@@ -1,4 +1,5 @@
 // @ts-check
+import { settingsSource } from "./cockpit-settings-source.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -117,7 +118,7 @@ test("speakStartPostErrorText / speakStartRequestErrorText: 503/!ok の文言・
 
 test("ロールの編集（配信の組み直し Domain E で運転のタブから移した）: 口数の隣に話し始めのプルダウンが並び、ロールの下書きに書く（POST /api/role/edit）・運転のタブには無い", async () => {
   const { readFileSync } = await import("node:fs");
-  const drawer = readFileSync(new URL("./ui/settings-drawer.mjs", import.meta.url), "utf8");
+  const drawer = settingsSource();
   const rolePanel = drawer.slice(drawer.indexOf('id="cockpit-settings-panel-role"'), drawer.indexOf('id="cockpit-settings-panel-drive"'));
   const verbosityAt = rolePanel.indexOf("<${VerbositySelect}");
   const speakAt = rolePanel.indexOf("<${SpeakStartSelect}");

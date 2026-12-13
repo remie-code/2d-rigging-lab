@@ -1,4 +1,5 @@
 // @ts-check
+import { settingsSource } from "./cockpit-settings-source.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -112,7 +113,7 @@ test("CommentBusySelect vnode: 「忙しい間のコメント: あとで拾う /
 });
 
 test("配信の準備のたたんだもの（配信の組み直し Domain E で運転のタブから移した）: 声の出力先の下に忙しい間のコメントのプルダウン・POST /api/comment-busy・エラー文言", () => {
-  const src = readFileSync(new URL("./ui/settings-drawer.mjs", import.meta.url), "utf8");
+  const src = settingsSource();
   const prepare = src.slice(src.indexOf('id="cockpit-settings-panel-prepare"'), src.indexOf('id="cockpit-settings-panel-role"'));
   const more = prepare.slice(prepare.indexOf('<details class="prepare-more">'), prepare.indexOf("</details>"));
   const audioAt = more.indexOf('id="audio-device-select"');

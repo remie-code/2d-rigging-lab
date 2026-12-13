@@ -1,4 +1,5 @@
 // @ts-check
+import { settingsSource } from "./cockpit-settings-source.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -481,15 +482,15 @@ test("遅れた STT 保存応答は SSE 後の設定や場を巻き戻さない"
   assert.equal(newPreference.stream.phase, "open");
 });
 
-test("Settings modal「ロール」（頭の調整・配信の組み直し Domain E で頭脳・会話から移した）: 圧縮の下に「返事の速さ」の Codex の fast トグルを置き、POST /api/codex-fast → snapshot 反映", () => {
-  const source = readFileSync(path.join(UI_DIR, "settings-drawer.mjs"), "utf8");
+test("Settings modal「ロール」（頭の調整・配信の組み直し Domain E で頭脳・会話から移した）: 圧縮の上に「返事の速さ」の Codex の fast トグルを置き、POST /api/codex-fast → snapshot 反映", () => {
+  const source = settingsSource();
   const brainPanel = source.slice(
     source.indexOf('id="cockpit-settings-panel-role"'),
     source.indexOf('id="cockpit-settings-panel-drive"')
   );
   const listSide = brainPanel.slice(brainPanel.indexOf("` : html`"));
-  // 置き場所: ロールのタブの一覧側（性格の指示の編集ページではない側）・圧縮の区画の後。
-  assert.ok(listSide.indexOf("会話の圧縮") < listSide.indexOf('<h3 class="drawer-subhead">返事の速さ</h3>'));
+  // 置き場所: ロールのタブの一覧側（性格の指示の編集ページではない側）・圧縮の区画の前。
+  assert.ok(listSide.indexOf('<h3 class="drawer-subhead">会話の圧縮</h3>') > listSide.indexOf('<h3 class="drawer-subhead">返事の速さ</h3>'));
   assert.match(listSide, /<label class="codex-fast-pill">\s*<span class="pill-label">Codex の fast<\/span>/);
   assert.match(
     listSide,
@@ -497,11 +498,11 @@ test("Settings modal「ロール」（頭の調整・配信の組み直し Domai
   );
   assert.match(listSide, /codexFastStatusLabel\(settings && settings\.codexFast\)/, "Claude の頭・非対応モデルが分かる表示");
   assert.match(listSide, /\$\{CODEX_FAST_NOTE\}/);
-  assert.match(listSide, /\$\{codexFastError\}/);
+  assert.match(source, /report\("codexFast", res\.status\)/);
   // 配線: チェックの値（boolean）で POST し、view-logic の文言で失敗を出し、成功は snapshot を適用する。
   assert.match(
     source,
-    /doFetch\("\/api\/codex-fast", \{[\s\S]*?body: JSON\.stringify\(\{ enabled \}\)[\s\S]*?codexFastPostErrorText\(res\)[\s\S]*?applySnapshot\(res\.j\)[\s\S]*?requestErrorText\("codexFast", e\)/
+    /doFetch\("\/api\/codex-fast", \{[\s\S]*?body: JSON\.stringify\(\{ enabled \}\)[\s\S]*?codexFastPostErrorText\(res\)[\s\S]*?applySnapshot\(res\.j\)[\s\S]*?report\("codexFast"\)/
   );
   assert.match(source, /const enabled = !!\(ev && ev\.target && ev\.target\.checked\);/);
   assert.match(source, /const codexFastView = codexFastToggleView\(settings && settings\.codexFast\);/);
@@ -509,7 +510,7 @@ test("Settings modal「ロール」（頭の調整・配信の組み直し Domai
 });
 
 test("Settings modal「ロール」（頭の調整・配信の組み直し Domain E で頭脳・会話から移した）: 圧縮を始める大きさの select + Set を置き、POST /api/compact-threshold → snapshot 反映", () => {
-  const source = readFileSync(path.join(UI_DIR, "settings-drawer.mjs"), "utf8");
+  const source = settingsSource();
   const brainPanel = source.slice(
     source.indexOf('id="cockpit-settings-panel-role"'),
     source.indexOf('id="cockpit-settings-panel-drive"')
@@ -523,11 +524,11 @@ test("Settings modal「ロール」（頭の調整・配信の組み直し Domai
   assert.match(listSide, /class="btn-compact-threshold-set"[^>]*onClick=\$\{onCompactThresholdSet\}/);
   assert.match(listSide, /compactThresholdStatusLabel\(settings && settings\.compaction\)/, "既定であることが分かる表示");
   assert.match(listSide, /\$\{COMPACT_THRESHOLD_NOTE\}/, "Codex の頭のときだけ効く旨");
-  assert.match(listSide, /\$\{compactError\}/);
+  assert.match(source, /report\("compactThreshold", res\.status\)/);
   // 配線: トークン数（数）で POST し、view-logic の文言で失敗を出し、成功は snapshot を適用する。
   assert.match(
     source,
-    /doFetch\("\/api\/compact-threshold", \{[\s\S]*?body: JSON\.stringify\(\{ tokens \}\)[\s\S]*?compactThresholdPostErrorText\(res\)[\s\S]*?applySnapshot\(res\.j\)[\s\S]*?requestErrorText\("compactThreshold", e\)/
+    /doFetch\("\/api\/compact-threshold", \{[\s\S]*?body: JSON\.stringify\(\{ tokens \}\)[\s\S]*?compactThresholdPostErrorText\(res\)[\s\S]*?applySnapshot\(res\.j\)[\s\S]*?report\("compactThreshold"\)/
   );
   assert.match(source, /const tokens = Number\(compactSelected\);/);
   // 現況同期: snapshot.compaction.thresholdTokens が変わったら select へ。
@@ -672,6 +673,19 @@ function collectElements(node, out = []) {
   return collectElements(node.props && node.props.children, out);
 }
 
+test("準備・設定のフォーカス候補は折りたたみの要約を残し、非表示・無効・巡回対象外の操作を除く", () => {
+  const details = {
+    tagName: "DETAILS", open: false,
+    querySelector: () => ({ contains: (/** @type {any} */ node) => node === summary })
+  };
+  const summary = { parentElement: details, tabIndex: 0 };
+  const input = { parentElement: details, tabIndex: 0 };
+  const nodes = [summary, input, { tabIndex: -1 }, { disabled: true }, { getClientRects: () => [] }];
+  assert.deepEqual(settingsModalFocusableNodes(nodes), [summary]);
+  details.open = true;
+  assert.deepEqual(settingsModalFocusableNodes(nodes), [summary, input]);
+});
+
 test("Domain C import スモーク: control-bar/settings-drawer が Node で import でき、主要 export が揃う", () => {
   for (const fn of [DrivePanel, FireButtons, SelfFirePill, VerbositySelect, BargeInPill, SettingsDrawer, CockpitSettingsModal, SettingsSelect, DrawerStatus]) {
     assert.equal(typeof fn, "function");
@@ -687,7 +701,7 @@ test("Domain C import スモーク: control-bar/settings-drawer が Node で imp
 test("Cockpit Settings modal shell: one labelled dialog, six internal tabs (配信の準備 / Discord の準備 / ロール / 運転 / 記憶 / ログ・配信の組み直し Domain E + Discord モード Domain G), and bounded prompt slot", () => {
   assert.deepEqual(SETTINGS_CATEGORIES.map((c) => c.id), ["prepare", "discord", "role", "drive", "memory", "log"]);
   assert.deepEqual(SETTINGS_CATEGORIES.map((c) => c.label), ["配信の準備", "Discord の準備", "ロール", "運転", "記憶", "ログ"]);
-  const source = readFileSync(path.join(UI_DIR, "settings-drawer.mjs"), "utf8");
+  const source = settingsSource();
   assert.match(source, /role="dialog"\s+aria-modal="true"/);
   assert.match(source, /role="tablist"/);
   assert.match(source, /role="tab"/);
@@ -777,7 +791,7 @@ test("Cockpit Settings keyboard/category seam: Arrow/Home/End uses guarded navig
 });
 
 test("Cockpit Settings dirty event seam: back/category/header/Escape/backdrop routes all prompt or proceed through one guard（旧「頭脳」の種類は消した・配信の組み直し Domain E）", () => {
-  const source = readFileSync(path.join(UI_DIR, "settings-drawer.mjs"), "utf8");
+  const source = settingsSource();
   assert.match(source, /const requestEditorBack = .*runGuardedNavigation/);
   assert.match(source, /if \(ev\.key === "Escape"\)[\s\S]*?requestClose\(\)/);
   assert.match(source, /ev\.target === ev\.currentTarget\)[\s\S]*?requestClose\(\)/);
@@ -806,7 +820,7 @@ test("Cockpit Settings dirty event seam: back/category/header/Escape/backdrop ro
 });
 
 test("Settings modal「ロール」: 今日のロールの select（配信の組み直し Domain E でロールのタブへ）、snapshot の role から選択肢・POST /api/role → snapshot 反映（配信の組み直し Domain A）", () => {
-  const source = readFileSync(path.join(UI_DIR, "settings-drawer.mjs"), "utf8");
+  const source = settingsSource();
   const brainPanel = source.slice(
     source.indexOf('id="cockpit-settings-panel-role"'),
     source.indexOf('id="cockpit-settings-panel-drive"')
@@ -818,7 +832,7 @@ test("Settings modal「ロール」: 今日のロールの select（配信の組
   assert.doesNotMatch(source, /\/api\/brain|brain-select|BRAIN_OPTIONS/);
   assert.match(
     source,
-    /doFetch\("\/api\/role", \{[\s\S]*?body: JSON\.stringify\(\{ role \}\)[\s\S]*?rolePostErrorText\(res\)[\s\S]*?applySnapshot\(res\.j\)[\s\S]*?requestErrorText\("role", e\)/
+    /doFetch\("\/api\/role", \{[\s\S]*?body: JSON\.stringify\(\{ role \}\)[\s\S]*?rolePostErrorText\(res\)[\s\S]*?applySnapshot\(res\.j\)[\s\S]*?report\("roleSelect"\)/
   );
   // 会話指示の編集は今のロール（snapshot の role）だけ。
   assert.match(source, /const currentRole = currentRoleView\(settings && settings\.role\);/);
@@ -1141,7 +1155,7 @@ test("HealthLine（ログのタブ）: tts（声の方式と状態）を stt の
 });
 
 test("声の方式は配信の準備から外れてロールの声になった（配信の組み直し Domain E）: 「配信を始める」は ttsEngine を送らず、ロールの編集に声の方式・話者・声の id", () => {
-  const source = readFileSync(path.join(UI_DIR, "settings-drawer.mjs"), "utf8");
+  const source = settingsSource();
   assert.doesNotMatch(source, /id="tts-engine-select"/, "配信の準備に声の方式の select は無い");
   assert.doesNotMatch(source, /ttsSelected|ttsEditedRef|ttsEngineSelection/);
   assert.match(source, /postJson\("\/api\/stream\/start", \{ device \}\)/);

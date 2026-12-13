@@ -58,6 +58,23 @@ import { fireAudioLogText } from "../view-logic/fire-audio-log.mjs";
 
 /** @typedef {{ rows: any[]; nextId: number }} FeedState */
 
+/** @param {any} d */
+function diagnosticFailure(d) {
+  switch (d?.type) {
+    case "asrFailure": return "音声認識";
+    case "fireEmptyReply":
+    case "fireError": return "応答生成";
+    case "expressionUnknownTag": return "表情の指定";
+    case "fireVisionError": return "画面を見て返事";
+    case "bargeInStopError": return "再生停止";
+    case "bargeInMouthCloseRejected":
+    case "bargeInMouthCloseError": return "口の閉鎖";
+    case "chatBufferAbsent": return "コメントの統合";
+    case "contextCompaction": return d.kind === "failed" ? "会話の圧縮" : "";
+    default: return "";
+  }
+}
+
 /** 空のフィード状態。 */
 export function emptyFeed() {
   return { rows: [], nextId: 1 };
@@ -86,7 +103,7 @@ export function feedWithTranscript(feed, d, nowMs) {
   const base = speaker === "game" ? feed : { ...feed, rows: rowsWithoutSpeaking(feed.rows) };
   return appended(base, {
     kind: "transcript",
-    timeText: formatClock((d && d.appendedAtMs) || nowMs),
+    atMs: d?.appendedAtMs || nowMs, timeText: formatClock(d?.appendedAtMs || nowMs),
     rowClass: speakerRowClass(d),
     whoText: speakerLabel(d),
     text: d && d.text,
@@ -102,10 +119,11 @@ export function feedWithTranscript(feed, d, nowMs) {
  * label は必ず view-logic ghost.mjs の導出値を渡すこと（ここで文字列を組まない）。
  * @param {FeedState} feed  @param {string | null} label  @param {number} nowMs
  */
-export function feedWithGhost(feed, label, nowMs) {
+export function feedWithGhost(feed, label, nowMs, failure = "", status = 0) {
   if (label == null) return feed;
   const base = { ...feed, rows: rowsWithoutSpeaking(feed.rows) };
-  return appended(base, { kind: "ghost", timeText: formatClock(nowMs), text: label });
+  const safeCause = Number.isInteger(status) && status >= 400 && status <= 599 ? `HTTP ${status}` : "原因の情報なし";
+  return appended(base, { kind: "ghost", ...(failure && { failure, safeCause }), atMs: nowMs, timeText: formatClock(nowMs), text: label });
 }
 
 /**
@@ -116,7 +134,7 @@ export function feedWithFireMarker(feed, d, nowMs) {
   return appended(feed, {
     kind: "fire-marker",
     fireId: d?.fireId ?? null,
-    timeText: formatClock((d && d.atMs) || nowMs),
+    atMs: d?.atMs || nowMs, timeText: formatClock(d?.atMs || nowMs),
     whoText: "fire",
     markerText: "*",
     text: fireMarkerText(d)
@@ -129,11 +147,14 @@ function feedWithFireAudio(feed, d, nowMs) {
   if (!text || !Number.isSafeInteger(d.fireId) || d.fireId <= 0) return feed;
   const index = feed.rows.findLastIndex((row) =>
     (row.kind === "fire-marker" || row.kind === "ghost") && row.fireId === d.fireId);
+  const failure = ["preparation-failed", "inference-failed", "capture-failed", "acknowledge-failed", "target-missing"].includes(d.status)
+    ? { failure: d.source === "window" ? "窓の音" : "音声入力", safeCause: text }
+    : {};
   if (index === -1) {
-    return appended(feed, { kind: "ghost", fireId: d.fireId, timeText: formatClock(nowMs), text: `発話 #${d.fireId} — ${text}` });
+    return appended(feed, { kind: "ghost", ...failure, fireId: d.fireId, atMs: nowMs, timeText: formatClock(nowMs), text: `発話 #${d.fireId} — ${text}` });
   }
   const rows = [...feed.rows];
-  rows[index] = { ...rows[index], text: `${rows[index].text} · ${text}` };
+  rows[index] = { ...rows[index], ...failure, text: `${rows[index].text} · ${text}` };
   return { ...feed, rows };
 }
 
@@ -144,7 +165,7 @@ function feedWithFireAudio(feed, d, nowMs) {
 export function feedWithExpression(feed, d, nowMs) {
   return appended(feed, {
     kind: "expression",
-    timeText: formatClock(nowMs),
+    atMs: nowMs, timeText: formatClock(nowMs),
     whoText: "expr",
     text: expressionRowText(d)
   });
@@ -164,7 +185,7 @@ export function feedWithVisionMarker(feed, d, nowMs) {
   }));
   const next = appended(feed, {
     kind: "vision-marker",
-    timeText: formatClock(nowMs),
+    atMs: nowMs, timeText: formatClock(nowMs),
     whoText: "vision",
     markerText: "*",
     text: visionMarkerText(d),
@@ -203,7 +224,7 @@ export function feedWithVisionMarker(feed, d, nowMs) {
 export function feedWithBargeInMarker(feed, d, nowMs) {
   return appended(feed, {
     kind: "barge-in-marker",
-    timeText: formatClock(nowMs),
+    atMs: nowMs, timeText: formatClock(nowMs),
     whoText: "barge-in",
     markerText: "!!",
     text: bargeInMarkerText(d)
@@ -217,7 +238,7 @@ export function feedWithBargeInMarker(feed, d, nowMs) {
 export function feedWithSelfFireMarker(feed, d, nowMs) {
   return appended(feed, {
     kind: "self-fire-marker",
-    timeText: formatClock(nowMs),
+    atMs: nowMs, timeText: formatClock(nowMs),
     whoText: "self",
     markerText: "~",
     text: selfFireMarkerText(d)
@@ -234,7 +255,7 @@ export function feedWithSelfFireMarker(feed, d, nowMs) {
 export function feedWithJudgmentMarker(feed, d, nowMs, text) {
   return appended(feed, {
     kind: "judgment-marker",
-    timeText: formatClock(nowMs),
+    atMs: nowMs, timeText: formatClock(nowMs),
     whoText: "judge",
     markerText: "?",
     text: text ?? speakNowJudgmentText(d)
@@ -248,8 +269,8 @@ export function feedWithJudgmentMarker(feed, d, nowMs, text) {
  */
 export function feedWithRecallMarker(feed, d, nowMs) {
   return appended(feed, {
-    kind: "recall-marker",
-    timeText: formatClock((d && d.atMs) || nowMs),
+    kind: "recall-marker", safeCause: "原因の情報なし", failure: d?.judgeFailed ? "記憶の判定" : d?.failed ? "記憶の検索" : "",
+    atMs: d?.atMs || nowMs, timeText: formatClock(d?.atMs || nowMs),
     whoText: "recall",
     markerText: "@",
     text: recallStepText(d)
@@ -329,7 +350,7 @@ export function feedAfterSseEvent(feed, eventName, d, nowMs) {
     case "diagnostic":
       if (d && d.type === "bargeIn") return feedWithBargeInMarker(feed, d, nowMs);
       if (d?.type === "fireAudioInput" || d?.type === "fireAudioOutcome") return feedWithFireAudio(feed, d, nowMs);
-      return feedWithGhost(feed, diagnosticGhostLabel(d), nowMs);
+      return feedWithGhost(feed, diagnosticGhostLabel(d), nowMs, diagnosticFailure(d), d?.status);
     case "fire":
       return d && d.accepted === true ? feedWithFireMarker(feed, d, nowMs) : feed;
     case "visionCaptured":
@@ -337,21 +358,21 @@ export function feedAfterSseEvent(feed, eventName, d, nowMs) {
     case "selfFire":
       if (d && d.kind === "speak-now-judgment") {
         return d.error != null
-          ? feedWithGhost(feed, speakNowErrorGhostLabel(d), nowMs)
+          ? feedWithGhost(feed, speakNowErrorGhostLabel(d), nowMs, "発話判定")
           : feedWithJudgmentMarker(feed, d, nowMs);
       }
       if (d && d.kind === "recall-step") return feedWithRecallMarker(feed, d, nowMs);
       if (d && d.kind === "comment-judgment") {
         // コメント反応の判定（反応する のときだけサーバが流す）/ 判定エラー（コメント反応の合意 §3）。
         return d.error != null
-          ? feedWithGhost(feed, commentJudgmentErrorGhostLabel(d), nowMs)
+          ? feedWithGhost(feed, commentJudgmentErrorGhostLabel(d), nowMs, "コメント判定")
           : feedWithJudgmentMarker(feed, d, nowMs, commentJudgmentText(d));
       }
       return d && d.fired
         ? feedWithSelfFireMarker(feed, d, nowMs)
         : feedWithGhost(feed, selfFireGhostLabel(d), nowMs);
     case "chatDiagnostic":
-      return feedWithGhost(feed, chatDiagnosticGhostLabel(d), nowMs);
+      return feedWithGhost(feed, chatDiagnosticGhostLabel(d), nowMs, d?.kind === "commentRejected" ? (d.reject === "error" ? "コメント判定" : "") : "チャット取得");
     default:
       // state / soul / usage / chatStatus はタイムライン行を作らない（app.mjs が別状態へ反映）。
       return feed;

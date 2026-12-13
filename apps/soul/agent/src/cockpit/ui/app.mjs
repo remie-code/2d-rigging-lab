@@ -36,6 +36,7 @@
 
 import { html, render, useState, useEffect, useRef, useCallback } from "../vendor/htm.preact.standalone.mjs";
 import { TopBar, HealthLine, cockpitDocumentTitle, identityDisplayName, NEUTRAL_COCKPIT_TITLE } from "./header.mjs";
+import { createSettingsNotifications } from "./settings/notifications.mjs";
 import { Feed } from "./feed.mjs";
 import { DrivePanel } from "./control-bar.mjs";
 import { ConversationPanel } from "./conversation.mjs";
@@ -209,6 +210,7 @@ export function App(props) {
   const now = props.nowImpl || Date.now;
 
   // ── 観測フィード（rows.mjs の feed 状態・ログのタブ） ──
+  const [notifications] = useState(() => createSettingsNotifications());
   const [feed, setFeed] = useState(emptyFeed);
   // ── 会話とコメント（view-logic/glance-timeline.mjs の状態・メイン画面） ──
   const [glance, setGlance] = useState(emptyGlance);
@@ -328,7 +330,9 @@ export function App(props) {
           if (cancelled) return;
           const d = JSON.parse(ev.data);
           const nowMs = now();
-          setFeed((f) => feedAfterSseEvent(f, name, d, nowMs));
+          if (name !== "chatDiagnostic" || !notifications.reportChatDiagnostic(d)) {
+            setFeed((f) => feedAfterSseEvent(f, name, d, nowMs));
+          }
           setGlance((g) => glanceAfterSseEvent(g, name, d, nowMs));
           applyNonFeedSseEvent(name, d, nowMs);
         });
@@ -368,14 +372,14 @@ export function App(props) {
   // （applyStateRef は ref なので参照は常に最新・関数自体は不変 = 子の無駄な再 render を作らない）。
   const applySnapshot = useCallback((/** @type {any} */ s) => applyStateRef.current(s), []);
 
-  /** @param {() => Promise<{ ok: boolean; j: any }>} request */
+  /** @param {() => Promise<{ ok: boolean; status?: number; j: any }>} request */
   const saveStreamPrep = async (request) => {
     if (streamPrepSavingRef.current) throw new Error("準備設定を保存中");
     streamPrepSavingRef.current = true;
     setStreamPrepSaving(true);
     try {
       const res = await request();
-      if (!res.ok) throw new Error(res.j?.error);
+      if (!res.ok) throw Object.assign(new Error(res.j?.error), { status: res.status });
       setSettings((current) => mergeStreamPrepSnapshot(current, res.j));
     } finally {
       streamPrepSavingRef.current = false;
@@ -435,13 +439,17 @@ export function App(props) {
           applySnapshot(res.j);
           return;
         }
+        notifications.report({ operation: "streamStart", status: res.status, code: res.j?.code });
         if (res.j && res.j.state) applySnapshot(res.j.state);
         // 始めるの途中で失敗した理由はサーバの stream.error に残る。それ以外（409 など）はここで出す。
         if (!(res.j && res.j.state && res.j.state.stream && res.j.state.stream.error)) {
           setStreamRequestError((res.j && res.j.error) || "配信を始められない");
         }
       })
-      .catch((/** @type {unknown} */ e) => setStreamRequestError(`配信を始められない（${String(e)}）`));
+      .catch(() => {
+        notifications.report({ operation: "streamStart", code: "request" });
+        setStreamRequestError("配信を始められない");
+      });
   };
 
   /**
@@ -459,12 +467,16 @@ export function App(props) {
           applySnapshot(res.j);
           return;
         }
+        notifications.report({ operation: "discordJoin", status: res.status, code: res.j?.code });
         if (res.j && res.j.state) applySnapshot(res.j.state);
         if (!(res.j && res.j.state && res.j.state.stream && res.j.state.stream.error)) {
           setStreamRequestError((res.j && res.j.error) || "Discord の VC に入れない");
         }
       })
-      .catch((/** @type {unknown} */ e) => setStreamRequestError(`Discord の VC に入れない（${String(e)}）`));
+      .catch(() => {
+        notifications.report({ operation: "discordJoin", code: "request" });
+        setStreamRequestError("Discord の VC に入れない");
+      });
   };
 
   /** 「配信を終える」（下の帯・2 回押し）。1 回目は armed にするだけ（4 秒で戻す）、続けて押したら終える。 */
@@ -479,10 +491,15 @@ export function App(props) {
     endArmTimerRef.current = null;
     const doFetch = props.fetchImpl || globalThis.fetch;
     doFetch("/api/stream/stop", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
-      .then((/** @type {any} */ r) => r.json())
-      .then((/** @type {any} */ j) => applySnapshot(j && j.state ? j.state : j))
+      .then((/** @type {any} */ r) => {
+        if (!r.ok) {
+          notifications.report({ operation: "streamStop", status: r.status });
+          return;
+        }
+        return r.json().then((/** @type {any} */ j) => applySnapshot(j && j.state ? j.state : j));
+      })
       .catch(() => {
-        /* 終えるの途中の状態は SSE の state で届く。 */
+        notifications.report({ operation: "streamStop", code: "request" });
       });
   };
 
@@ -560,7 +577,7 @@ export function App(props) {
         endArmed=${endArmed} onEndStream=${endStream} speakStartFixed=${extras.speakStartFixed} />
       ${/* ── 準備・設定（歯車で開閉・普段は畳む）。運転とログのタブの中身はここで組んで渡す。── */ ""}
       <${CockpitSettingsModal}
-        open=${settingsOpen}
+        open=${settingsOpen} notifications=${notifications}
         onClose=${() => setSettingsOpen(false)}
         settings=${settings}
         discordAvailable=${extras.discordAvailable}
@@ -572,7 +589,7 @@ export function App(props) {
         fetchImpl=${props.fetchImpl}
         closeRequestRef=${settingsCloseRequestRef}
         driveSlot=${html`
-          <${DrivePanel}
+          <${DrivePanel} notifications=${notifications}
             soul=${soul}
             setSoul=${setSoul}
             fireNote=${fireNote}
@@ -583,10 +600,10 @@ export function App(props) {
             applySnapshot=${applySnapshot}
             fetchImpl=${props.fetchImpl}
           />`}
-        logSlot=${(/** @type {boolean} */ active) => html`
+        logSlot=${(/** @type {boolean} */ active, /** @type {(() => void) | null} */ onReturnFromDetails) => html`
           <${HealthLine} ears=${ears} health=${health} audioDevice=${settings.audioDevice} stt=${stt} tts=${tts} device=${device} />
           <${StartupNotices} notices=${settings.notices} />
-          <${Feed} rows=${feed.rows} usageNote=${usageNote} discarded=${discarded} uptimeText=${uptimeText} active=${active} />`}
+          <${Feed} rows=${feed.rows} usageNote=${usageNote} discarded=${discarded} uptimeText=${uptimeText} active=${active} notifications=${notifications} onReturnFromDetails=${onReturnFromDetails} />`}
       />
     </div>
   `;

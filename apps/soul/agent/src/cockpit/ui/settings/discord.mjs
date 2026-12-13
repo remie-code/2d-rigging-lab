@@ -1,0 +1,242 @@
+// @ts-check
+import { VisionHistorySettings } from "../vision-history-settings.mjs";
+import { WindowAudioSettings } from "../window-audio-settings.mjs";
+import { html, useState, useEffect } from "../../vendor/htm.preact.standalone.mjs";
+import { STT_ENGINE_OPTIONS } from "../../view-logic/settings.mjs";
+import { streamStartView } from "../../view-logic/glance-meters.mjs";
+import {
+  DISCORD_OPEN_NOTE,
+  DISCORD_PREP_LOCKED_NOTE,
+  DISCORD_UNAVAILABLE_NOTE,
+  STREAM_OPEN_NOTE_IN_DISCORD_PREP,
+  discordCatalogErrorText,
+  discordChannelOptions,
+  discordGuildOptions,
+  discordJoinView,
+  discordPrepPostErrorText,
+  discordVisionOptions
+} from "../../view-logic/discord.mjs";
+import { SettingsSelect } from "./select.mjs";
+import { DirectAudioToggle, readPreparationResponse } from "./preparation.mjs";
+
+/** @param {import("./shared.mjs").PreparationProps & { preparation: ReturnType<typeof import("./preparation.mjs").usePreparation>, discordAvailable: boolean }} props */
+export function DiscordTab({
+  activeCategory, settings, postJson, doFetch, applySnapshot, fetchImpl, streamPrepSaving,
+  preparation, discordAvailable
+}) {
+  const {
+    pending, winOptions, loadWindows, streamPrep, discordVenue, report, saveDirectAudio, saveWindowAudio
+  } = preparation;
+  // ── Discord の準備（Discord モード Domain G）: 保存した準備（GET /api/discord/prep）・見る窓・読み込んだ一覧 ──
+  const [discordPrep, setDiscordPrep] = useState(
+    /** @type {{ guildId: string | null; channelId: string | null; sttEngine: string | null }} */ ({ guildId: null, channelId: null, sttEngine: null })
+  );
+  const [discordVision, setDiscordVision] = useState(/** @type {string | null} */ (null));
+  const [discordCatalog, setDiscordCatalog] = useState(/** @type {any} */ (null));
+  const [discordCatalogBusy, setDiscordCatalogBusy] = useState(false);
+  const [prepSaving, setPrepSaving] = useState(discordAvailable);
+  const [visionSaving, setVisionSaving] = useState(discordAvailable);
+  const [discordJoinBusy, setDiscordJoinBusy] = useState(false);
+  const [discordJoinRequestError, setDiscordJoinRequestError] = useState("");
+  // Discord の準備の読み込み（Discord モード Domain G）: Discord の入口があれば、保存した準備と見る窓を読む（一覧は「読み込む」で）。
+  useEffect(() => {
+    if (!discordAvailable) return;
+    setPrepSaving(true);
+    setVisionSaving(true);
+    doFetch("/api/discord/prep")
+      .then(readPreparationResponse)
+      .then((/** @type {any} */ j) => {
+        if (j && j.prep && typeof j.prep === "object") setDiscordPrep(j.prep);
+      })
+      .catch(error => report("discordPrep", error))
+      .finally(() => setPrepSaving(false));
+    doFetch("/api/discord/vision-target")
+      .then(readPreparationResponse)
+      .then((/** @type {any} */ j) => {
+        if (j && j.visionTarget) setDiscordVision(typeof j.visionTarget.title === "string" ? j.visionTarget.title : null);
+      })
+      .catch(error => report("visionTarget", error))
+      .finally(() => setVisionSaving(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [discordAvailable]);
+
+  /**
+   * 「Discord の VC に入る」（Discord の準備のタブ・Discord モード Domain G）。メイン画面と同じ場の関数（POST /api/stream/start
+   * { experience: "discord" }）。入れなかった理由はサーバの stream.error（メイン画面の中央が正・ここにも同じ値を出す）。
+   */
+  const onDiscordJoin = () => {
+    if (discordJoinBusy || streamPrepSaving || discordJoin.disabled || prepSaving || visionSaving) return;
+    setDiscordJoinBusy(true);
+    setDiscordJoinRequestError("");
+    postJson("/api/stream/start", { experience: "discord" })
+      .then((/** @type {any} */ res) => {
+        if (res.ok) {
+          applySnapshot(res.j);
+          return;
+        }
+        report("discordJoin", res);
+        if (res.j && res.j.state) applySnapshot(res.j.state);
+        if (!(res.j && res.j.state && res.j.state.stream && res.j.state.stream.error)) {
+          setDiscordJoinRequestError("Discord の VC に入れない");
+        }
+      })
+      .catch((/** @type {unknown} */ e) => report("discordJoin", e))
+      .then(() => setDiscordJoinBusy(false));
+  };
+
+  /** サーバーとボイスチャンネルの一覧を読み込む（POST /api/discord/catalog・ロールの Bot がログイン → 取得 → ログアウト）。 */
+  const onDiscordCatalog = () => {
+    if (discordLocked || discordCatalogBusy) return;
+    setDiscordCatalogBusy(true);
+    postJson("/api/discord/catalog", {})
+      .then((/** @type {any} */ res) => {
+        const err = discordCatalogErrorText(res);
+        if (err != null) {
+          report("discordCatalog", res);
+          return;
+        }
+        setDiscordCatalog(res.j);
+      })
+      .catch((/** @type {unknown} */ e) => report("discordCatalog", e))
+      .then(() => setDiscordCatalogBusy(false));
+  };
+
+  /**
+   * Discord の準備の 1 項目を保存する（POST /api/discord/prep・null で消す。サーバーを替えるとチャンネルは消える）。
+   * @param {{ guildId?: string | null; channelId?: string | null; sttEngine?: string | null }} patch
+   */
+  const saveDiscordPrep = (patch) => {
+    setPrepSaving(true);
+    postJson("/api/discord/prep", patch)
+      .then((/** @type {any} */ res) => {
+        const err = discordPrepPostErrorText(res);
+        if (err != null) {
+          report("discordPrep", res);
+          return;
+        }
+        if (res.j && res.j.prep) setDiscordPrep(res.j.prep);
+      })
+      .catch((/** @type {unknown} */ e) => report("discordPrep", e))
+      .finally(() => setPrepSaving(false));
+  };
+
+  /** Discord の場の見る窓（目）を保存する（POST /api/discord/vision-target・"" は使わない = 目を起こさない）。 @param {string} title */
+  const saveDiscordVision = (title) => {
+    setVisionSaving(true);
+    postJson("/api/discord/vision-target", { title: title || null })
+      .then((/** @type {any} */ res) => {
+        const err = discordPrepPostErrorText(res);
+        if (err != null) {
+          report("visionTarget", res);
+          return;
+        }
+        setDiscordVision(res.j && res.j.visionTarget && typeof res.j.visionTarget.title === "string" ? res.j.visionTarget.title : null);
+      })
+      .catch((/** @type {unknown} */ e) => report("visionTarget", e))
+      .finally(() => setVisionSaving(false));
+  };
+
+  const discordLocked = discordVenue;
+  const discordJoin = discordJoinView(settings && settings.stream, discordAvailable);
+  const discordJoinErrorView = streamStartView(settings && settings.stream, discordJoinRequestError);
+
+  return html`
+    <div id="cockpit-settings-panel-discord" class="drawer-section prep-panel" data-settings-category="discord" role="tabpanel" aria-labelledby="cockpit-settings-tab-discord" hidden=${activeCategory !== "discord"}>
+      <h3>参加先</h3>
+      ${discordAvailable ? html`
+        <div class="drawer-row">
+          <label for="discord-guild-select">サーバー</label>
+          <${SettingsSelect}
+            id="discord-guild-select"
+            className="drawer-select discord-guild-select"
+            options=${discordGuildOptions(discordCatalog, discordPrep.guildId)}
+            value=${discordPrep.guildId ?? ""}
+            disabled=${discordLocked || prepSaving}
+            onChange=${(/** @type {any} */ ev) => saveDiscordPrep({ guildId: (ev && ev.target ? ev.target.value : "") || null })}
+          />
+          <button class="btn-discord-catalog" type="button" disabled=${discordLocked} aria-disabled=${discordLocked || discordCatalogBusy} onClick=${onDiscordCatalog}>
+            一覧を読み込む
+          </button>
+        </div>
+        <div class="drawer-row">
+          <label for="discord-channel-select">ボイスチャンネル</label>
+          <${SettingsSelect}
+            id="discord-channel-select"
+            className="drawer-select discord-channel-select"
+            options=${discordChannelOptions(discordCatalog, discordPrep.guildId, discordPrep.channelId)}
+            value=${discordPrep.channelId ?? ""}
+            disabled=${discordLocked || prepSaving || !discordPrep.guildId}
+            onChange=${(/** @type {any} */ ev) => saveDiscordPrep({ channelId: (ev && ev.target ? ev.target.value : "") || null })}
+          />
+        </div>
+        <div class="drawer-note">
+          <span class="drawer-hint">一覧の取得にはロールの Bot を使います。VC には入りません。参加先と音声設定は自動保存されます。</span>
+        </div>
+        <h3>共有する画面</h3>
+        <div class="drawer-row">
+          <label for="discord-vision-select">見る窓</label>
+          <${SettingsSelect}
+            id="discord-vision-select"
+            className="drawer-select discord-vision-select"
+            options=${discordVisionOptions(winOptions, discordVision)}
+            value=${discordVision ?? ""}
+            disabled=${discordLocked || visionSaving}
+            onChange=${(/** @type {any} */ ev) => saveDiscordVision(ev && ev.target ? ev.target.value : "")}
+          />
+          <button class="btn-discord-vision-refresh" type="button" aria-disabled=${pending.has("windows")} onClick=${() => loadWindows()}>一覧を更新</button>
+        </div>
+        <div class="drawer-note">
+          <span class="discord-vision-status">窓は選ぶと自動で保存されます。共有しないときは「使わない」を選びます。</span>
+        </div>
+        <${VisionHistorySettings} settings=${settings?.visionHistory} fetchImpl=${fetchImpl} report=${report} experience="discord" />
+        <h3>通話の音声</h3>
+        <div class="drawer-row">
+          <label for="discord-stt-engine-select">文字起こし</label>
+          <${SettingsSelect}
+            id="discord-stt-engine-select"
+            className="drawer-select discord-stt-engine-select"
+            options=${STT_ENGINE_OPTIONS}
+            value=${discordPrep.sttEngine ?? "whisper"}
+            disabled=${discordLocked || prepSaving}
+            onChange=${(/** @type {any} */ ev) => saveDiscordPrep({ sttEngine: (ev && ev.target ? ev.target.value : "") || null })}
+          />
+        </div>
+        <div class="drawer-note">
+          ${discordLocked ? html`<span class="drawer-hint">${DISCORD_PREP_LOCKED_NOTE}</span>` : null}
+        </div>
+        <${DirectAudioToggle}
+          experience="discord"
+          enabled=${streamPrep?.directAudio?.discord}
+          supported=${settings?.directAudioSupported}
+          saving=${streamPrepSaving}
+          onSave=${(/** @type {boolean} */ enabled) => saveDirectAudio("discord", enabled)}
+        />
+        <${WindowAudioSettings}
+          experience="discord"
+          enabled=${streamPrep?.windowAudio?.discord}
+          supported=${settings?.directAudioSupported}
+          targetTitle=${discordVision}
+          saving=${streamPrepSaving}
+          save=${saveWindowAudio}
+        />
+        ${discordJoinErrorView.phase === "open" ? html`
+          <div class="drawer-note discord-join-note">
+            <span class="drawer-hint">${discordVenue ? DISCORD_OPEN_NOTE : STREAM_OPEN_NOTE_IN_DISCORD_PREP}</span>
+          </div>
+        ` : html`
+          <div class="drawer-row discord-join prep-footer">
+            <span class="drawer-hint">${discordJoinErrorView.noteText || "通話中は右のパネルで VC の出入り、読むチャットや見る窓の変更ができます。"}</span>
+            <span class="err discord-join-error" role=${discordJoinErrorView.errorText ? "alert" : null}>${discordJoinErrorView.errorText}</span>
+            <button class="btn-discord-join" type="button" disabled=${streamPrepSaving || discordJoin.disabled || prepSaving || visionSaving} aria-disabled=${discordJoinBusy || streamPrepSaving || discordJoin.disabled || prepSaving || visionSaving} onClick=${onDiscordJoin}>
+              ${discordJoin.text}
+            </button>
+          </div>
+        `}
+      ` : html`
+        <div class="drawer-note discord-unavailable-note">
+          <span class="drawer-hint">${DISCORD_UNAVAILABLE_NOTE}</span>
+        </div>
+      `}
+    </div>
+  `;
+}
