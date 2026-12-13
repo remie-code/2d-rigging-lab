@@ -33,6 +33,7 @@ AIのキャラクター・声・身体の設計を始める段階で `persona/` 
 
 ## 3. Reading Routes
 
+- 「チャッピーにもゲームやココフォリアの音を聞かせたい」は [合意](architecture/window-audio.md)・[楽曲判定の実験](experiments/window-audio-probe-2026-12.md)・[実装計画](implementation/orchestration/window-audio-wave-plan.md) へ。
 - 「声色や沈黙までチャッピーに渡すとどうなる？」は [合意](architecture/direct-audio.md)・[事前実験](experiments/direct-audio-probe-2026-12.md)・[配信と Discord の計画](implementation/orchestration/direct-audio-wave-plan.md) へ。
 - 「チャッピーが返事をするとき、ゲーム画面の直前の動きまで見られる？」は [合意](architecture/vision-history.md)・[実装計画](implementation/orchestration/astra-63-vision-history-wave-plan.md)・[実験](experiments/codex-video-path-probe-2026-12.md)・[調査](research/vision-video-input-2026-12.md)。6.3 Astra の追加と独立に、既定で静止画3枚を使う。
 - 「チャッピーと出かける／家で話す」「安全に視界を共有できるデバイス」は [real-world-companion/_map.md](real-world-companion/_map.md)。二つの体験と共通境界を合意(2026-11-16)。機器・映像経路・実装は未決。

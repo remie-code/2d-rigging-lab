@@ -23,6 +23,7 @@ const UI_DIR = path.join(COCKPIT_DIR, "ui");
 import { SSE_EVENT_NAMES, App, mount, initialHealth, settingsFromSnapshot, mergeStreamPrepSnapshot, StartupNotices } from "./ui/app.mjs";
 import { TopBar, HealthLine, HealthStat, identityDisplayName, cockpitDocumentTitle, NEUTRAL_COCKPIT_TITLE } from "./ui/header.mjs";
 import { Feed, FeedRow, isStuckToBottom, STICK_THRESHOLD_PX } from "./ui/feed.mjs";
+import { fireAudioDiagnostic } from "./view-logic/fire-audio-log.mjs";
 import {
   emptyFeed,
   feedWithTranscript,
@@ -346,6 +347,28 @@ test("feedAfterSseEvent: selfFire は fired:true でマーカー行・fired:fals
   assert.deepEqual([feed.rows[0].kind, feed.rows[0].text], ["self-fire-marker", "self-fire (comment-call)"]);
   feed = feedAfterSseEvent(emptyFeed(), "selfFire", { kind: "silence", fired: false, reason: "busy" }, T0);
   assert.deepEqual([feed.rows[0].kind, feed.rows[0].text], ["ghost", "(self-fire: silence not fired — busy)"]);
+});
+
+test("同じ発話の人と窓の音を個別に表示し、窓の取得失敗を区別する", () => {
+  const fireId = 21;
+  const event = "llm.audio.input";
+  const feed = feedAfterSseEvent(emptyFeed(), "fire", { accepted: true, fireId }, T0);
+  const people = fireAudioDiagnostic({ event, fireId, source: "people", status: "sent", seconds: 1.24, speakerCount: 2 });
+  const window = fireAudioDiagnostic({ event, fireId, source: "window", status: "sent", seconds: 4.56, retentionLimited: true });
+  assert.deepEqual(window, {
+    type: "fireAudioInput", fireId, source: "window", status: "sent", seconds: 4.56, retentionLimited: true
+  });
+  const withPeople = feedAfterSseEvent(feed, "diagnostic", people, T0);
+  const withBoth = feedAfterSseEvent(withPeople, "diagnostic", window, T0);
+  assert.equal(withBoth.rows.length, 1);
+  assert.match(withBoth.rows[0].text, /音声を送信（合計1\.2秒、2人） · 窓の音を送信（合計4\.6秒、保持上限で一部省略）$/);
+  const outcome = fireAudioDiagnostic({ event: "llm.audio.outcome", fireId, source: "window", status: "invalidated" });
+  assert.match(feedAfterSseEvent(withBoth, "diagnostic", outcome, T0).rows[0].text, /窓の音：送信後に受音履歴が無効になった$/);
+  const missing = fireAudioDiagnostic({ event, fireId, source: "window", status: "target-missing" });
+  assert.match(feedAfterSseEvent(withPeople, "diagnostic", missing, T0).rows[0].text, /窓の音未送信（対象の窓が見つからなかった）$/);
+  const failed = fireAudioDiagnostic({ event, fireId, source: "window", status: "capture-failed" });
+  assert.match(feedAfterSseEvent(withPeople, "diagnostic", failed, T0).rows[0].text, /窓の音未送信（対象の窓の音を取得できなかった）$/);
+  assert.equal(fireAudioDiagnostic({ event, fireId, source: "people", status: "capture-failed" }), null);
 });
 
 test("feedAfterSseEvent: discard/chatDiagnostic はゴースト行・観測補助 kind は行を作らない", () => {

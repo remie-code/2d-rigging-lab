@@ -49,6 +49,7 @@ import { BottomBar } from "./ui/bottom-bar.mjs";
 import { FireButtons, VerbositySelect, SpeakStartSelect } from "./ui/control-bar.mjs";
 import { ConversationInstructionEditor } from "./ui/conversation-instruction-editor.mjs";
 import { DirectAudioToggle } from "./ui/settings-drawer.mjs";
+import { WindowAudioToggle } from "./ui/window-audio-settings.mjs";
 import { COCKPIT_CSS } from "./ui/styles.mjs";
 
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "ui");
@@ -75,6 +76,41 @@ test("配信と Discord の準備は独立した音声トグルを同じ保存�
     assert.match(content, /GPT-6.3 Astra/);
     assert.equal(content.includes("自分を含む VC の参加者全員（チャッピー自身を除く）"), experience === "discord");
   }
+});
+
+test("窓音のトグルは各準備画面の確定した見る窓のすぐ下に出る", () => {
+  const source = read("settings-drawer.mjs");
+  assert.match(source, /vision-target-status[^]*?<\$\{WindowAudioSettings\}\s+experience="stream"\s+enabled=\$\{streamPrep\?\.windowAudio\?\.stream\}[^]*?targetTitle=\$\{savedWindow\}/);
+  assert.match(source, /discord-vision-status[^]*?<\$\{WindowAudioSettings\}\s+experience="discord"\s+enabled=\$\{streamPrep\?\.windowAudio\?\.discord\}[^]*?targetTitle=\$\{discordVision\}/);
+  assert.match(source, /saveStreamPrep\(\(\) => postJson\("\/api\/window-audio", \{ experience, enabled \}\)\)/);
+});
+
+test("窓音の保存値、モデル対応と窓未選択、保存中・失敗を表示する", () => {
+  const saved = [];
+  const props = /** @type {const} */ ({
+    experience: "discord", enabled: true, supported: false, targetTitle: null,
+    onSave: (/** @type {boolean} */ value) => saved.push(value)
+  });
+  const view = WindowAudioToggle(props);
+  const input = collectElements(view).find((node) => node.type === "input");
+  assert.equal(input.props.id, "discord-window-audio-enabled");
+  assert.equal(input.props.checked, true);
+  assert.equal(input.props.disabled, false);
+  assert.match(collectText(view).join(" "), /見ている窓の音を聞く.*ON.*GPT-6\.3 Astra.*窓を選ぶまで音は取得されません/);
+  const currentTarget = { checked: false };
+  input.props.onChange({ currentTarget });
+  assert.deepEqual(saved, [false]);
+  assert.equal(currentTarget.checked, true);
+
+  const pending = WindowAudioToggle({ ...props, experience: "stream", enabled: undefined, supported: null });
+  assert.equal(collectElements(pending).find((node) => node.type === "input").props.disabled, true);
+  assert.match(collectText(pending).join(" "), /設定を確認中.*モデルが対応しているか確認できません/);
+
+  const ready = WindowAudioToggle({ ...props, enabled: false, supported: true, targetTitle: "ゲームの窓", saving: true, error: "保存に失敗" });
+  const readyElements = collectElements(ready);
+  assert.equal(readyElements.find((node) => node.type === "input").props.disabled, true);
+  assert.ok(readyElements.some((node) => node.props.role === "alert"));
+  assert.doesNotMatch(collectText(ready).join(" "), /未選択|確認できません|聞けません/);
 });
 
 /** @param {any} node @param {any[]} [out] */

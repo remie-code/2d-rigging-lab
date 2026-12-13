@@ -5,10 +5,11 @@ export const DEFAULT_DIRECT_AUDIO_MAX_MS = 180_000;
 /**
  * In-memory PCM history. Audio timestamps share a monotonic clock. The delivery
  * cursor instead counts accepted chunks, so a late packet survives an in-flight turn.
- * @param {{ sampleRate: number; continuous?: boolean; speakerJitterMs?: number; now?: () => number }} options
+ * @param {{ sampleRate: number; channels?: number; continuous?: boolean; speakerJitterMs?: number; now?: () => number }} options
  */
-export function createDirectAudioHistory({ sampleRate, continuous = false, speakerJitterMs = 0, now = () => performance.now() }) {
+export function createDirectAudioHistory({ sampleRate, channels = 1, continuous = false, speakerJitterMs = 0, now = () => performance.now() }) {
   const samplesPerMs = sampleRate / 1000;
+  const frameBytes = channels * 2;
   const speakerJitterSamples = Math.floor(speakerJitterMs * samplesPerMs);
   /** @typedef {{ seq: number; start: number; end: number; separated: boolean; pcm: Buffer }} Chunk */
   /** @typedef {{ chunks: Chunk[]; end: number; arrival: number; speakerName: string | null; broken: boolean }} Track */
@@ -53,7 +54,7 @@ export function createDirectAudioHistory({ sampleRate, continuous = false, speak
       const oldest = chunks[0];
       if (oldest && oldest.start < cutoff) {
         lostThroughSeq = Math.max(lostThroughSeq, oldest.seq);
-        oldest.pcm = Buffer.from(oldest.pcm.subarray((cutoff - oldest.start) * 2));
+        oldest.pcm = Buffer.from(oldest.pcm.subarray((cutoff - oldest.start) * frameBytes));
         oldest.start = cutoff;
       }
       if (chunks.length === 0 && track.end <= nowTick - maxSamples && (!continuous || streamClockReset)) {
@@ -87,12 +88,12 @@ export function createDirectAudioHistory({ sampleRate, continuous = false, speak
     expiry = undefined;
   }
 
-  /** @param {Buffer} pcm @param {string | null} speakerId @param {string | null} speakerName */
-  function push(pcm, speakerId, speakerName) {
-    const samples = pcm.length / 2;
+  /** @param {Buffer} pcm @param {string | null} speakerId @param {string | null} speakerName @param {number} [endMs] */
+  function push(pcm, speakerId, speakerName, endMs) {
+    const samples = pcm.length / frameBytes;
     if (samples === 0) return;
     const timeMs = now();
-    const arrival = Math.floor(timeMs * samplesPerMs);
+    const arrival = endMs === undefined ? Math.floor(timeMs * samplesPerMs) : Math.round(endMs * samplesPerMs);
     const estimatedStart = arrival - samples;
     let track = tracks.get(speakerId);
     if (!track) {
@@ -108,19 +109,24 @@ export function createDirectAudioHistory({ sampleRate, continuous = false, speak
     const speakerClockLag = speakerJitterSamples > 0
       && estimatedStart - track.end > Math.floor(Math.min(500, maxDurationMs / 2) * samplesPerMs);
     const separated = continuous ? streamClockReset : track.broken || speakerGap || speakerClockLag;
-    const followPcmClock = !separated && (continuous || speakerJitterSamples > 0);
+    const timed = endMs !== undefined;
+    // The capture clock may round a packet boundary by one PCM frame.
+    const contiguousTimed = timed && !separated && Math.abs(estimatedStart - track.end) <= 1;
+    const followPcmClock = contiguousTimed || (!timed && !separated && (continuous || speakerJitterSamples > 0));
     const start = followPcmClock ? track.end : Math.max(track.end, estimatedStart);
-    const end = start + samples;
+    const end = followPcmClock || !timed ? start + samples : arrival;
+    if (end <= start) return;
     streamClockReset = false;
     track.end = end;
     track.arrival = arrival;
     track.broken = false;
     track.speakerName = speakerName ?? track.speakerName;
-    const retentionCutoff = Math.max(arrival, end) - Math.floor(maxDurationMs * samplesPerMs);
+    const retentionCutoff = Math.max(Math.floor(timeMs * samplesPerMs), end) - Math.floor(maxDurationMs * samplesPerMs);
     const retainedStart = Math.max(start, epochStartTick, retentionCutoff);
     seq += 1;
     if (retentionCutoff > Math.max(start, epochStartTick)) lostThroughSeq = seq;
-    if (retainedStart < end) track.chunks.push({ seq, start: retainedStart, end, separated, pcm: Buffer.from(pcm.subarray((retainedStart - start) * 2)) });
+    const pcmStart = end - samples;
+    if (retainedStart < end) track.chunks.push({ seq, start: retainedStart, end, separated, pcm: Buffer.from(pcm.subarray((retainedStart - pcmStart) * frameBytes)) });
     prune(timeMs);
   }
 
@@ -138,13 +144,13 @@ export function createDirectAudioHistory({ sampleRate, continuous = false, speak
     }
   }
 
-  function snapshot() {
+  /** @param {number} [timeMs] Shared monotonic capture boundary. */
+  function snapshot(timeMs = now()) {
     if (!enabled) return null;
-    const timeMs = now();
     let endMs = Math.max(timeMs, acknowledgedAt);
     const startMs = acknowledgedAt;
     prune(timeMs);
-    /** @type {{ speakerId: string | null; speakerName: string | null; startMs: number; endMs: number; sampleRate: number; pcm: Buffer }[]} */
+    /** @type {{ speakerId: string | null; speakerName: string | null; startMs: number; endMs: number; sampleRate: number; channels: number; pcm: Buffer }[]} */
     const segments = [];
     for (const [speakerId, track] of tracks) {
       /** @type {Buffer[]} */
@@ -155,7 +161,7 @@ export function createDirectAudioHistory({ sampleRate, continuous = false, speak
         if (parts.length === 0) return;
         const pcm = Buffer.concat(parts);
         segments.push(Object.freeze({ speakerId, speakerName: track.speakerName,
-          startMs: first / samplesPerMs, endMs: last / samplesPerMs, sampleRate,
+          startMs: first / samplesPerMs, endMs: last / samplesPerMs, sampleRate, channels,
           get pcm() { return Buffer.from(pcm); }
         }));
         parts = [];
@@ -179,13 +185,13 @@ export function createDirectAudioHistory({ sampleRate, continuous = false, speak
     return result;
   }
 
-  /** @param {object} snapshot */
-  function acknowledge(snapshot) {
+  /** @param {object} snapshot @param {number} [sharedEndMs] */
+  function acknowledge(snapshot, sharedEndMs) {
     const mark = snapshots.get(snapshot);
     if (!enabled || !mark || mark.generation !== generation || mark.revision <= acknowledgedRevision) return false;
     acknowledged = mark.seq;
     acknowledgedRevision = mark.revision;
-    acknowledgedAt = mark.endMs;
+    acknowledgedAt = Math.max(mark.endMs, sharedEndMs ?? mark.endMs);
     prune(now());
     return true;
   }
@@ -195,9 +201,15 @@ export function createDirectAudioHistory({ sampleRate, continuous = false, speak
     /** @param {object} snapshot */
     isCurrent: (snapshot) => enabled && snapshots.get(snapshot)?.generation === generation,
     isEnabled: () => enabled,
+    /** @param {Uint8Array} pcm @param {number} endMs Monotonic end time of complete PCM16 frames. */
+    pushTimedStream(pcm, endMs) {
+      if (!enabled || !Number.isFinite(endMs) || pcm.length % frameBytes !== 0) return false;
+      push(Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength), null, null, endMs);
+      return true;
+    },
     /** @param {Uint8Array} bytes */
     pushStream(bytes) {
-      if (bytes.length === 0) return;
+      if (channels !== 1 || bytes.length === 0) return;
       const hadOddByte = oddByte;
       oddByte = (Number(oddByte) + bytes.length) % 2 !== 0;
       if (!enabled) return;
@@ -216,7 +228,7 @@ export function createDirectAudioHistory({ sampleRate, continuous = false, speak
     },
     /** @param {Buffer} pcm @param {string} speakerId @param {string | null} speakerName */
     pushSpeaker(pcm, speakerId, speakerName) {
-      if (enabled && pcm.length % 2 === 0) push(pcm, speakerId, speakerName);
+      if (enabled && pcm.length % frameBytes === 0) push(pcm, speakerId, speakerName);
     },
     /** @param {string} speakerId */
     breakSpeaker(speakerId) {

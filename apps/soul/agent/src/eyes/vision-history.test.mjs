@@ -140,6 +140,45 @@ test("same-title windows are isolated by the identity reported by the capture ba
   assert.deepEqual(summarize(await h.capture("Game")), [["unknown", 0]]);
 });
 
+test("a new capture generation cannot reuse cached frames from the same window identity", async () => {
+  const h = setup();
+  let generation = 1;
+  h.setCapture((_title, { background }) => {
+    const accepted = generation;
+    return {
+      ...image(background ? "old frame" : "fresh", background ? 1000 : 1500),
+      isCurrent: () => accepted === generation
+    };
+  });
+  h.setSource("stream", "Game");
+  await h.tick(0);
+  h.move(500);
+  generation++;
+  const result = await h.capture("Game");
+  assert.deepEqual(summarize(result), [["fresh", 0]]);
+  assert.equal(result.isCurrent(), true);
+  generation++;
+  assert.equal(result.isCurrent(), false);
+});
+
+test("returning to title lookup clears history and preserves the already pinned foreground result", async () => {
+  const h = setup();
+  const pinned = deferred();
+  const settings = { frameCount: 3, intervalMs: 500 };
+  h.setCapture((_title, { background }) => background ? image("pinned history", 1000) : pinned.promise);
+  h.setSource("stream", "Game", settings, true);
+  await h.tick(0);
+  h.move(500);
+  const pending = h.capture("Game");
+  h.setSource("stream", "Game", settings, false);
+  assert.equal(h.requests.at(-1).signal.aborted, false);
+  pinned.resolve(image("pinned foreground", 1500));
+  assert.deepEqual(summarize(await pending), [["pinned foreground", 0]]);
+  h.move(500);
+  h.setCapture(() => image("new title lookup", 2000, "30:190"));
+  assert.deepEqual(summarize(await h.capture("Game")), [["new title lookup", 0]]);
+});
+
 test("window, venue and settings changes discard history and reuse a timer only for identical settings", async () => {
   const h = setup();
   h.setSource("stream", "Game");

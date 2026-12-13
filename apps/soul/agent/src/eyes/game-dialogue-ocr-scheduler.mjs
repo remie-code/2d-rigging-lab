@@ -25,8 +25,10 @@ export function createGameDialogueOcrScheduler({
 } = {}) {
   let buffer = null;
   let title = null;
+  let fixed = false;
   let tracker = null;
   let windowIdentity = null;
+  let isWindowCurrent = null;
   let timer = null;
   let inFlight = null;
 
@@ -40,18 +42,20 @@ export function createGameDialogueOcrScheduler({
       const capture = await captureImpl(title, { signal, maxSide: OCR_CAPTURE_MAX_SIDE, includeWindowIdentity: true });
       if (signal.aborted) return;
       if (capture.error) {
-        if (capture.error.kind === "notFound" || capture.error.kind === "minimized") {
+        if (capture.error.kind === "notFound" || capture.error.kind === "minimized" || capture.error.kind === "aborted") {
           windowIdentity = null;
+          isWindowCurrent = null;
           tracker.clearPending();
         }
         return;
       }
-      if (capture.windowIdentity !== windowIdentity) {
+      if (capture.windowIdentity !== windowIdentity || isWindowCurrent?.() === false) {
         windowIdentity = capture.windowIdentity;
         tracker.clearPending();
       }
+      isWindowCurrent = capture.isCurrent ?? null;
       const frame = await recognizeImpl({ jpegBase64: capture.jpegBase64, capturedAtMs }, { signal });
-      if (signal.aborted || frame.error) return;
+      if (signal.aborted || frame.error || capture.isCurrent?.() === false) return;
       for (const block of tracker.update(frame)) {
         if (signal.aborted) break;
         buffer.addGameScreen(block);
@@ -63,8 +67,8 @@ export function createGameDialogueOcrScheduler({
     }
   }
 
-  function setSource(nextBuffer, nextTitle = null) {
-    if (nextBuffer === buffer && nextTitle === title) return;
+  function setSource(nextBuffer, nextTitle = null, nextFixed = false) {
+    if (nextBuffer === buffer && nextTitle === title && nextFixed === fixed) return;
     if (timer !== null) clearIntervalImpl(timer);
     timer = null;
     inFlight?.abort();
@@ -72,7 +76,9 @@ export function createGameDialogueOcrScheduler({
     else tracker?.clearPending();
     buffer = nextBuffer;
     title = nextTitle;
+    fixed = nextFixed;
     windowIdentity = null;
+    isWindowCurrent = null;
     if (buffer && title) {
       timer = setIntervalImpl(sample, intervalMs);
       timer?.unref?.();

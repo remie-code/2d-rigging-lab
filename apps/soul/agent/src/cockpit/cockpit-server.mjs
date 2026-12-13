@@ -585,6 +585,7 @@ export function createInMemorySettingsStore(initialDevice = null, initialChannel
   let streamOcrEnabled = true;
   let visionHistory = normalizeVisionHistorySettings();
   const directAudio = { stream: false, discord: false };
+  const windowAudio = { stream: false, discord: false };
   return {
     getLastDevice: () => lastDevice,
     setLastDevice: (device) => {
@@ -597,6 +598,11 @@ export function createInMemorySettingsStore(initialDevice = null, initialChannel
     getVisionHistory: () => ({ ...visionHistory }),
     setVisionHistory: (value) => { visionHistory = normalizeVisionHistorySettings(value); },
     getDirectAudioSettings: () => ({ ...directAudio }),
+    getWindowAudioSettings: () => ({ ...windowAudio }),
+    setWindowAudioEnabled(experience, enabled) {
+      windowAudio[experience] = enabled;
+      return true;
+    },
     setDirectAudioEnabled(experience, enabled) {
       directAudio[experience] = enabled;
       return true;
@@ -638,10 +644,12 @@ const MAX_PORT_REROLLS = 50;
  * @param {string} [options.inputFormat]    ffmpeg 入力フォーマット（既定 win32→dshow）。
  * @param {number} [options.transcriptHistory=DEFAULT_TRANSCRIPT_HISTORY]  状態に載せる直近転写件数。
  * @param {{ getLastDevice: () => any; setLastDevice: (d: any) => any; getStreamOcrEnabled?: () => boolean; setStreamOcrEnabled?: (enabled: boolean) => void; getVisionHistory?: () => unknown; setVisionHistory?: (settings: unknown) => void;
- *   getDirectAudioSettings?: () => { stream: boolean; discord: boolean }; setDirectAudioEnabled?: (experience: "stream" | "discord", enabled: boolean) => boolean }} [options.settingsStore]
+ *   getDirectAudioSettings?: () => { stream: boolean; discord: boolean }; setDirectAudioEnabled?: (experience: "stream" | "discord", enabled: boolean) => boolean;
+ *   getWindowAudioSettings?: () => { stream: boolean; discord: boolean }; setWindowAudioEnabled?: (experience: "stream" | "discord", enabled: boolean) => boolean }} [options.settingsStore]
  *   既定は in-memory。get/set は同期でも Promise でもよい（await する）。
  *   音声の直接入力の設定は同期で読み、保存できたら true を返す。
  * @param {{ isSupported: () => boolean; maxDurationMs?: number; onSessionRequiredChange?: (required: boolean) => void }} [options.directAudio]
+ * @param {ReturnType<typeof import("./venue/window-audio.mjs").createVenueWindowAudio>} [options.windowAudio]
  *   現在の実効モデルと捕捉の保持時間。会話に必要なセッションの種別が変わったら同期で通知する。
  * @param {object} [options.pipelineOptions]  createEarPipeline へ渡す追加設定（whisper/segmenter/asr 等）。
  * @param {typeof createEarPipeline} [options.pipelineFactory]  テスト注入（既定 createEarPipeline）。
@@ -1080,9 +1088,10 @@ export function createCockpitServer(options = {}) {
     if (!options.visionHistory) return;
     const discord = venueExperience?.kind === "discord";
     const connection = discord ? venueConnectionStatus() : null;
+    const vc = discord ? venueExperience.voiceChannelKey() : null;
     const singleCapture = connection === "disconnected";
     const active = !closed && venueLifecycle.phase === "open" &&
-      (!discord || connection === "joined" || singleCapture);
+      (!discord || (connection === "joined" && vc !== null) || singleCapture);
     const title = active
       ? (discord ? discordVisionTitle() : visionTargetStatusImpl?.()?.title)
       : null;
@@ -1091,7 +1100,7 @@ export function createCockpitServer(options = {}) {
       visionSourceKey = null;
       return;
     }
-    const vc = discord ? venueExperience.voiceChannelKey() : null;
+    const fixed = windowAudioSessionRequired(venueExperience?.kind);
     if (visionSourceKey?.generation !== venueLifecycle.generation ||
         visionSourceKey.vc !== vc || visionSourceKey.connection !== connection) {
       visionSourceKey = { generation: venueLifecycle.generation, vc, connection };
@@ -1100,17 +1109,44 @@ export function createCockpitServer(options = {}) {
     // from both connections and keep its background sampler off.
     options.visionHistory.setSource(visionSourceKey, title, singleCapture
       ? { frameCount: 1, intervalMs: visionHistorySettings.intervalMs }
-      : visionHistorySettings);
+      : visionHistorySettings, fixed);
   }
   // SSE と設定 POST の応答が別の順で届いても、配信設定の新旧を比較できるようにする。
   let streamPrepRevision = Date.now();
-  const directAudio = createVenueDirectAudio(settings.getDirectAudioSettings?.(), options.directAudio);
+  const directAudio = createVenueDirectAudio(settings.getDirectAudioSettings?.(), {
+    isSupported: options.directAudio?.isSupported,
+    maxDurationMs: options.directAudio?.maxDurationMs
+  });
+  const initialWindowAudio = settings.getWindowAudioSettings?.();
+  const windowAudioPreferences = { stream: initialWindowAudio?.stream === true, discord: initialWindowAudio?.discord === true };
+  let combinedAudioRequired = false;
   let directAudioSupported = directAudio.isSupported();
   /** @type {ReturnType<typeof createEarPipeline>["directAudio"] | null} */
   let streamDirectAudio = null;
 
   function directAudioVenueKind() {
     return !closed && (venueLifecycle.phase === "opening" || venueLifecycle.phase === "open") ? venueExperience?.kind ?? null : null;
+  }
+
+  function windowAudioSessionRequired(kind, supported = directAudio.isSupported()) {
+    return (kind === "stream" || kind === "discord") && windowAudioPreferences[kind] && supported;
+  }
+
+  function syncWindowAudio() {
+    if (!options.windowAudio) return;
+    const kind = directAudioVenueKind();
+    const discord = kind === "discord";
+    const active = kind && venueTranscript && venueLifecycle.phase === "open";
+    const channel = discord ? venueExperience.voiceChannelKey() : null;
+    const connection = discord ? venueConnectionStatus() : null;
+    options.windowAudio.sync(active ? {
+      buffer: venueTranscript,
+      title: discord ? discordVisionTitle() : visionTargetStatusImpl?.()?.title ?? null,
+      live: !discord || (connection === "joined" && channel !== null),
+      channel,
+      connection,
+      fixed: windowAudioSessionRequired(kind)
+    } : null);
   }
 
   function syncDirectAudio() {
@@ -1121,17 +1157,30 @@ export function createCockpitServer(options = {}) {
     }
     const kind = directAudioVenueKind();
     const discord = kind === "discord";
+    const channel = discord ? venueExperience.voiceChannelKey() : null;
     directAudio.sync(kind, kind && venueTranscript ? {
       kind,
       buffer: venueTranscript,
       source: discord ? venueExperience.directAudio : streamDirectAudio,
-      connection: discord ? venueConnectionStatus() : null,
-      channel: discord ? venueExperience.voiceChannelKey() : null
+      connection: discord && channel !== null ? venueConnectionStatus() : null,
+      channel
     } : null, supported);
+    const required = directAudio.sessionRequired(kind, supported) || windowAudioSessionRequired(kind, supported);
+    if (required !== combinedAudioRequired) {
+      combinedAudioRequired = required;
+      options.directAudio?.onSessionRequiredChange?.(required);
+    }
   }
 
   function getDirectAudioInput(/** @type {unknown} */ buffer) {
     return directAudio.getInput(buffer, directAudioVenueKind(), syncDirectAudio);
+  }
+
+  function getWindowAudioInput(buffer) {
+    syncWindowAudio();
+    const kind = directAudioVenueKind();
+    return options.windowAudio?.getInput(buffer, !kind || !windowAudioPreferences[kind] ? "disabled" :
+      !directAudio.isSupported() ? "unsupported-model" : null, syncWindowAudio);
   }
 
   function streamOcrEnabled() {
@@ -1149,9 +1198,10 @@ export function createCockpitServer(options = {}) {
     const buffer = !closed && venueLifecycle.phase === "open" && venueExperience === streamExperience
       ? venueTranscript : null;
     const title = buffer && streamOcrEnabled() ? options.gameDialogueOcr?.getTarget() : null;
-    gameDialogueOcr.setSource(buffer, title || null);
+    gameDialogueOcr.setSource(buffer, title || null, windowAudioSessionRequired("stream"));
   }
   function syncVisualSources() {
+    syncWindowAudio();
     syncGameDialogueOcr();
     syncVisionHistory();
   }
@@ -1706,7 +1756,7 @@ export function createCockpitServer(options = {}) {
       // 操縦席の文字起こし選択: 方式（耳が動いている間は使用中、止まっている間は前回 Start の選択）と状態。
       // ヘッダは場で使用中の方式、配信の準備は保存した配信設定を使う。
       stt: { engine: activeSttEngine(), status: health.stt, reason: health.sttReason },
-      streamPrep: { sttEngine, ocrEnabled: streamOcrEnabled(), directAudio: directAudio.preferences() },
+      streamPrep: { sttEngine, ocrEnabled: streamOcrEnabled(), directAudio: directAudio.preferences(), windowAudio: { ...windowAudioPreferences } },
       streamPrepRevision,
       directAudioSupported,
       // 声の方式（前回 Start の選択・起動直後は記憶の値）と、今の engine の状態（キーは載せない）。
@@ -2027,6 +2077,11 @@ export function createCockpitServer(options = {}) {
       roles: venueRoles ?? [],
       // Discord モード Domain D: 外から渡された体験（Discord）が人ごとの耳を作る口と、耳の状態を場に知らせる口。
       ...venueEarsControl,
+      voiceLinkDetached() {
+        if (isVenueOpen() !== true) return;
+        syncDirectAudio();
+        syncVisualSources();
+      },
       // Discord モード Domain J: 出来事の合図はこの場（開いた世代）のものだけを受ける（前の場の体験から遅れて届いた合図を、
       // 次の場の control・正本に混ぜない）。
       vcEvent: venueVcEventMouth(venueLifecycle.generation),
@@ -2121,7 +2176,8 @@ export function createCockpitServer(options = {}) {
 
   /** 外から渡された体験の口の状態が変わった（snapshot を放送し直す）。 */
   function venueExperienceChanged() {
-    syncVisionHistory();
+    syncDirectAudio();
+    syncVisualSources();
     if (!closed) broadcastState();
     deliverLocalTaskResult();
   }
@@ -3295,6 +3351,25 @@ export function createCockpitServer(options = {}) {
     sendJson(res, 200, snapshot());
   }
 
+  async function handleWindowAudio(req, res) {
+    const parsed = await readJsonBodyStrict(req);
+    if (!parsed.ok) return sendJson(res, 400, { error: "malformed JSON body" });
+    const { experience, enabled } = parsed.value;
+    if ((experience !== "stream" && experience !== "discord") || typeof enabled !== "boolean") {
+      return sendJson(res, 400, { error: "invalid window audio setting" });
+    }
+    try {
+      if (settings.setWindowAudioEnabled?.(experience, enabled) !== true) throw new Error("window audio persistence failed");
+    } catch {
+      return sendJson(res, 500, { error: "見ている窓の音の設定を保存できない" });
+    }
+    if (windowAudioPreferences[experience] !== enabled) streamPrepRevision++;
+    windowAudioPreferences[experience] = enabled;
+    syncVisualSources();
+    broadcastState();
+    sendJson(res, 200, snapshot());
+  }
+
   /**
    * Discord の準備の読み書き（Discord モード Domain D）。GET → 200 `{ prep }`。POST（body `{ guildId?, channelId?, sttEngine? }`・
    * null / "" で消す）→ 200 `{ prep }`・形が違えば 400 `{ error }`・Discord の場の間は 409 `{ error }`（場が閉じている間に選ぶ）。
@@ -3381,7 +3456,7 @@ export function createCockpitServer(options = {}) {
       return;
     }
     syncDiscordVenueEyes();
-    syncVisionHistory();
+    syncVisualSources();
     sendJson(res, 200, { visionTarget: { title: typeof result.title === "string" ? result.title : null } });
   }
 
@@ -3686,6 +3761,7 @@ export function createCockpitServer(options = {}) {
       handleStreamSttEngine,
       handleStreamOcrEnabled,
       handleDirectAudio,
+      handleWindowAudio,
       handleDiscordPrep,
       handleDiscordCatalog,
       handleDiscordVc,
@@ -4410,6 +4486,7 @@ export function createCockpitServer(options = {}) {
       getBuffer: () => venueTranscript,
       canRequestRecall: (buffer) => venueLifecycle.phase === "open" && buffer === venueTranscript,
       getDirectAudioInput,
+      ...(options.windowAudio ? { getWindowAudioInput } : {}),
       getChatMaterials: (buffer) => buffer === venueTranscript && venueLifecycle.phase === "open" && venueExperience?.kind === "discord"
         ? venueExperience.getChatMaterials?.() ?? null
         : null,
@@ -5015,8 +5092,9 @@ export function createCockpitServer(options = {}) {
      */
     streamStatus:() => ({ phase: venueLifecycle.phase, error: venueLifecycle.error, openedAtMs: venueLifecycle.openedAtMs, experience: venueExperienceKind() }),
     streamOcrEnabled,
-    directAudioSessionRequired: () => directAudio.sessionRequired(directAudioVenueKind()),
+    directAudioSessionRequired: () => directAudio.sessionRequired(directAudioVenueKind()) || windowAudioSessionRequired(directAudioVenueKind()),
     directAudioSupportChanged() {
+      syncVisualSources();
       if (!closed) broadcastState();
     },
     /**

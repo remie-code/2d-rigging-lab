@@ -4,6 +4,7 @@
 
 ## 現在の到達と残るゲート
 
+- **見る窓の音声（2026-12-13）**。[配信と Discord の2 Wave](orchestration/window-audio-wave-plan.md)・[実機確認と所要時間](waves/window-audio/wave-2-completion.md)・[独立レビュー](reviews/window-audio/wave-2-review.md)。配信で本人確認。応答待ち時間が次の課題。
 - **音声の直接入力（2026-12-12）**。[配信と Discord の2 Wave](orchestration/direct-audio-wave-plan.md) が独立レビューに合格、本人了承。[隔離環境の確認結果](waves/direct-audio/wave-2-completion.md) と [操作手順](../../../apps/soul/README.md#音声の直接入力)。
 - **GPT-6.3 Astra と直前の画面（2026-12-12）**。[2 Wave](orchestration/astra-63-vision-history-wave-plan.md) が独立レビュー合格。既定3枚・500 ms。[実機4条件の比較](waves/astra-63-vision-history/wave-2-completion.md)後、配信者が採用を了承。
 

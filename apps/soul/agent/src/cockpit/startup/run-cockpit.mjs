@@ -57,6 +57,8 @@ import {
 import { createSessionProxy } from "../../mind/conversation-session-proxy.mjs";
 import { createLazyChannel, resolveFireChannel } from "../../channel/cockpit-channel.mjs";
 import { createVisionHistory } from "../../eyes/vision-history.mjs";
+import { captureWindow } from "../../eyes/window-capture.mjs";
+import { createVenueWindowAudio } from "../venue/window-audio.mjs";
 import { createVisionTargetHooks, createVenueVisionTarget } from "../../eyes/cockpit-vision-target.mjs";
 import {
   createSelfFireHooks,
@@ -346,7 +348,9 @@ export async function runCockpit(args, remoteVenueId) {
   const residentCapture = createResidentCapture({
     onEvent: (event) => process.stdout.write(formatCaptureEventLine(event))
   });
-  const visionHistory = createVisionHistory({ captureImpl: residentCapture.capture });
+  const directAudioMaxDurationMs = resolveDirectAudioMaxSeconds(process.env.CHAPPY_DIRECT_AUDIO_MAX_SECONDS) * 1000;
+  const windowAudio = createVenueWindowAudio({ maxDurationMs: directAudioMaxDurationMs });
+  const visionHistory = createVisionHistory({ captureImpl: windowAudio.guardCapture(residentCapture.capture) });
   const lazyChannel = createLazyChannel(initialUrl, {
     onTrace: (event, fields) => fireDiagnostics.record(event, fields)
   });
@@ -1033,9 +1037,10 @@ export async function runCockpit(args, remoteVenueId) {
     settingsStore: settings,
     directAudio: {
       isSupported: () => supportsDirectAudioForBrain(effectiveBrain()),
-      maxDurationMs: resolveDirectAudioMaxSeconds(process.env.CHAPPY_DIRECT_AUDIO_MAX_SECONDS) * 1000,
+      maxDurationMs: directAudioMaxDurationMs,
       onSessionRequiredChange: conversationAudioMode.onSessionRequiredChange
     },
+    windowAudio,
     // Discord モード Domain B: 場に入るロールの一覧（最初の的では今のロールの束 1 つ・§createVenueRoleBundle）。名前（whisper・
     // 呼びかけの照合・判定・snapshot）・場の口・声の engine と再生器・④はこの束から引く。束の口は呼んだ時点の今のロールを読む
     // （ロールの切り替えで耳や予定を作り直さない）。
@@ -1064,6 +1069,7 @@ export async function runCockpit(args, remoteVenueId) {
     visionHistory,
     gameDialogueOcr: {
       intervalMs: resolveStreamGameOcrInterval(process.env.STREAM_GAME_OCR_INTERVAL_MS),
+      captureImpl: windowAudio.guardCapture(captureWindow),
       getTarget: visionTargetHooks.getVisionTarget
     },
     // S6「会話が続く」: 出力デバイス設定の口（GET /api/audio-devices は既定 listAudioDevicesImpl=

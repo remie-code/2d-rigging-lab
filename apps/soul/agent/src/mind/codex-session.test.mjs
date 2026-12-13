@@ -8,6 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { APP_SERVER_ARGS, MCP_CONFIG_READ_FAILED_WARNING, MODEL_LIST_FAILED_WARNING, SERVICE_TIERS, createCodexSession, mcpServerDisableOverrides, serviceTiersFromModelList, sweepCodexRollouts } from "./codex-session.mjs";
 import { encodeWav } from "../voice/wav-encode.mjs";
+import { createVenueWindowAudio } from "../cockpit/venue/window-audio.mjs";
+import { createWindowAudioCapture } from "../window-audio/window-audio-capture.mjs";
 
 class FakeChild extends EventEmitter {
   constructor(onMessage) {
@@ -306,6 +308,90 @@ test("codex-session: invalid WAV falls back to the original text", async () => {
     }
   });
 });
+
+for (const [failure, windowStatus] of [
+  ["none", "sent"],
+  ["invalidation", "invalidated"],
+  ["malformed WAV", "preparation-failed"],
+  ["partial write", "preparation-failed"],
+  ["persistent thread", "persistent-thread"],
+  ["unknown persistence", "thread-persistence-unknown"],
+  ["unsupported effective model", "unsupported-model"],
+  ["turn rejection", "sent"]
+]) {
+  test(`codex-session: window and people have independent WAV delivery (${failure})`, async () => {
+    await withScratch(async (scratch) => {
+      let current = true;
+      const writes = [];
+      const write = fs.writeFileSync;
+      fs.writeFileSync = (file, ...rest) => {
+        if (typeof file === "string" && path.basename(file).startsWith("audio-")) {
+          writes.push(file);
+          if (failure === "partial write" && writes.length === 3) {
+            write(file, "fixture incomplete WAV");
+            throw new Error("fixture write failure");
+          }
+        }
+        return write(file, ...rest);
+      };
+      syncBuiltinESMExports();
+      const gateBlocked = ["persistent-thread", "thread-persistence-unknown", "unsupported-model"].includes(windowStatus);
+      const harness = makeSpawnHarness(() => ({
+        onThread(request, api) {
+          current = failure !== "invalidation";
+          api.response(request, {
+            thread: { id: "thread-separated-audio", ephemeral: failure === "unknown persistence"
+              ? undefined : failure !== "persistent thread" },
+            model: failure === "unsupported effective model" ? "gpt-6.1-sol" : "gpt-6.3-astra"
+          });
+        },
+        onTurn(request, api) {
+          const { input } = request.params;
+          const labels = ["localImage", "人格\n\n既存の入力"];
+          if (!gateBlocked) labels.push("模擬の話者", "localAudio");
+          if (windowStatus === "sent") labels.push("見ている窓の音", "localAudio", "見ている窓の音 2", "localAudio");
+          assert.deepEqual(input.map(({ type, text }) => text ?? type), labels);
+          assert.deepEqual(writes.filter(existsSync), input.filter(({ type }) => type === "localAudio").map(({ path }) => path));
+          if (failure === "turn rejection") api.rpcError(request, "fixture rejected the turn");
+          else successfulTurn(api, request, "会話継続");
+        }
+      }));
+      const session = createTestSession(harness, scratch, { model: "gpt-6.3-astra", systemPrompt: "人格", ephemeral: true });
+      try {
+        let reported;
+        const pending = session.ask([directAudioImage, directAudioText], {
+          audioSources: [
+            { source: "people", audioClips: [audioClip("模擬の話者")] },
+            { source: "window", isAudioInputCurrent: () => current, audioClips: [
+              { label: "見ている窓の音", wav: failure === "malformed WAV" ? Buffer.alloc(1)
+                : encodeWav(Buffer.alloc(441 * 4), { sampleRate: 44100, channels: 2 }) },
+              audioClip("見ている窓の音 2")
+            ] }
+          ],
+          onTurnStarted(meta) { reported = meta.audioInputs; }
+        });
+        if (failure === "turn rejection") {
+          await assert.rejects(pending, /fixture rejected the turn/);
+          assert.equal(reported, undefined);
+        } else {
+          const result = await pending;
+          assert.deepEqual(result.audioInputs, [
+            { source: "people", status: gateBlocked ? windowStatus : "sent", clipCount: gateBlocked ? 0 : 1 },
+            { source: "window", status: windowStatus, clipCount: windowStatus === "sent" ? 2 : 0 }
+          ]);
+          assert.deepEqual(reported, result.audioInputs);
+        }
+        assert.equal(harness.threadRequests[0].params.ephemeral, true);
+        assert.equal(harness.turnRequests.length, 1);
+        assert.ok(writes.every((file) => !existsSync(file)));
+      } finally {
+        fs.writeFileSync = write;
+        syncBuiltinESMExports();
+        await session.dispose();
+      }
+    });
+  });
+}
 
 test("codex-session: a partially written audio batch is removed before the original image and text are sent", async () => {
   await withScratch(async (scratch) => {
@@ -671,6 +757,103 @@ test("codex-session: vision remains image-first, localImage exists during turn, 
     assert.equal(capturedInput[3].text, "SYS\n\n元の質問");
     assert.ok(capturedInput.slice(0, 3).every((item) => !existsSync(item.path)));
     await session.dispose();
+  });
+});
+
+test("codex-session: drops the old window just before turn/start and keeps Discord material and people audio", async () => {
+  await withScratch(async (scratch) => {
+    let current = true;
+    let dispatched;
+    const harness = makeSpawnHarness(() => ({
+      onThread(request, api) {
+        assert.equal(request.params.ephemeral, true);
+        current = false;
+        api.response(request, { thread: { id: "vision-guard", ephemeral: true } });
+      },
+      onTurn(request, api) {
+        const { input } = request.params;
+        assert.deepEqual(input.map(({ type, text }) => text ?? type),
+          ["人格\n\n会話の内容", "共有した資料", "localImage", "模擬の話者", "localAudio"]);
+        assert.equal(readFileSync(input[2].path, "utf8"), "Discord attachment");
+        successfulTurn(api, request, "会話継続");
+      }
+    }));
+    const session = createTestSession(harness, scratch, { model: "gpt-6.3-astra", systemPrompt: "人格", ephemeral: true });
+    const instruction = "直前の画像を確認する";
+    try {
+      const result = await session.ask([
+        directAudioImage,
+        { type: "text", text: `会話の内容\n${instruction}` },
+        { type: "text", text: "共有した資料" },
+        { type: "image", source: { ...directAudioImage.source, data: Buffer.from("Discord attachment").toString("base64") } }
+      ], {
+        visionInput: { isCurrent: () => current, frameCount: 1, instructionSuffix: instruction, onDispatch: (value) => { dispatched = value; } },
+        audioSources: [
+          { source: "people", audioClips: [audioClip("模擬の話者")] },
+          { source: "window", audioClips: [audioClip("旧窓")], isAudioInputCurrent: () => current }
+        ]
+      });
+      assert.equal(result.replyText, "会話継続");
+      assert.equal(dispatched, false);
+      assert.equal(result.audioInputs.find(({ source }) => source === "people").status, "sent");
+      assert.equal(result.audioInputs.find(({ source }) => source === "window").status, "invalidated");
+    } finally {
+      await session.dispose();
+    }
+  });
+});
+
+test("codex-session: a loopback error while preparing turn/start keeps the same window's JPEG", async () => {
+  await withScratch(async (scratch) => {
+    let failLoopback;
+    let includedImage;
+    const buffer = {};
+    const windowAudio = createVenueWindowAudio({
+      captureFactory: (hooks) => createWindowAudioCapture({
+        ...hooks,
+        resolveTarget: async () => ({ target: { key: "1:12:123" } }),
+        startLoopback(_target, { onReady, onEnd }) {
+          failLoopback = () => onEnd({ kind: "failed", message: "fixture WASAPI error" });
+          onReady();
+          return () => {};
+        }
+      })
+    });
+    const harness = makeSpawnHarness(() => ({
+      onThread(request, api) {
+        failLoopback();
+        api.response(request, { thread: { id: "vision-loopback-failure", ephemeral: true } });
+      },
+      onTurn(request, api) {
+        assert.deepEqual(request.params.input.map(({ type, text }) => text ?? type),
+          ["localImage", "人格\n\n既存の入力", "模擬の話者", "localAudio"]);
+        successfulTurn(api, request, "画面を確認できたよ。");
+      }
+    }));
+    const session = createTestSession(harness, scratch, { model: "gpt-6.3-astra", systemPrompt: "人格", ephemeral: true });
+    try {
+      windowAudio.sync({ buffer, title: "Game", live: true, fixed: true, channel: null });
+      await new Promise(setImmediate);
+      const lease = windowAudio.getInput(buffer);
+      assert.ok(lease.source);
+      const photograph = windowAudio.guardCapture(async () => ({ jpegBase64: directAudioImage.source.data }));
+      const image = await photograph("Game");
+      const result = await session.ask([directAudioImage, directAudioText], {
+        visionInput: { isCurrent: image.isCurrent, frameCount: 1, instructionSuffix: "画像の指示", onDispatch: (included) => { includedImage = included; } },
+        audioSources: [
+          { source: "people", audioClips: [audioClip("模擬の話者")] },
+          { source: "window", audioClips: [audioClip("窓")], isAudioInputCurrent: lease.isCurrent }
+        ]
+      });
+      assert.equal(includedImage, true);
+      assert.equal(image.isCurrent(), true);
+      assert.equal(lease.isCurrent(), false);
+      assert.equal(result.audioInputs.find(({ source }) => source === "window").status, "invalidated");
+      assert.equal(result.replyText, "画面を確認できたよ。");
+    } finally {
+      windowAudio.sync(null);
+      await session.dispose();
+    }
   });
 });
 

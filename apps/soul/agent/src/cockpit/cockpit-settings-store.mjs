@@ -167,6 +167,8 @@ export const CONVERSATION_INSTRUCTIONS_SETTINGS_KEY = "conversationInstructions"
  *   setStreamOcrEnabled: (enabled: boolean) => void;
  *   getDirectAudioSettings: () => { stream: boolean; discord: boolean };
  *   setDirectAudioEnabled: (experience: "stream" | "discord", enabled: boolean) => boolean;
+ *   getWindowAudioSettings: () => { stream: boolean; discord: boolean };
+ *   setWindowAudioEnabled: (experience: "stream" | "discord", enabled: boolean) => boolean;
  *   getTtsEngine: () => string | null;
  *   setTtsEngine: (engine: string | null) => void;
  *   getSpeakStartMode: () => string | null;
@@ -229,7 +231,7 @@ export function createFileSettingsStore(options = {}) {
   }
 
   /** @param {Record<string, boolean>} patch */
-  function writeDirectAudioPreference(patch) {
+  function writeAudioPreference(patch) {
     let existing = {};
     try {
       existing = JSON.parse(readFileSync(filePath, "utf8"));
@@ -407,7 +409,18 @@ export function createFileSettingsStore(options = {}) {
         throw new TypeError("invalid direct audio preference");
       }
       const key = experience === "stream" ? "streamDirectAudioEnabled" : "discordDirectAudioEnabled";
-      return writeDirectAudioPreference({ [key]: enabled });
+      return writeAudioPreference({ [key]: enabled });
+    },
+    getWindowAudioSettings() {
+      const all = readAll();
+      return { stream: all.streamWindowAudioEnabled === true, discord: all.discordWindowAudioEnabled === true };
+    },
+    setWindowAudioEnabled(experience, enabled) {
+      if ((experience !== "stream" && experience !== "discord") || typeof enabled !== "boolean") {
+        throw new TypeError("invalid window audio preference");
+      }
+      const key = experience === "stream" ? "streamWindowAudioEnabled" : "discordWindowAudioEnabled";
+      return writeAudioPreference({ [key]: enabled });
     },
     getTtsEngine() {
       return asStringOrNull(readAll().ttsEngine);

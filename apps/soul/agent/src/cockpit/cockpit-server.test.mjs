@@ -24,6 +24,7 @@ import { MODEL_IDENTITIES } from "../mind/model-identity.mjs";
 import { BARGE_IN_MIN_SPEECH_MS, BARGE_IN_GRACE_MS } from "../mind/barge-in.mjs";
 import { createFileSettingsStore } from "./cockpit-settings-store.mjs";
 import { createSttEngineHooks } from "./cockpit-device-settings.mjs";
+import { createVenueWindowAudio } from "./venue/window-audio.mjs";
 import { createVisionTargetHooks } from "../eyes/cockpit-vision-target.mjs";
 import { createLiveChatClient } from "../chat/live-chat-client.mjs";
 import { watchHtmlLive, liveChatResponse, textAction } from "../chat/fixtures-innertube.mjs";
@@ -431,6 +432,95 @@ test("stream capture follows persisted preference, support and the lifetime of t
   assert.deepEqual(captures.at(-1).changes.at(-1), { enabled: false });
 });
 
+test("window preference SSE and HTTP share a revision and the two audio sources independently select an ephemeral session", async () => {
+  const settingsStore = createInMemorySettingsStore();
+  const save = settingsStore.setWindowAudioEnabled;
+  let failSave = false;
+  settingsStore.setWindowAudioEnabled = (kind, enabled) => !failSave && save(kind, enabled);
+  const fake = makeFakePipeline();
+  const orchestrator = makeFakeOrchestrator();
+  const operations = [];
+  const windowAudio = createVenueWindowAudio({ captureFactory() {
+    return {
+      setTarget: (title) => operations.push(title),
+      stop: () => operations.push(null),
+      getState: () => ({ status: "resolving", generation: 0, target: null })
+    };
+  } });
+  let supported = true;
+  const changes = [];
+  let title = "first";
+  const server = createCockpitServer({
+    settingsStore,
+    pipelineFactory: fake.factory,
+    fireOrchestratorFactory: /** @type {any} */ (orchestrator.factory),
+    directAudio: { isSupported: () => supported, onSessionRequiredChange: (required) => changes.push(required) },
+    windowAudio,
+    visionTargetStatus: () => ({ title }),
+    onSetVisionTarget: (next) => { title = next; }
+  });
+  const url = await server.listen(0);
+  const sse = openSseClient(`${url}/api/events`);
+  const toggle = (route, enabled, experience = "stream") => postJson(`${url}/api/${route}`, { experience, enabled });
+  const input = () => /** @type {any} */ (orchestrator.record.hooks).getWindowAudioInput(fake.record.buffer);
+  try {
+    const initial = (await sse.waitFor(({ event }) => event === "state")).data;
+    assert.deepEqual(initial.streamPrep.windowAudio, { stream: false, discord: false });
+    assert.equal((await toggle("window-audio", "true")).status, 400);
+    assert.equal((await toggle("window-audio", true, "both")).status, 400);
+    await toggle("window-audio", true, "discord");
+    await openStreamForFire(url);
+    assert.equal(server.directAudioSessionRequired(), false);
+    assert.equal(input().reason, "disabled");
+    const enabled = await toggle("window-audio", true);
+    assert.equal(enabled.status, 200);
+    const pushed = (await sse.waitFor(({ event, data }) => event === "state" &&
+      data.streamPrepRevision === enabled.json.streamPrepRevision)).data;
+    assert.deepEqual(pushed.streamPrep, enabled.json.streamPrep);
+    assert.equal(pushed.directAudioSupported, enabled.json.directAudioSupported);
+    assert.deepEqual(enabled.json.streamPrep.windowAudio, { stream: true, discord: true });
+    assert.equal(server.directAudioSessionRequired(), true);
+    assert.equal(operations.at(-1), "first");
+    assert.equal(input().reason, "target-missing");
+
+    await toggle("direct-audio", true);
+    assert.equal(server.directAudioSessionRequired(), true);
+    assert.deepEqual(changes, [true]);
+    await toggle("window-audio", false);
+    assert.equal(server.directAudioSessionRequired(), true);
+    assert.equal(operations.at(-1), null);
+    await toggle("direct-audio", false);
+    assert.equal(server.directAudioSessionRequired(), false);
+    assert.deepEqual(changes, [true, false]);
+    await toggle("window-audio", true);
+    await postJson(`${url}/api/vision-target`, { title: "second" });
+    assert.equal(operations.at(-1), "second");
+
+    failSave = true;
+    const beforeFailure = (await getJson(`${url}/api/state`)).json;
+    assert.equal((await toggle("window-audio", false)).status, 500);
+    const afterFailure = (await getJson(`${url}/api/state`)).json;
+    assert.equal(afterFailure.streamPrepRevision, beforeFailure.streamPrepRevision);
+    assert.deepEqual(afterFailure.streamPrep, beforeFailure.streamPrep);
+    assert.equal(operations.at(-1), "second");
+
+    supported = false;
+    server.directAudioSupportChanged();
+    assert.equal(input().reason, "unsupported-model");
+    assert.equal(server.directAudioSessionRequired(), false);
+    assert.equal(operations.at(-1), null);
+    supported = true;
+    server.directAudioSupportChanged();
+    assert.equal(operations.at(-1), "second");
+    await server.endStream();
+    assert.equal(operations.at(-1), null);
+    assert.equal(server.directAudioSessionRequired(), false);
+  } finally {
+    sse.close();
+    await server.close();
+  }
+});
+
 test("Discord source tracks VC generations and speakers while the conversation stays available outside a VC", async () => {
   const capture = directAudioCapture(false);
   const fake = makeFakeOrchestrator();
@@ -446,6 +536,23 @@ test("Discord source tracks VC generations and speakers while the conversation s
   let venue;
   let channel = null;
   let connection = null;
+  let windowGeneration = 0;
+  let windowState = { status: "idle", generation: 0, target: null };
+  let notifyWindowState;
+  const windowAudio = createVenueWindowAudio({ captureFactory({ onState }) {
+    notifyWindowState = onState;
+    return {
+      setTarget(title) {
+        windowState = { status: "capturing", generation: ++windowGeneration, target: { key: title } };
+        notifyWindowState(windowState);
+      },
+      stop() {
+        windowState = { status: "idle", generation: ++windowGeneration, target: null };
+        notifyWindowState(windowState);
+      },
+      getState: () => windowState
+    };
+  } });
   const relocate = (next, status) => {
     if (next !== channel) capture.history.reset();
     channel = next;
@@ -455,6 +562,7 @@ test("Discord source tracks VC generations and speakers while the conversation s
   let server;
   server = createCockpitServer({
     settingsStore,
+    windowAudio,
     resolveDiscordVenueRole: () => ({ id: "astra", brain: "codex-63-astra", voice: { engine: "aivis" } }),
     directAudio: {
       isSupported: () => server?.discordVenueRole()?.brain === "codex-63-astra",
@@ -478,10 +586,11 @@ test("Discord source tracks VC generations and speakers while the conversation s
   const url = await server.listen(0);
   const sse = openSseClient(`${url}/api/events`);
   const input = () => fake.record.hooks.getDirectAudioInput(venue.transcriptBuffer);
+  const windowInput = () => /** @type {any} */ (fake.record.hooks).getWindowAudioInput(venue.transcriptBuffer);
   try {
     const initial = (await sse.waitFor(({ event }) => event === "state")).data;
     const started = await server.startStream({ experience: "discord", discordVenue: {
-      guildId: "123456789012345678", channelId: "234567890123456789"
+      guildId: "123456789012345678", channelId: "234567890123456789", visionTarget: "Discord test window"
     } });
     assert.equal(started.ok, true);
     const opened = (await sse.waitFor(({ event, data }) => event === "state" && data.stream.phase === "open")).data;
@@ -489,6 +598,7 @@ test("Discord source tracks VC generations and speakers while the conversation s
     assert.ok(opened.streamPrepRevision > initial.streamPrepRevision);
     assert.equal(server.directAudioSessionRequired(), false, "配信の ON を Discord は引き継がない");
     assert.deepEqual(input(), { source: null, reason: "disabled" });
+    assert.deepEqual(windowInput(), { source: null, reason: "disabled" });
     const enabled = await postJson(`${url}/api/direct-audio`, { experience: "discord", enabled: true });
     assert.equal(enabled.status, 200);
     assert.equal(server.directAudioSessionRequired(), true);
@@ -510,21 +620,45 @@ test("Discord source tracks VC generations and speakers while the conversation s
     assert.equal(first.isCurrent(), true);
     assert.equal(first.source.isCurrent(audio), true);
     assert.equal(capture.changes.length, 1);
+    assert.equal((await postJson(`${url}/api/window-audio`, { experience: "discord", enabled: true })).status, 200);
+    const firstWindow = windowInput();
+    assert.equal(firstWindow.isCurrent(), true);
     venue.transcriptBuffer.append({ startMs: 0, endMs: 2, text: "テスト" });
     relocate("second", "joined");
     relocate("first", "joined");
     assert.equal(first.isCurrent(), false);
+    assert.equal(firstWindow.isCurrent(), false);
     assert.equal(first.source.isCurrent(audio), false);
     assert.equal(input().source.snapshot().segments.length, 0);
     assert.equal(capture.changes.length, 1, "接続先が変わっても捕捉の設定は保持する");
 
+    const beforeUnreportedDetach = windowInput();
+    channel = null;
+    assert.equal(connection, "joined");
+    assert.equal(beforeUnreportedDetach.isCurrent(), false, "送信直前に VC を取り直す");
+    assert.equal(windowState.status, "idle");
+    relocate("first", "joined");
+    const beforeHeldOutlet = windowInput();
+    channel = null;
+    venue.voiceLinkDetached();
+    assert.equal(windowState.status, "idle", "出口を畳み終わる前に窓音を止める");
+    assert.equal(beforeHeldOutlet.isCurrent(), false);
+    assert.equal((await getJson(`${url}/api/state`)).json.stream.connection, "joined");
+    relocate("first", "joined");
+
     const beforeLeave = input();
+    const windowBeforeLeave = windowInput();
     relocate(null, "outside");
     assert.equal(beforeLeave.isCurrent(), false);
+    assert.equal(windowBeforeLeave.isCurrent(), false);
+    assert.equal(windowState.status, "idle");
+    assert.deepEqual(windowInput(), { source: null, reason: "not-available" });
     assert.deepEqual(input(), { source: null, reason: "not-available" });
     assert.equal(server.directAudioSessionRequired(), true);
     relocate("first", "joining");
     relocate("first", "joined");
+    assert.equal(windowInput().isCurrent(), true);
+    assert.equal(windowBeforeLeave.isCurrent(), false);
     const beforeReconnect = input();
     relocate("first", "disconnected");
     assert.equal(beforeReconnect.isCurrent(), false);
@@ -536,6 +670,7 @@ test("Discord source tracks VC generations and speakers while the conversation s
     assert.equal(server.getTranscript()[0].text, "テスト");
     assert.deepEqual(sessionChanges, [true]);
     await server.endStream();
+    assert.equal(windowState.status, "idle");
     assert.deepEqual(capture.changes.at(-1), { enabled: false });
     assert.deepEqual(sessionChanges, [true, false]);
     const closed = (await getJson(`${url}/api/state`)).json;

@@ -48,6 +48,48 @@ test("無効な保存値を OFF として読み、無効な更新や I/O 失敗�
   assert.throws(() => createFileSettingsStore({ path: dir }).setDirectAudioEnabled("stream", true));
 });
 
+test("窓の音は初期 OFF、配信と Discord で個別に保存し、直接入力と画面の設定を保つ", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "cockpit-window-audio-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "settings.json");
+  const open = () => createFileSettingsStore({ path });
+  assert.deepEqual(open().getWindowAudioSettings(), { stream: false, discord: false });
+  const original = {
+    streamDirectAudioEnabled: true, discordDirectAudioEnabled: false,
+    visionTarget: "配信の窓", discordVisionTarget: "Discord の窓", streamOcrEnabled: false
+  };
+  writeFileSync(path, JSON.stringify(original));
+  assert.deepEqual(open().getWindowAudioSettings(), { stream: false, discord: false });
+  assert.equal(open().setWindowAudioEnabled("stream", true), true);
+  assert.deepEqual(open().getWindowAudioSettings(), { stream: true, discord: false });
+  assert.equal(open().setWindowAudioEnabled("discord", true), true);
+  assert.deepEqual(open().getWindowAudioSettings(), { stream: true, discord: true });
+  assert.equal(open().setWindowAudioEnabled("stream", false), true);
+  assert.deepEqual(open().getWindowAudioSettings(), { stream: false, discord: true });
+  assert.throws(() => open().setWindowAudioEnabled(/** @type {any} */ ("invalid"), true), TypeError);
+  assert.throws(() => open().setWindowAudioEnabled("stream", /** @type {any} */ ("true")), TypeError);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), {
+    ...original, streamWindowAudioEnabled: false, discordWindowAudioEnabled: true
+  });
+  writeFileSync(path, JSON.stringify({ streamWindowAudioEnabled: 1, discordWindowAudioEnabled: "true" }));
+  assert.deepEqual(open().getWindowAudioSettings(), { stream: false, discord: false });
+});
+
+test("窓音の保存値とモデル対応は同じ版の準備設定として表示に渡す", () => {
+  const streamPrep = { directAudio: { stream: false, discord: true }, windowAudio: { stream: true, discord: false } };
+  const initial = settingsFromSnapshot({ streamPrep, streamPrepRevision: 1, directAudioSupported: true });
+  assert.deepEqual(initial.streamPrep, streamPrep);
+  const updated = mergeStreamPrepSnapshot(initial, {
+    streamPrep: { ...streamPrep, windowAudio: { stream: true, discord: true } },
+    streamPrepRevision: 2,
+    directAudioSupported: false
+  });
+  assert.deepEqual(updated.streamPrep.windowAudio, { stream: true, discord: true });
+  assert.deepEqual(updated.streamPrep.directAudio, streamPrep.directAudio);
+  assert.equal(updated.directAudioSupported, false);
+  assert.equal(mergeStreamPrepSnapshot(updated, initial), updated);
+});
+
 test("読めない設定と JSON オブジェクト以外の設定は元の内容を保つ", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "cockpit-direct-audio-read-error-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -56,6 +98,7 @@ test("読めない設定と JSON オブジェクト以外の設定は元の内�
   for (const original of ["{", "null", "[]", "true", '"value"']) {
     writeFileSync(path, original);
     assert.throws(() => store.setDirectAudioEnabled("stream", true));
+    assert.throws(() => store.setWindowAudioEnabled("discord", true));
     assert.equal(readFileSync(path, "utf8"), original);
   }
 
@@ -70,6 +113,7 @@ test("読めない設定と JSON オブジェクト以外の設定は元の内�
   syncBuiltinESMExports();
   try {
     assert.throws(() => store.setDirectAudioEnabled("stream", true), error);
+    assert.throws(() => store.setWindowAudioEnabled("discord", true), error);
   } finally {
     mock.mock.restore();
     syncBuiltinESMExports();
@@ -105,6 +149,7 @@ test("一時ファイルへの部分書き込みや置換に失敗すると元�
     syncBuiltinESMExports();
     try {
       assert.throws(() => store.setDirectAudioEnabled("stream", true), error);
+      assert.throws(() => store.setWindowAudioEnabled("discord", true), error);
     } finally {
       mock.mock.restore();
       syncBuiltinESMExports();

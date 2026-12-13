@@ -4,6 +4,7 @@
 
 | Path | Content | Status |
 |---|---|---|
+| [window-audio.md](window-audio.md) | マイク・VCと見る窓の音を同じ区間で渡す | 2026-12-13 配信と Discord で合意 |
 | [direct-audio.md](direct-audio.md) | 文字起こしに声と間を加え、普段の会話で試す | 2026-12-12 配信と Discord で合意 |
 | [vision-history.md](vision-history.md) | 返事の直前の変化を指定窓の画像で共有する体験と、6.3 Astra の選択 | 2026-12-12 合意。既定3枚・500 ms、ログ表示 |
 | [conversation-pipeline-direction.md](conversation-pipeline-direction.md) | 会話パイプラインの設計方向: テキストパイプライン採用、二層設計(反射層+LLM)、宛先判定、割り込み、音声ルーティング、候補スタック、知性のアクセスと文脈の器(§2.7: SDK・転写バッファが正・ツール無効+最小プロンプト) | **Accepted(2026-07-12、S前提討議②で最終化)**。①裁定織り込み+出力側をC4〜C6契約へ接地。先送りはS系列へ(§4。順序制約: persona声→相槌音声) |

@@ -326,6 +326,7 @@ export const FIRE_SYSTEM_PROMPT = appendSoulSkills(buildFireSystemPrompt(), load
  * @param {(buffer: any) => {id:string,name:string,kind?:string}[] | null} [options.getTaskDocuments]
  * @param {(buffer: any) => { text: string; delivered: () => void } | null} [options.getLocalTaskResults]
  * @param {(buffer: any) => import("./fire-direct-audio.mjs").AudioLease | null} [options.getDirectAudioInput]
+ * @param {(buffer: any) => import("./fire-direct-audio.mjs").AudioLease | null} [options.getWindowAudioInput]
  *   会話ログ（転写バッファ）を返す。null = 耳未起動（cockpit が pipeline?.transcriptBuffer を渡す）。
  * @param {{ ask: (content: string | Array<any>) => Promise<{ replyText: string; usage?: any }> }} options.session
  *   常駐 LLM セッション（createLlmSession の返り）。ask のみ使う。ここでは作らない/変えない。
@@ -991,8 +992,9 @@ export function createFireOrchestrator(options) {
    * Cockpit's transparent session proxy for the Codex brains.
    * @param {string | Array<any>} content
    * @param {() => void} onWillAsk
+   * @param {import("./vision-input.mjs").VisionInputGuard} [visionInput]
    */
-  const askIncrementally = async (content, resources, buffer, onWillAsk) => {
+  const askIncrementally = async (content, resources, buffer, onWillAsk, visionInput) => {
     // Production snapshots identify Claude explicitly. Its full-result session
     // keeps the legacy one-shot path; the Codex brains own delta delivery.
     // 2026-10-16: Claude Opus 5.5（"claude-opus-55"）も同じ llm-session（onTextDelta を受けない）なので
@@ -1055,7 +1057,7 @@ export function createFireOrchestrator(options) {
         directAudio = prepareFireAudio(askFire.audio, () =>
           currentFire === askFire && currentFireResources === resources && getBuffer() === buffer &&
           !killed && !disposed && !askFire.intentCancelled,
-        (event, fields) => trace(event, { ...fields, fireId: audioFireId }));
+        (event, fields) => trace(event, { ...fields, fireId: audioFireId }), monotonicNowImpl);
       }
       let asked;
       try {
@@ -1064,6 +1066,7 @@ export function createFireOrchestrator(options) {
           onTextDone: () => boundary.flush(),
           ...(hasChatMaterials ? { redactProviderErrors: true } : {}),
           ...(configuredServiceTier ? { serviceTier: configuredServiceTier } : {}),
+          ...(visionInput ? { visionInput } : {}),
           ...directAudio?.askOptions,
           ...(configuredServiceTier || directAudio?.askOptions
             ? {
@@ -1071,7 +1074,7 @@ export function createFireOrchestrator(options) {
                   if (askFire && configuredServiceTier) {
                     askFire.serviceTier = typeof meta?.serviceTier === "string" ? meta.serviceTier : null;
                   }
-                  directAudio?.accepted(meta?.audioInput);
+                  directAudio?.accepted(meta?.audioInput, meta?.audioInputs);
                 }
               }
             : {})
@@ -1080,7 +1083,7 @@ export function createFireOrchestrator(options) {
         directAudio?.failed();
         throw error;
       }
-      directAudio?.complete(asked?.audioInput);
+      directAudio?.complete(asked?.audioInput, asked?.audioInputs);
       taskResults?.delivered();
       // delta を出さない頭（Claude）の「LLM 最初の文字」は session が測った ttftMs を使う（fire-latency.mjs）。
       if (currentFire && asked && typeof asked === "object") currentFire.timing.noteTtft(/** @type {any} */ (asked).ttftMs);
@@ -1698,7 +1701,7 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
    * **呼び出し元が thinking 遷移・accept emit・失敗の握り（fireError）・finally idle を持つ**（この関数は
    * throw しうる。それを catch するのは呼び出し元の責務）。S5 の元インライン実装と完全に同一の外形。
    * @param {{ all: Function; append: Function }} buffer
-   * @param {{ jpegBase64: string; width: number; height: number; elapsedMs: number; frames?: VisionFrame[] }} captured
+   * @param {{ jpegBase64: string; width: number; height: number; elapsedMs: number; frames?: VisionFrame[]; isCurrent?: () => boolean }} captured
    * @param {string} title
    * @returns {Promise<object>}
    */
@@ -1715,7 +1718,8 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
     const timingText = historyFrames
       ? `これに先立つ${historyFrames.length}枚がゲーム画面の画像で、古い順です。その最後の一枚（現在）を基準にした撮影時刻の差（ms）: [${historyFrames.map((frame) => frame.offsetMs).join(", ")}]。`
       : "";
-    const instructionText = [injectedText, VISION_INSTRUCTION_TEXT, timingText].filter(Boolean).join("\n");
+    const instructionSuffix = [VISION_INSTRUCTION_TEXT, timingText].filter(Boolean).join("\n");
+    const instructionText = [injectedText, instructionSuffix].filter(Boolean).join("\n");
     const contentBlocks = [
       ...frames.map((frame) => ({
         type: "image", source: { type: "base64", data: frame.jpegBase64, media_type: "image/jpeg" }
@@ -1730,28 +1734,41 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
     let progressive;
     let deliveryOutcome;
     let intentContext;
-    try {
-      const attempt = await askIncrementally(contentBlocks, resources, buffer, () => {
-        emitAsk(injection, true);
-        // Images are live diagnostics for this ask, never part of the transcript.
-        emit(onVisionCaptured, {
-          fireId: currentFire?.fireId ?? null,
-          title,
-          width: captured.width,
-          height: captured.height,
-          elapsedMs: captured.elapsedMs,
-          ...(captured.frames ? { frames } : { jpegBase64: captured.jpegBase64 })
-        });
+    let visionDelivered = true;
+    const reportDispatch = (included) => {
+      visionDelivered = included;
+      emitAsk(injection, included);
+      if (!included) {
+        emit(onDiagnostic, { type: "fireVisionDegraded", kind: "aborted", message: "watching window changed before dispatch" });
+        return;
+      }
+      // Images are live diagnostics for this ask, never part of the transcript.
+      emit(onVisionCaptured, {
+        fireId: currentFire?.fireId ?? null,
+        title,
+        width: captured.width,
+        height: captured.height,
+        elapsedMs: captured.elapsedMs,
+        ...(captured.frames ? { frames } : { jpegBase64: captured.jpegBase64 })
       });
+    };
+    try {
+      const guard = captured.isCurrent ? {
+        isCurrent: () => getBuffer() === buffer && !disposed && !killed && captured.isCurrent?.() === true,
+        frameCount: frames.length, instructionSuffix, onDispatch: reportDispatch
+      } : undefined;
+      const attempt = await askIncrementally(contentBlocks, resources, buffer, () => {
+        if (!guard) reportDispatch(true);
+      }, guard);
       if (attempt.cancellation) return cancelledFire(attempt.cancellation);
       ({ asked, progressive, deliveryOutcome, intentContext } = attempt);
     } catch (error) {
       throw withDiagnostic(error, "llm_ask_failed", "llm.ask");
     }
     commitInjection(buffer, resources, injection, windowMode, nowMs);
-    emitAskRecord(asked, resources, true, windowMode, injection, injectedChars);
+    emitAskRecord(asked, resources, visionDelivered, windowMode, injection, injectedChars);
     trace("llm.ask.completed", {
-      vision: true,
+      vision: visionDelivered,
       modelOutputChars: typeof asked?.replyText === "string" ? asked.replyText.length : 0,
       elapsedMs: typeof asked?.elapsedMs === "number" ? asked.elapsedMs : null,
       durationMs: performance.now() - askStartedAt,
@@ -1762,8 +1779,8 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
     const result = await processAskedReply(
       buffer,
       asked,
-      true,
-      { injectedChars, includedCount, vision: true },
+      visionDelivered,
+      { injectedChars, includedCount, vision: visionDelivered },
       progressive.sawDelta ? deliveryOutcome : null,
       resources,
       intentContext
@@ -2067,8 +2084,10 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
         vision: false,
         body: defaultBody,
         intentCancelled: false,
-        audio: options.getDirectAudioInput
-          ? acquireFireAudio(() => options.getDirectAudioInput(buffer))
+        audio: options.getDirectAudioInput || options.getWindowAudioInput
+          ? acquireFireAudio(
+              options.getDirectAudioInput ? () => options.getDirectAudioInput(buffer) : undefined,
+              options.getWindowAudioInput ? () => options.getWindowAudioInput(buffer) : undefined)
           : null,
         timing: createFireTiming({ nowImpl: monotonicNowImpl }),
         latencyEmitted: false,

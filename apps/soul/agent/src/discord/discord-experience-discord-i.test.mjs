@@ -142,6 +142,7 @@ function makeVenue(p = {}) {
     earStarted: () => {},
     earFailed: () => {},
     hushVoice: () => calls.push("hushVoice"),
+    voiceLinkDetached: () => {},
     vcEvent: (/** @type {any} */ event) => events.push(event),
     changed: () => {},
     roles: p.outletFactory === false ? [] : roles
@@ -349,6 +350,8 @@ test("Domain I 語彙: 接続の状態に「VC の外で待っている」（out
 
 test("Domain I 抜ける: 接続の分だけ畳む（人の耳を drop・出口を hold・connection を destroy）・耳の束と client は残す・聞いていない・切れたと出ない", async () => {
   const h = await openWithSpeaker();
+  let releaseOutlet;
+  let restoreOutlet;
   try {
     const first = /** @type {any} */ (h.fake.connection());
     assert.equal(h.discord.connectionStatus(), "joined");
@@ -360,8 +363,25 @@ test("Domain I 抜ける: 接続の分だけ畳む（人の耳を drop・出口�
       statuses.push(String(h.discord.connectionStatus()));
       changed();
     };
+    const detachments = [];
+    h.venue.voiceLinkDetached = () => detachments.push({ connection: h.discord.connectionStatus(), channel: h.discord.voiceChannelKey() });
+    const outlet = h.outlets[0];
+    const dispose = outlet.dispose;
+    restoreOutlet = () => { outlet.dispose = dispose; };
+    const outletWaiting = new Promise((resolve) => {
+      outlet.dispose = async (options) => {
+        dispose(options);
+        await new Promise((done) => { releaseOutlet = done; resolve(true); });
+      };
+    });
     h.calls.length = 0;
-    const r = await h.discord.vc.leave();
+    const leaving = h.discord.vc.leave();
+    await outletWaiting;
+    assert.deepEqual(detachments, [{ connection: "joined", channel: null }]);
+    assert.equal(h.discord.connectionStatus(), "joined");
+    restoreOutlet();
+    releaseOutlet();
+    const r = await leaving;
     assert.deepEqual(r, { ok: true });
     assert.equal(h.discord.connectionStatus(), "outside");
     assert.equal(h.discord.voiceChannelName(), null);
@@ -380,6 +400,8 @@ test("Domain I 抜ける: 接続の分だけ畳む（人の耳を drop・出口�
     assert.deepEqual(await h.discord.vc.leave(), { ok: false, code: "not-in-vc", reason: DISCORD_VC_REFUSALS.notInVc });
     assert.deepEqual(await h.discord.vc.move(CHANNEL_2), { ok: false, code: "not-in-vc", reason: DISCORD_VC_REFUSALS.notInVc });
   } finally {
+    restoreOutlet?.();
+    releaseOutlet?.();
     await h.discord.closeEntrance({}, h.venue);
   }
 });

@@ -115,3 +115,34 @@ test("window loss and same-title replacement discard pending display without res
     { text: "鉄塔の明かりが見える。", displayOrder: 3 }
   ]);
 });
+
+test("a window generation change during recognition discards the result and pending text", async () => {
+  let generation = 1;
+  let complete;
+  let count = 0;
+  const sent = [];
+  const scheduler = harness({
+    captureImpl: async () => {
+      const accepted = generation;
+      return { jpegBase64: "sample", windowIdentity: "same", isCurrent: () => generation === accepted };
+    },
+    recognizeImpl: ({ capturedAtMs }) => {
+      count++;
+      if (count === 1) return frame(capturedAtMs, "前の窓の最初の台詞");
+      if (count === 2) return new Promise((resolve) => {
+        complete = () => resolve(frame(capturedAtMs, "前の窓の次の台詞"));
+      });
+      return frame(capturedAtMs, count === 3 ? "鉄塔の明かりが見える。" : "山小屋の手前で待っている。");
+    }
+  });
+  scheduler.setSource({ addGameScreen: (block) => sent.push(block.text) }, "Game", true);
+  await new Promise(setImmediate);
+  const stale = scheduler.tick();
+  await new Promise(setImmediate);
+  generation++;
+  complete();
+  await stale;
+  await scheduler.tick();
+  await scheduler.tick();
+  assert.deepEqual(sent, ["鉄塔の明かりが見える。"]);
+});

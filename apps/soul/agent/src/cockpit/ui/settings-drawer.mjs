@@ -50,6 +50,7 @@
  */
 
 import { VisionHistorySettings } from "./vision-history-settings.mjs";
+import { WindowAudioSettings } from "./window-audio-settings.mjs";
 import { html, useState, useEffect, useRef } from "../vendor/htm.preact.standalone.mjs";
 import {
   visionTargetLabel,
@@ -731,6 +732,10 @@ export function CockpitSettingsModal({
     }
   };
 
+  /** @param {"stream" | "discord"} experience @param {boolean} enabled */
+  const saveWindowAudio = (experience, enabled) =>
+    saveStreamPrep(() => postJson("/api/window-audio", { experience, enabled }));
+
   /**
    * 「配信を始める」（配信の準備のタブ）。メイン画面の「配信を始める」と同じ場の関数（POST /api/stream/start）を通り、
    * ここで選んだマイクを渡す（文字起こしの方式は保存した配信設定を使う）。始められなかった理由はサーバの
@@ -1199,6 +1204,14 @@ export function CockpitSettingsModal({
           <span class="vision-target-status">${visionTargetLabel(settings && settings.visionTarget)}</span>
           <span class="err">${visionError}</span>
         </div>
+        <${WindowAudioSettings}
+          experience="stream"
+          enabled=${streamPrep?.windowAudio?.stream}
+          supported=${settings?.directAudioSupported}
+          targetTitle=${savedWindow}
+          saving=${streamPrepSaving}
+          save=${saveWindowAudio}
+        />
         <${VisionHistorySettings} settings=${settings?.visionHistory} fetchImpl=${fetchImpl} />
         <div class="drawer-row">
           <label for="stream-ocr-enabled">ゲーム画面の文字起こし</label>
@@ -1358,6 +1371,14 @@ export function CockpitSettingsModal({
             <span class="discord-vision-status">${discordVisionLabel(discordVision)}</span>
             <span class="err">${discordVisionError}</span>
           </div>
+          <${WindowAudioSettings}
+            experience="discord"
+            enabled=${streamPrep?.windowAudio?.discord}
+            supported=${settings?.directAudioSupported}
+            targetTitle=${discordVision}
+            saving=${streamPrepSaving}
+            save=${saveWindowAudio}
+          />
           <${VisionHistorySettings} settings=${settings?.visionHistory} fetchImpl=${fetchImpl} />
           <div class="drawer-row">
             <label for="discord-stt-engine-select">文字起こし</label>

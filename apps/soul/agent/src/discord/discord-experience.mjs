@@ -976,6 +976,11 @@ export function createDiscordExperience(deps) {
     if (x.link === c) {
       x.link = null;
       directAudio.configure({ enabled: false });
+      try {
+        x.venue.voiceLinkDetached?.();
+      } catch {
+        // The link still has to close if the venue has already been released.
+      }
     }
     clearGrace(c);
     for (const off of c.offs.splice(0)) {
