@@ -33,6 +33,7 @@ AIのキャラクター・声・身体の設計を始める段階で `persona/` 
 
 ## 3. Reading Routes
 
+- 「音声を渡し続けると返事が遅くなる？」は [実配信と合成音の計測](experiments/audio-latency-2026-12/README.md) へ。圧縮直後を除いた非キャッシュ入力の偏りと再集計方法を記録。2026-12-13 時点で様子見。
 - 「チャッピーにもゲームやココフォリアの音を聞かせたい」は [合意](architecture/window-audio.md)・[楽曲判定の実験](experiments/window-audio-probe-2026-12.md)・[実装計画](implementation/orchestration/window-audio-wave-plan.md) へ。
 - 「声色や沈黙までチャッピーに渡すとどうなる？」は [合意](architecture/direct-audio.md)・[事前実験](experiments/direct-audio-probe-2026-12.md)・[配信と Discord の計画](implementation/orchestration/direct-audio-wave-plan.md) へ。
 - 「チャッピーが返事をするとき、ゲーム画面の直前の動きまで見られる？」は [合意](architecture/vision-history.md)・[実装計画](implementation/orchestration/astra-63-vision-history-wave-plan.md)・[実験](experiments/codex-video-path-probe-2026-12.md)・[調査](research/vision-video-input-2026-12.md)。6.3 Astra の追加と独立に、既定で静止画3枚を使う。

@@ -1,0 +1,111 @@
+series,thread_condition,turn,phase,image_count,audio_format,audio_length_s,request_to_accept_ms,request_to_first_text_ms,request_to_end_ms,input_tokens,cached_tokens,same_thread,ok,tier
+1,text,0,warmup,0,-,0,811,3844,3913,9437,0,True,True,priority
+1,image,0,warmup,0,-,0,127,3566,3621,9437,0,True,True,priority
+1,stereo,0,warmup,0,-,0,98,3243,3300,9441,0,True,True,priority
+1,mono,0,warmup,0,-,0,109,3536,3600,9437,0,True,True,priority
+1,image,1,main,3,-,0,19,1852,1876,13030,9344,True,True,priority
+1,stereo,1,main,3,44.1kHz stereo,10,32,2130,2190,13337,9344,True,True,priority
+1,mono,1,main,3,16kHz mono,10,23,1827,1905,13334,9344,True,True,priority
+1,text,1,main,0,-,0,3,1389,1455,9458,9344,True,True,priority
+1,stereo,2,main,3,44.1kHz stereo,10,32,2364,2509,17232,13312,True,True,priority
+1,mono,2,main,3,16kHz mono,10,22,2954,3022,17227,13312,True,True,priority
+1,text,2,main,0,-,0,3,3207,3245,9479,9344,True,True,priority
+1,image,2,main,3,-,0,17,2308,2451,16615,12672,True,True,priority
+1,mono,3,main,3,16kHz mono,10,22,1687,1839,21120,17024,True,True,priority
+1,text,3,main,0,-,0,3,1364,1408,9500,9472,True,True,priority
+1,image,3,main,3,-,0,17,2020,2328,20203,16512,True,True,priority
+1,stereo,3,main,3,44.1kHz stereo,10,26,2126,2342,21124,17024,True,True,priority
+1,text,4,main,0,-,0,3,1440,1494,9521,9472,True,True,priority
+1,image,4,main,3,-,0,17,1689,2046,23794,19840,True,True,priority
+1,stereo,4,main,3,44.1kHz stereo,10,25,2298,2443,25027,20864,True,True,priority
+1,mono,4,main,3,16kHz mono,10,24,1581,1729,25007,20864,True,True,priority
+1,image,5,main,3,-,0,17,1862,2305,27377,23424,True,True,priority
+1,stereo,5,main,3,44.1kHz stereo,10,24,3729,3870,28934,24960,True,True,priority
+1,mono,5,main,3,16kHz mono,10,22,2133,2283,28900,24704,True,True,priority
+1,text,5,main,0,-,0,3,1155,1202,9542,9472,True,True,priority
+1,stereo,6,main,3,44.1kHz stereo,10,25,2368,2516,32835,28800,True,True,priority
+1,mono,6,main,3,16kHz mono,10,22,2110,2246,32789,28800,True,True,priority
+1,text,6,main,0,-,0,4,1358,1413,9563,9472,True,True,priority
+1,image,6,main,3,-,0,17,9076,9315,30971,27136,True,True,priority
+1,mono,7,main,3,16kHz mono,10,22,1848,2000,36672,32640,True,True,priority
+1,text,7,main,0,-,0,4,1208,1259,9584,9472,True,True,priority
+1,image,7,main,3,-,0,18,3969,4275,34562,30848,True,True,priority
+1,stereo,7,main,3,44.1kHz stereo,10,26,2928,3090,36735,32512,True,True,priority
+1,text,8,main,0,-,0,3,1486,1602,9605,9472,True,True,priority
+1,image,8,main,3,-,0,17,2039,2287,38146,34176,True,True,priority
+1,stereo,8,main,3,44.1kHz stereo,10,26,2563,2730,40635,36608,True,True,priority
+1,mono,8,main,3,16kHz mono,10,24,2060,2225,40566,36480,True,True,priority
+1,image,9,main,3,-,0,19,2769,3012,41739,37888,True,True,priority
+1,stereo,9,main,3,44.1kHz stereo,10,26,2355,2478,44538,40448,True,True,priority
+1,mono,9,main,3,16kHz mono,10,24,1911,2073,44458,40448,True,True,priority
+1,text,9,main,0,-,0,3,1213,1361,9626,9600,True,True,priority
+1,stereo,10,main,3,44.1kHz stereo,10,25,2747,2894,48442,44416,True,True,priority
+1,mono,10,main,3,16kHz mono,10,22,2196,2335,48348,44288,True,True,priority
+1,text,10,main,0,-,0,3,1180,1226,9647,9600,True,True,priority
+1,image,10,main,3,-,0,18,2236,2495,45331,41472,True,True,priority
+1,mono,11,main,3,16kHz mono,10,24,1987,2124,52234,48128,True,True,priority
+1,text,11,main,0,-,0,3,1295,1351,9668,9600,True,True,priority
+1,image,11,main,3,-,0,18,1872,2125,48920,44928,True,True,priority
+1,stereo,11,main,3,44.1kHz stereo,10,26,4562,4752,52335,48256,True,True,priority
+1,text,12,main,0,-,0,3,1657,1716,9689,9600,True,True,priority
+1,image,12,main,3,-,0,19,1817,2110,52515,48640,True,True,priority
+1,stereo,12,main,3,44.1kHz stereo,10,23,2832,2990,56229,52096,True,True,priority
+1,mono,12,main,3,16kHz mono,10,23,2353,2524,56121,52224,True,True,priority
+1,stereo,13,continuation,3,-,0,15,8249,8464,59829,56192,True,True,priority
+1,mono,13,continuation,3,-,0,18,2819,2874,59712,56064,True,True,priority
+1,image,13,continuation,3,-,0,19,1963,2236,56109,52224,True,True,priority
+1,image,14,continuation,3,-,0,17,3788,4070,59699,55808,True,True,priority
+1,mono,14,continuation,3,-,0,16,2637,2804,63305,59648,True,True,priority
+1,stereo,14,continuation,3,-,0,17,2371,2570,63421,59520,True,True,priority
+1,stereo,15,continuation,3,-,0,17,2453,2578,67010,63104,True,True,priority
+1,mono,15,continuation,3,-,0,17,2352,2512,66898,62976,True,True,priority
+1,image,15,continuation,3,-,0,19,2153,2393,63293,59392,True,True,priority
+1,image,16,continuation,3,-,0,16,2214,2456,66881,62976,True,True,priority
+1,mono,16,continuation,3,-,0,16,2149,2300,70492,66560,True,True,priority
+1,stereo,16,continuation,3,-,0,16,2875,2998,70603,66688,True,True,priority
+2,stereo,0,warmup,0,-,0,638,3974,4015,9448,0,True,True,priority
+2,mono,0,warmup,0,-,0,120,4042,4315,9446,8320,True,True,priority
+2,mono,1,main,0,16kHz mono,10,10,1934,1981,9772,0,True,True,priority
+2,stereo,1,main,0,44.1kHz stereo,10,13,1778,1836,9775,8320,True,True,priority
+2,stereo,2,main,0,44.1kHz stereo,10,12,1915,2189,10102,9600,True,True,priority
+2,mono,2,main,0,16kHz mono,10,9,1917,1966,10098,9600,True,True,priority
+2,mono,3,main,0,16kHz mono,10,11,1590,1637,10422,9984,True,True,priority
+2,stereo,3,main,0,44.1kHz stereo,10,12,2191,2270,10430,9984,True,True,priority
+2,stereo,4,main,0,44.1kHz stereo,10,11,2306,2378,10755,10368,True,True,priority
+2,mono,4,main,0,16kHz mono,10,10,1991,2035,10749,10368,True,True,priority
+2,mono,5,main,0,16kHz mono,10,9,2325,2377,11074,10496,True,True,priority
+2,stereo,5,main,0,44.1kHz stereo,10,12,2022,2074,11081,10496,True,True,priority
+2,stereo,6,main,0,44.1kHz stereo,10,13,2025,2096,11409,10880,True,True,priority
+2,mono,6,main,0,16kHz mono,10,9,2783,2871,11399,10880,True,True,priority
+2,mono,7,main,0,16kHz mono,10,9,1680,1725,11725,11264,True,True,priority
+2,stereo,7,main,0,44.1kHz stereo,10,14,2090,2180,11737,11264,True,True,priority
+2,stereo,8,main,0,44.1kHz stereo,10,11,2430,2487,12060,11648,True,True,priority
+2,mono,8,main,0,16kHz mono,10,9,2773,2818,12048,11648,True,True,priority
+2,mono,9,main,0,16kHz mono,10,9,1768,1820,12371,11776,True,True,priority
+2,stereo,9,main,0,44.1kHz stereo,10,13,2649,2731,12385,11776,True,True,priority
+2,stereo,10,main,0,44.1kHz stereo,10,12,2260,2319,12709,12160,True,True,priority
+2,mono,10,main,0,16kHz mono,10,10,1984,2040,12697,12160,True,True,priority
+2,mono,11,main,0,16kHz mono,10,8,2398,2456,13023,12544,True,True,priority
+2,stereo,11,main,0,44.1kHz stereo,10,12,2730,2797,13035,12544,True,True,priority
+2,stereo,12,main,0,44.1kHz stereo,10,12,2767,2826,13363,12928,True,True,priority
+2,mono,12,main,0,16kHz mono,10,9,7039,7245,13345,0,True,True,priority
+2,mono,13,main,0,16kHz mono,10,9,2169,2238,13667,13056,True,True,priority
+2,stereo,13,main,0,44.1kHz stereo,10,12,2853,2912,13689,13056,True,True,priority
+2,stereo,14,main,0,44.1kHz stereo,10,13,2715,2779,14017,13440,True,True,priority
+2,mono,14,main,0,16kHz mono,10,9,2792,2850,13991,13440,True,True,priority
+2,mono,15,main,0,16kHz mono,10,9,2141,2227,14319,13824,True,True,priority
+2,stereo,15,main,0,44.1kHz stereo,10,12,4471,4542,14343,13824,True,True,priority
+2,stereo,16,main,0,44.1kHz stereo,10,12,2760,2822,14670,14208,True,True,priority
+2,mono,16,main,0,16kHz mono,10,9,2137,2171,14642,14208,True,True,priority
+2,mono,17,main,0,16kHz mono,10,9,2357,2390,14967,14336,True,True,priority
+2,stereo,17,main,0,44.1kHz stereo,10,12,2932,3005,14996,14592,True,True,priority
+2,stereo,18,main,0,44.1kHz stereo,10,11,2790,2949,15321,9344,True,True,priority
+2,mono,18,main,0,16kHz mono,10,9,3027,3052,15291,14720,True,True,priority
+2,stereo,19,continuation,0,-,0,3,3386,3444,15342,15104,True,True,priority
+2,mono,19,continuation,0,-,0,3,2601,2654,15312,15104,True,True,priority
+2,mono,20,continuation,0,-,0,3,2184,2232,15333,15104,True,True,priority
+2,stereo,20,continuation,0,-,0,3,2816,2874,15363,15104,True,True,priority
+2,stereo,21,continuation,0,-,0,3,3265,3323,15384,15104,True,True,priority
+2,mono,21,continuation,0,-,0,3,2311,2358,15354,15104,True,True,priority
+2,mono,22,continuation,0,-,0,3,3733,3828,15375,15104,True,True,priority
+2,stereo,22,continuation,0,-,0,3,2881,2940,15405,15360,True,True,priority
