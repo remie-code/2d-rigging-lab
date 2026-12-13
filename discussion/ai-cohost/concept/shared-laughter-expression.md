@@ -1,6 +1,10 @@
 # 一緒に笑う表情と、配信で伝わる演技
 
-2026-11-12。ユーザーとの議論・画像による認知合わせと、次のキーフォーム試作の前提。制作完了・製品採用の記録ではない。
+2026年11月12日、相手につられて笑う表情にチャッピーの「にっこり閉じ目」r824 を採用した。参照選び、素材の切り替え、まつ毛の描画順を含む[造形の制作手順](C:/workspace/remie/rigging/astra-chan/workspace-notes/shared-laughter-closed-eyes-v1/creation.md)は astra-chan で管理する。
+
+## 演技に重ねて確認したこと
+
+閉眼笑顔と身体の大小二拍の弾みを合わせると、視聴者向け初稿では閉じかけの瞳が上へ吸い込まれるように見えた。瞳の縦位置だけを制作時の中央（0）に固定した第2稿を、本人は視聴者・ゲーム画面向けに採用した。相方へ向いて笑う版も採用。登録時は r824 の造形を保ってアトラスを更新し、r825 として配布した。演技中は瞳XYを0、左右の通常開度を1に保ち、専用パラメータで目を閉じる。配布版で口パクの併走と終了・中断後の通常制御への復帰を検証した。11月14日には本人から「ちゃんと笑みとか困り顔も動いてた」と実運用での報告があった。[視聴者向けの比較](../experiments/speech-motion-shared-laughter-v1.md)・[相方向けの採用記録](../experiments/speech-motion-shared-laughter-partner-v1.md)・[登録と配布検証](../implementation/waves/shared-laughter-registration/completion.md)・[実運用での本人確認](../implementation/waves/external-motion-assets/human-gate.md)
 
 ## 1. 次に表したいこと
 
@@ -165,43 +169,7 @@ r818復元資料をbefore-r818へ保存。今回のsource差分はmanifest/keyfo
 
 **以後の造形目標はこの閉眼参照v3。** 柔らかな弧で閉じた目と、控えめに開いた口を伴うにっこり笑顔の印象を共有できた。以前の半眼や直線的な閉口の参照を採用目標と混同しない。[生成条件・原文prompt・制作時の扱い](C:/workspace/remie/rigging/astra-chan/workspace-notes/expression-references/shared-laughter-expression/closed-eyes-v3-generation.md)へ。B方針の通常口パクは維持する。次はcraftの閉眼手順を確認し、目標の形を実際のモデルへ造形する段階。現source r819/現用Export r804はこの参照作成では変更していない。
 
-### 閉眼笑顔の試作開始
-
-ユーザーが「手順確認して試作に入ってくれ」と指示。rootが [craftの目の開閉](../../model-authoring/craft/05-eye-open-close.md) を読み、Astra制作担当へ委譲した。採用参照の笑う弧へ形を合わせ、形が重なる区間で素材を交代すること、まつ毛と白目/虹彩の閉じ方を分けること、素材ごとの閾値を実画像で確認することを継承。通常の瞬きで閉じた顔をそのまま笑顔とはしない。
-
-開始モデルr819の復元記録を残してから造形し、口は既存口パクを維持。笑み0の通常挙動と笑み中の瞬き共存を確認し、参照との横並びと短い無音動画を受け取る。制作担当 `shared_laughter_expression_astra`、記録先 `C:/workspace/remie/rigging/astra-chan/workspace-notes/shared-laughter-closed-eyes-v1/`。制作中、本人の造形受領は別。現用r804 Exportの更新・製品接続・commit/pushは含まない。
-
-### see-throughで閉じ目素材を取り出す方針への変更
-
-ユーザーは作業を一旦止め、起動済みの `http://127.0.0.1:7860/`、本体 `C:/AI/see-through-webui` のsee-throughを使うよう指示。よりよい版があれば差し替えも許可した。既存まつ毛のみを変形していたAstraの接続作業を停止した。途中候補はメモリ内と試作画像のみで、sourceモデルはr819のまま。新しい採用参照の登録だけがauthoring側に保存されている。
-
-rootがローカルAPIを確認し、採用参照v3を **NF4 / 1280 / seed42 / 左右分割有効** で分解開始。インストール済みのモデルIDは、確認時の[公式推論スクリプト](https://github.com/shitagaki-lab/see-through/blob/main/inference/scripts/inference_psd_quantized.py)と同じ `24yearsold/seethroughv0.0.2_layerdiff3d_nf4` と `24yearsold/seethroughv0.0.1_marigold_nf4`。実装全体が最新版とは断定せず、モデル差し替えより既存環境での素材品質確認を先に行う判断。
-
-出力先は `C:/AI/see-through-webui/workspace/webui_output/laugh-closed-eyes-from-neutral-v3_1794482639/`。分解結果のまつ毛・瞼の線が採用参照の印象を保つかを目視してから、閉じ目素材として試作へ渡す。全身の分解結果を現モデルへ置換する意図ではない。**この時点では分解実行中で、抽出品質・モデル接続とも未確認。**
-
-分解は完了した。NF4/1280/seed42/30steps、深度720、左右分割あり。WebUI所要8分24秒、推論statsのtotalは約473秒。RGBA層24枚、通常PSDと深度PSDを出力。通常PSDの `eyelash-l/r` と `eyebrow-l/r` をRGBAのまま切出し、透明余白4pxを追加。元参照1280×1229からPSD1280×1280への上余白25pxを補正した切出し位置と、画素SHAをmanifestへ記録した。
-
-rootが参照・抽出層を肌色/白/暗色背景で目視。まつ毛の太い弧と薄い瞼線は残り、原画よりやや柔らかい線になるが試作に使用できると判断した。抽出の受領は完成モデルの本人受領ではない。素材を `tmp/closed-smile-seethrough/` からAstraへ渡し、制作記録へ保存したうえで笑顔用の独立drawableを追加し、採用参照へ終端を合わせてから開閉をつなぐよう制作再開を依頼した。
-
-ユーザーの追加依頼で、別のシルフ（GPT-6.1 Sol）が [see-throughの最新版・手元との差の調査](../../model-authoring/research/see-through-update-survey-2026-11.md) を作成。公式重みの大幅更新は確認できず、必要時に独立環境でbf16 block swapと比較する提案。現在の環境の置換や再起動は行っていない。
-
-### 閉眼笑顔v1の試作受領（source r823）
-
-Astraが抽出した左右の閉じ目を笑顔用drawableとして追加し、sourceを **r823** として保存した。独立入力は既存の `param_shared_laughter`（0〜1、初期0）。通常の口パクと115個の既存keyformは保持し、笑み1では瞬き・視線入力にかかわらず抽出した閉じ目を表示する。新しい左右素材は既存の顔向きに追随する。眉の抽出素材は保管のみで、今回モデルには使っていない。
-
-成果物の正本は [制作記録](C:/workspace/remie/rigging/astra-chan/workspace-notes/shared-laughter-closed-eyes-v1/README.md)。[目元の参照/試作/通常閉眼](C:/workspace/remie/rigging/astra-chan/workspace-notes/shared-laughter-closed-eyes-v1/eye-comparison.png)、[顔全体の比較](C:/workspace/remie/rigging/astra-chan/workspace-notes/shared-laughter-closed-eyes-v1/face-comparison.png)、[6秒無音動画](C:/workspace/remie/rigging/astra-chan/workspace-notes/shared-laughter-closed-eyes-v1/shared-laughter-closed-eyes-v1.mp4)を作成。動画は通常→笑顔→既存母音の口パク→復帰で、実音声との同期ではない。
-
-rootは比較画像・22状態シート・動画抜粋を目視し、終端の弧と細線が採用参照の「にっこり閉じる」印象に近づいたことを確認。本人の試作受領はまだ。素材交代区間では細線端と旧素材の毛先にずれが残り、完全な形の一致とはしていない。閉眼時に露出する前髪先端の明るい角は、新素材を隠しても残る既存境界と切り分け、今回未修正。
-
-通常入力4条件で笑み0の描画がr804基点と一致。笑み1の瞬き/視線/左右±24°/口パクを含む22条件、動画120フレームを限定確認した。r822の造形保存後、source layer対応2件のmetadata修正でr823へ更新。読み直した終端PNGはr822とバイト一致し、動画フレームは再利用した。strictは合格ではなく、error540→787/warning2→4/blocking0。増分は細分meshのUV範囲診断237件、既知warp opacity診断8件、runtime evidence未登録2件等で、詳細を制作記録に分類。新規のsource layer不整合2件は修正済み。
-
-新素材によりatlasが古くなりruntime export preflightが拒否するため、今回はauthoring評価とsoftware描画で試作を提示した。atlas更新・配信向け反映は別作業。現用r804 Exportは全ファイルハッシュ不変、製品接続・commit/pushなし。抽出素材/元PSD/設定、before-r819・before-r821、最終saved-r823、再描画scriptを制作記録側に保管した。
-
-ユーザーは動画でモーションと瞬きが重なっていることを確認した。共存確認用として移行中/復帰中にも瞬きを入れていたと説明すると、「それなら多分大丈夫」との暫定評価のうえ、念のため移行単体の動画を希望した。saved-r823を読み、同じ笑み曲線・6秒20fpsで両EyeOpenを常時1、口/視線/顔向きを固定した [瞬きなしの顔拡大動画](C:/workspace/remie/rigging/astra-chan/workspace-notes/shared-laughter-closed-eyes-v1/smile-only/smile-transition-only-face.mp4) を作成。全120frameの固定入力と動画デコードを確認し、抜粋を目視した。モデルは変更せず、再現script/recipe/全体版も同所へ保存。単独動画に対する本人の確認はこれから。
-
-単独動画に対し、ユーザーが「開始時に眉が細くなる印象」の詳しい説明を求めた。[開始時の診断](C:/workspace/remie/rigging/astra-chan/workspace-notes/expression-references/shared-laughter-expression/closed-eyes-onset-diagnosis.md)で、眉自体は持ち上げのみである一方、上まつ毛の遷移用複製が白目・虹彩の後ろへ描かれ、交代時に線の一部が隠れる不整合を確認。描画順だけを補正した診断画像で通常側とほぼ同じ見た目へ戻った。モデル修正は未実施、ユーザーの指す部位との対応は説明で区別する。
-
-ユーザーが診断に同意し補正後に違和感がないと評価、モデル修正と動画再作成を指示した。Part childrenの順序を正式操作で修正し **source r824** へ保存。形/キーは不変、通常・終端・左右向き等5条件はr823とPNG一致。修正後の [瞬きなし動画v2](C:/workspace/remie/rigging/astra-chan/workspace-notes/shared-laughter-closed-eyes-v1/smile-only-v2/smile-transition-only-face.mp4) を作成した。詳細は上の診断記録の追記と [v2制作記録](C:/workspace/remie/rigging/astra-chan/workspace-notes/shared-laughter-closed-eyes-v1/smile-only-v2/README.md)へ。修正後動画は本人確認待ち、現用Export不変。
+[閉じ目の試作と修正の経過](C:/workspace/remie/rigging/astra-chan/workspace-notes/shared-laughter-closed-eyes-v1/creation.md#2026年11月12日の制作経過)はモデル側に移した。
 
 ### 笑顔差分の本人採用と、演技の議論への復帰
 
