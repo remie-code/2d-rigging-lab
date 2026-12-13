@@ -39,6 +39,8 @@ import { RuntimePlayerControlChannelDiagnosticLog } from "./control-channel/fire
 import { runtimePlayerControlChannelDefaultPort } from "./control-channel/channel-slot-ports";
 import { createAutoMappingSlots, createDirectTargetCandidates } from "./live-mapping/runtime-export-auto-mapping";
 import { loadSpeechMotionSnapshot } from "./control-channel/speech-motion-assets";
+import { NeutralChannelState } from "./control-channel/channel-neutral-state";
+import { loadNeutralMotionSnapshot } from "./control-channel/neutral-motion-assets";
 import type {
   RuntimePlayerMappingSlot
 } from "../preload/model-mapping-bridge-contract";
@@ -528,6 +530,11 @@ export function startRuntimePlayerMain(): void {
         console.info(message);
         controlChannelDiagnosticLog.record({ event: "speech_motion.assets", speechMotionAssetDiagnostic: message });
       });
+      const neutral = new NeutralChannelState();
+      const snapshot = await loadNeutralMotionSnapshot(app.getPath("userData"), (message) => {
+        controlChannelDiagnosticLog.record({ event: "neutral_motion.assets", neutralMotionAssetDiagnostic: message });
+      });
+      controlChannelOverlayStore.configureNeutralMotion({ snapshot, channel: neutral, diagnosticSink: controlChannelDiagnosticLog });
       const channelConfigStore = new RuntimePlayerControlChannelConfigStore({
         userDataPath: app.getPath("userData"),
         // autonomous-default → fixed 17310; a custom autonomous slot auto-assigns a
@@ -545,6 +552,7 @@ export function startRuntimePlayerMain(): void {
         getCurrentSlots: () => currentControlChannelSlots,
         getMotionParameters: () => currentMotionParameters,
         speechMotionSnapshot,
+        neutral,
         diagnosticSink: controlChannelDiagnosticLog
       });
     }
@@ -580,7 +588,6 @@ export function startRuntimePlayerMain(): void {
         // rather than waiting for each overlay's TTL (Domain A 引き継ぎ #3).
         currentControlChannelSlots = null;
         currentMotionParameters = null;
-        controlChannelOverlayStore?.clearAll();
         controlChannelBridge.publishStatus();
         browserSourceServer.clearRuntimeExport("Runtime Export changing");
         inputSubsystem.publishMappingStatus();
@@ -624,7 +631,6 @@ export function startRuntimePlayerMain(): void {
         inputSubsystem.clearLiveParameterFrame();
         currentControlChannelSlots = null;
         currentMotionParameters = null;
-        controlChannelOverlayStore?.clearAll();
         controlChannelBridge.publishStatus();
         browserSourceServer.clearRuntimeExport("No Runtime Export loaded");
         inputSubsystem.publishMappingStatus();

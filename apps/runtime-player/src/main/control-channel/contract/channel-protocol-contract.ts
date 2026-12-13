@@ -1,4 +1,5 @@
 import type { RuntimePlayerMappingSlotId } from "../../../preload/model-mapping-bridge-contract";
+import type { NeutralContext } from "../neutral-context";
 
 /**
  * Control Channel contract (C4 §3 外殻). The contract-of-record is the pure-JSON
@@ -37,8 +38,23 @@ export const runtimePlayerControlChannelSupportedKinds = [
   "intent.envelope",
   "intent.speech",
   "intent.speechStream",
-  "intent.motion"
+  "intent.motion",
+  "intent.neutral"
 ] as const;
+
+export type NeutralRequest =
+  | { readonly op: "set"; readonly generation: number; readonly context: NeutralContext }
+  | { readonly op: "clear"; readonly generation: number };
+
+export type NeutralGestureEvent = {
+  readonly v: RuntimePlayerControlChannelProtocolVersion;
+  readonly kind: "neutral.gesture";
+  readonly payload: {
+    readonly generation: number;
+    readonly context: NeutralContext;
+    readonly gestureId: string;
+  };
+};
 
 export type RuntimePlayerControlChannelRequestKind =
   (typeof runtimePlayerControlChannelSupportedKinds)[number];

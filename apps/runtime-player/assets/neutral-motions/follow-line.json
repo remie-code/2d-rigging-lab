@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "id": "follow-line",
+  "description": "視線だけを少し先へ送り、顔が遅れてついていく。次の行の頭へ目が戻る。",
+  "mode": "temporary",
+  "weight": 1.1,
+  "cooldownMs": 18000,
+  "multipliers": {
+    "attention": {
+      "game": 1.55,
+      "partner": 0.48,
+      "viewers": 1.35
+    },
+    "focus": {
+      "focused": 1.55
+    }
+  },
+  "axes": {
+    "param_eyeball_x": "relative",
+    "param_eyeball_y": "relative",
+    "param_face_angle_x": "relative",
+    "param_face_angle_y": "relative"
+  },
+  "clip": {
+    "entry": "preserve-clock",
+    "durationMs": 3230,
+    "tracks": {
+      "param_eyeball_x": [[0, 0], [170, 0.25], [750, 0.13], [1640, 0.15], [1820, -0.22], [2460, -0.08], [2960, 0.0]],
+      "param_eyeball_y": [[0, 0], [230, 0.07], [1510, 0.04], [1770, -0.12], [2750, 0.0]],
+      "param_face_angle_x": [[0, 0], [780, 2.54], [1480, 2.78], [2350, -0.41], [3110, 0.0]],
+      "param_face_angle_y": [[0, 0], [870, 0.77], [1640, 0.65], [2530, -0.86], [3230, 0.0]]
+    }
+  }
+}

@@ -110,18 +110,20 @@ html, body { overflow: hidden; }
 /* ── 上の細い帯 ── */
 .top-bar {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 14px;
   min-height: 52px;
-  padding: 8px 22px;
+  padding: 6px 22px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
 .top-bar.killing { background: var(--kill-bg); border-bottom-color: var(--down); }
-.top-name { font-size: 16px; font-weight: 700; margin: 0; color: var(--fg); letter-spacing: 0.02em; }
+.top-identity { display: flex; align-items: center; gap: 14px; flex: none; }
+.top-name { font-size: 16px; font-weight: 700; margin: 0; color: var(--fg); letter-spacing: 0.02em; max-width: 12vw; overflow: hidden; text-overflow: ellipsis; flex: none; }
 .top-model { color: var(--muted); padding-left: 14px; border-left: 1px solid var(--border); }
-.status-pill { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); }
+.status-pill { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); min-width: calc(5em + 16px); }
 .pill-dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
 .status-pill.listening { color: var(--up); }
 .status-pill.thinking { color: var(--speaking); }
@@ -134,6 +136,11 @@ html, body { overflow: hidden; }
    置き場（.cough-slot）は札が無いときも同じ幅で残し、札の出入りで帯の並びを動かさない。色は「+N」と同じ薄いグレー。
    出入りは即時（アニメーションは付けない）。 */
 .cough-slot { flex: 0 0 auto; display: inline-flex; align-items: center; width: 68px; overflow: hidden; }
+/* 三軸と受理状況の最長表記に合わせる。状態の解除・再接続でも枠は保つ。 */
+.neutral-slot { flex: none; display: flex; align-items: center; width: 234px; height: 34px; }
+.neutral-status { display: grid; grid-template-columns: 5em 5em 3em 4em; gap: 10px; margin: 0; font-size: 12px; line-height: 17px; }
+.neutral-status dt { color: var(--muted); font-size: 11px; }
+.neutral-status dd { margin: 0; color: var(--fg); }
 .cough-chip {
   max-width: 100%;
   overflow: hidden;
@@ -148,7 +155,8 @@ html, body { overflow: hidden; }
 .venue-connection { font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 1px 8px; }
 .venue-connection.joined { color: var(--up); }
 .venue-connection.joining { color: var(--amber); }
-.venue-connection.disconnected { color: var(--alert-text); border-color: var(--down); background: var(--alert-bg); font-weight: 600; }
+.venue-connection.disconnected { color: var(--alert-text); border-color: var(--down); background: var(--alert-bg); font-weight: 600;
+  flex: none; white-space: normal; width: 148px; line-height: 15px; }
 /* Discord モード Domain K: どの VC にもいない（通話は続いている）。切れたほど強くなく、入っているとは見分ける（点線の枠・琥珀）。 */
 .venue-connection.outside { color: var(--amber); border-style: dashed; border-color: var(--amber-dim); background: var(--amber-bg); }
 .kill-status.killed {
@@ -159,7 +167,8 @@ html, body { overflow: hidden; }
   font-weight: 700;
   letter-spacing: 0.06em;
 }
-.top-warnings { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.top-notices { flex: 1 1 0; min-width: 0; }
+.top-warnings { display: flex; align-items: center; gap: 6px; overflow: hidden; line-height: 16px; }
 .warn-chip {
   flex: 0 1 auto;
   min-width: 0;
@@ -175,7 +184,7 @@ html, body { overflow: hidden; }
 .warn-chip.alert { color: var(--alert-text); border-color: var(--down); background: var(--alert-bg); font-weight: 600; }
 .warn-chip.more { color: var(--muted); border-color: var(--border); flex: 0 0 auto; }
 .top-right { display: flex; align-items: center; gap: 20px; margin-left: auto; flex: 0 0 auto; }
-.kill-error { font-size: 12px; }
+.kill-error { font-size: 12px; line-height: 17px; overflow: hidden; text-overflow: ellipsis; }
 .gauge { display: inline-flex; align-items: center; gap: 9px; font-size: 12px; color: var(--fg); }
 .gauge-track { width: 112px; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
 .gauge-fill { display: block; height: 100%; background: var(--gauge); }
@@ -185,6 +194,7 @@ html, body { overflow: hidden; }
 .gauge.critical .gauge-fill { background: var(--down); }
 .gauge.unknown { color: var(--muted); }
 .top-bar .kill-switch {
+  width: 62px;
   font: inherit;
   font-size: 13px;
   font-weight: 700;
@@ -471,13 +481,21 @@ html, body { overflow: hidden; }
 }
 .bottom-bar .stream-end:hover { color: var(--fg-soft); }
 .bottom-bar .stream-end.armed { color: var(--alert-text); border-color: var(--down); background: var(--alert-bg); }
+/* VC 切断と KILL エラーが重なっても警告と操作の幅を確保する。 */
+@media (max-width: 1800px) {
+  .top-bar { gap: 8px; padding-inline: 14px; }
+  .top-identity { flex-direction: column; align-items: start; gap: 0; max-width: clamp(120px, 100vw - 1080px, 12vw); }
+  .top-name { max-width: 100%; line-height: 21px; }
+  .top-model { font-size: 12px; padding-left: 0; border: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .top-right { gap: 8px; }
+  .gauge { display: grid; gap: 3px; }
+  .gauge-track { width: 100%; }
+}
 /* 横 1280 程度まで: 帯の文字と間隔を詰める */
 @media (max-width: 1500px) {
-  .top-bar, .bottom-bar { gap: 10px; padding-left: 14px; padding-right: 14px; }
+  .bottom-bar { gap: 10px; padding-left: 14px; padding-right: 14px; }
   .lat-legend { gap: 9px; padding-left: 10px; }
   .drive-item .sep { margin: 0 6px; }
-  .top-right { gap: 12px; }
-  .gauge-track { width: 80px; }
   .glance-main { padding: 0 14px; }
   .convo-row { grid-template-columns: 14px 76px 92px minmax(0, 1fr) auto; }
   /* Discord モード Domain K: 狭い幅（操縦席の最小幅 1200px まで）では右のパネルの余白を詰め、トグルの pill は 1 行に 1 つ。 */
@@ -627,6 +645,7 @@ html, body { overflow: hidden; }
 .row.self-fire-marker, .row.self-fire-marker .who, .row.self-fire-marker .text { color: var(--marker-self); }
 /* speak-now の判定行（「判定: 自発 0.45」・speak-now 合意 §5）。小さく淡く。 */
 .row.judgment-marker, .row.judgment-marker .who, .row.judgment-marker .text { color: var(--muted); font-size: 12px; }
+.row.neutral-marker, .row.neutral-marker .text { color: var(--fg-soft); font-size: 12px; }
 .row.recall-marker, .row.recall-marker .who, .row.recall-marker .text { color: var(--marker-self); font-size: 12px; }
 
 /* ── 準備・設定の「運転」タブ（旧運転バーの部品・cockpit-glance-redesign.md §5・§9.2）── */

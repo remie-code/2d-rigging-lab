@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "runtime-player/control-channel/channel-intent-neutral-payload-schema.json",
+  "description": "Optional intent.neutral. Set replaces all three independent hints. Clear retires the scene even if no update arrived. Generation increases per scene on one socket. A newer socket's first valid request supersedes the previous owner. Stale or malformed requests are rejected with invalidPayload.",
+  "$defs": {
+    "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "context": {
+      "type": "object",
+      "required": ["attention", "focus", "participation"],
+      "additionalProperties": false,
+      "properties": {
+        "attention": { "enum": ["game", "partner", "viewers", "none"] },
+        "focus": { "enum": ["focused", "normal", "relaxed"] },
+        "participation": { "enum": ["listening", "speaking", "neither"] }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["op", "generation", "context"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "set" },
+        "generation": { "$ref": "#/$defs/generation" },
+        "context": { "$ref": "#/$defs/context" }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["op", "generation"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "clear" },
+        "generation": { "$ref": "#/$defs/generation" }
+      }
+    }
+  ]
+}

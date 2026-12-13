@@ -1,5 +1,6 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { NeutralContext } from "./neutral-context";
 
 /**
  * Temporary, local-only trace for correlating Soul Fire observations with the
@@ -32,6 +33,11 @@ export type RuntimePlayerControlChannelDiagnosticEvent = {
   readonly connectionDurationMs?: number;
   readonly port?: number;
   readonly speechMotionAssetDiagnostic?: string;
+  readonly neutralMotionAssetDiagnostic?: string;
+  readonly neutralContext?: NeutralContext;
+  readonly generation?: number;
+  readonly gestureId?: string;
+  readonly mode?: "sustained" | "temporary";
 };
 
 export type RuntimePlayerControlChannelDiagnosticSink = {

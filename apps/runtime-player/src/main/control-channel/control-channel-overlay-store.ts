@@ -59,6 +59,8 @@ import {
   type SlotCurveState
 } from "./slot-curve-state";
 import { SpeechMotionState, type SpeechMotionRequest } from "./speech-motion-state";
+import { AutonomousNeutralMotion, type NeutralMotionOptions } from "./autonomous-neutral-motion";
+import type { RuntimePlayerMappingSlot, RuntimePlayerMappingTarget } from "../../preload/model-mapping-bridge-contract";
 import { runtimePlayerControlChannelSpeechStreamMaxUtteranceLength } from "./contract/channel-protocol-contract";
 import {
   isSpeechMouthGroupSlot,
@@ -140,9 +142,28 @@ type SpeechStreamUtterance = {
 
 export class RuntimePlayerControlChannelOverlayStore {
   readonly #motion = new SpeechMotionState();
+  #neutralOptions?: NeutralMotionOptions;
+  #neutral: AutonomousNeutralMotion | undefined;
+
+  /** Configure once before the first model loads, whether or not the socket opens. */
+  configureNeutralMotion(options: NeutralMotionOptions): void {
+    this.#neutralOptions = options;
+  }
+
+  bindNeutralMotionModel(parameters: readonly RuntimePlayerMappingTarget[], slots: readonly RuntimePlayerMappingSlot[]): void {
+    if (this.#neutral) this.clearAll();
+    if (this.#neutralOptions) {
+      this.#neutral = new AutonomousNeutralMotion(this.#neutralOptions, this.#motion, parameters, slots);
+    }
+  }
+
+  advanceNeutralMotion(nowMs: number): void {
+    this.#neutral?.advance(nowMs);
+  }
 
   applySpeechMotion(request: SpeechMotionRequest, owner: number, nowMs: number): void {
-    this.#motion.apply(request, owner, nowMs);
+    const interrupted = this.#motion.isNeutralMotionActive(nowMs);
+    if (this.#motion.apply(request, owner, nowMs) === "played") this.#neutral?.speechStarted(interrupted);
   }
 
   sampleStageYOffsetPx(nowMs: number): number {
@@ -336,6 +357,7 @@ export class RuntimePlayerControlChannelOverlayStore {
    * (runtime-player-main.ts). Client disconnect uses {@link releaseAll} instead.
    */
   clearAll(): void {
+    this.#neutral = undefined;
     this.#motion.clear();
     this.#curves.clear();
     this.#speech = null;

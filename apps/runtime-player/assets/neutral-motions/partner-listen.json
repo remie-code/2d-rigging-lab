@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "id": "partner-listen",
+  "description": "目で相方を迎え、顎を少し上げる。首をかしげたまま続きを聞く。",
+  "mode": "sustained",
+  "weight": 1,
+  "cooldownMs": 0,
+  "when": {
+    "attention": [
+      "partner"
+    ]
+  },
+  "multipliers": {
+    "participation": {
+      "listening": 1.6
+    }
+  },
+  "axes": {
+    "param_face_angle_x": "target",
+    "param_face_angle_y": "target",
+    "param_face_angle_z": "target",
+    "param_body_angle_x": "target",
+    "param_body_angle_z": "target",
+    "param_eyeball_y": "target"
+  },
+  "stageAxes": {
+    "y": "target",
+    "scale": "relative"
+  },
+  "clip": {
+    "entry": "preserve-clock",
+    "durationMs": 5590,
+    "tracks": {
+      "param_face_angle_x": [[0, 0], [1030, -21.1], [2090, -20.3], [3900, -20.45], [5230, -18.62]],
+      "param_face_angle_y": [[0, 0], [940, 4.85], [1750, 3.44], [3330, 2.79], [4920, -0.68], [5590, -0.26]],
+      "param_face_angle_z": [[0, 0], [1870, 4.9], [2570, 4.18], [3980, 4.29], [5110, 2.16]],
+      "param_body_angle_x": [[0, 0], [1980, -5.74], [3280, -5.22], [5090, -5.7]],
+      "param_body_angle_z": [[0, 0], [2200, -0.4], [3200, -0.66], [5250, -1.31]],
+      "param_eyeball_x": [[0, 0], [240, -0.42], [1160, -0.16], [2590, -0.13], [2720, -0.06], [4330, -0.11], [4530, -0.22]],
+      "param_eyeball_y": [[0, 0], [320, 0.2], [1040, 0.025], [2600, 0.02], [2790, -0.11], [4570, -0.02]],
+      "param_brow_left_y": [[0, 0], [710, 0.15], [1810, 0.07], [3430, 0.0]],
+      "param_brow_right_y": [[0, 0], [900, 0.095], [3030, 0.0]]
+    },
+    "stage": {
+      "y": [[0, 0], [1330, -2.8], [2780, -0.73], [5270, 3.27]],
+      "scale": [[0, 1], [2010, 1.019], [3480, 1.014], [5310, 1.022]]
+    }
+  }
+}

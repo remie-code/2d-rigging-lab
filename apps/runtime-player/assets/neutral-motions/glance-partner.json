@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "id": "glance-partner",
+  "description": "話が耳に入ったとき、相方をちらっと見る。目が先に画面へ戻る。",
+  "mode": "temporary",
+  "weight": 1.3,
+  "cooldownMs": 39000,
+  "when": {
+    "attention": [
+      "game",
+      "none",
+      "viewers"
+    ],
+    "focus": [
+      "normal",
+      "relaxed"
+    ],
+    "participation": [
+      "listening",
+      "speaking"
+    ]
+  },
+  "multipliers": {
+    "participation": {
+      "speaking": 0.46
+    },
+    "attention": {
+      "viewers": 0.7
+    }
+  },
+  "axes": {
+    "param_eyeball_x": "relative",
+    "param_eyeball_y": "relative",
+    "param_face_angle_x": "relative",
+    "param_face_angle_y": "relative",
+    "param_face_angle_z": "relative",
+    "param_body_angle_x": "relative"
+  },
+  "clip": {
+    "entry": "preserve-clock",
+    "durationMs": 2750,
+    "tracks": {
+      "param_eyeball_x": [[0, 0], [145, -0.56], [380, -0.53], [790, -0.23], [1260, -0.27], [1440, 0.22], [1610, 0.19], [2260, 0.0]],
+      "param_eyeball_y": [[0, 0], [180, 0.11], [670, 0.045], [1320, 0.05], [1490, -0.04], [2160, 0.0]],
+      "param_face_angle_x": [[0, 0], [730, -8.8], [1230, -8.37], [2090, 0.38], [2630, 0.0]],
+      "param_face_angle_y": [[0, 0], [580, 2.32], [1260, 1.57], [1920, -0.72], [2360, 0.0]],
+      "param_face_angle_z": [[0, 0], [910, -2.35], [1630, -1.82], [2570, 0.0]],
+      "param_body_angle_x": [[0, 0], [1070, -1.14], [1440, -1.04], [2750, 0.0]]
+    }
+  }
+}

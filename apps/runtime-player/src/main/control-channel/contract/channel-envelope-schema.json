@@ -4,7 +4,7 @@
   "title": "Runtime Player Control Channel envelope (C4 outer shell)",
   "description": "The transport-neutral outer shell of the control channel (C4 §3). New request kinds are added additively without changing this envelope. v0 owned intent.set; C5 adds intent.envelope additively (see channel-intent-envelope-payload-schema.json); C6 adds intent.speech additively (see channel-intent-speech-payload-schema.json); the voice swap adds intent.speechStream additively (see channel-intent-speech-stream-payload-schema.json).",
   "protocolVersion": 1,
-  "supportedKinds": ["intent.set", "intent.envelope", "intent.speech", "intent.speechStream", "intent.motion"],
+  "supportedKinds": ["intent.set", "intent.envelope", "intent.speech", "intent.speechStream", "intent.motion", "intent.neutral"],
   "rejectionCodes": [
     "unknownKind",
     "invalidPayload",
@@ -29,10 +29,10 @@
         },
         "kind": {
           "type": "string",
-          "description": "Additive-extension slot. The 器 understands intent.set, intent.envelope, intent.speech, intent.speechStream, and intent.motion; any other kind is rejected with unknownKind but the connection is kept."
+          "description": "See server.hello for enabled kinds. Any other kind is rejected with unknownKind but the connection is kept."
         },
         "payload": {
-          "description": "Kind-specific payload. For intent.set see channel-intent-set-payload-schema.json; for intent.envelope see channel-intent-envelope-payload-schema.json; for intent.speech see channel-intent-speech-payload-schema.json; for intent.speechStream see channel-intent-speech-stream-payload-schema.json; for intent.motion see channel-intent-motion-payload-schema.json."
+          "description": "Kind-specific payload. For intent.set see channel-intent-set-payload-schema.json; for intent.envelope see channel-intent-envelope-payload-schema.json; for intent.speech see channel-intent-speech-payload-schema.json; for intent.speechStream see channel-intent-speech-stream-payload-schema.json; for intent.motion see channel-intent-motion-payload-schema.json; for intent.neutral see channel-intent-neutral-payload-schema.json."
         }
       }
     },
@@ -74,6 +74,30 @@
               ]
             },
             "message": { "type": "string" }
+          }
+        }
+      }
+    },
+    "neutralGesture": {
+      "type": "object",
+      "description": "Player to owner only, when a local gesture starts. A neutral acknowledgement alone never implies a gesture.",
+      "required": ["v", "kind", "payload"],
+      "additionalProperties": false,
+      "properties": {
+        "v": { "const": 1 },
+        "kind": { "const": "neutral.gesture" },
+        "payload": {
+          "type": "object",
+          "required": ["generation", "context", "gestureId"],
+          "additionalProperties": false,
+          "properties": {
+            "generation": { "$ref": "channel-intent-neutral-payload-schema.json#/$defs/generation" },
+            "context": { "$ref": "channel-intent-neutral-payload-schema.json#/$defs/context" },
+            "gestureId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$",
+              "not": { "enum": ["none", "constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toString", "valueOf", "toLocaleString"] }
+            }
           }
         }
       }

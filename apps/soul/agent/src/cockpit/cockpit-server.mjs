@@ -113,6 +113,7 @@ import {
 import { commentReactionFireOptions, scheduledFireOptions, speakNowFireOptions } from "../mind/self-fire-request.mjs";
 import { createRemoteVenueClose } from "./venue/remote-close.mjs";
 import { createVenueLifecycle } from "./venue/lifecycle.mjs";
+import { createNeutralVenue } from "./venue/neutral-venue.mjs";
 import { createVenueDirectAudio } from "./venue/direct-audio.mjs";
 import { fireAudioDiagnostic } from "./view-logic/fire-audio-log.mjs";
 import { createVenueTaskResources } from "./venue/task-resources.mjs";
@@ -648,6 +649,7 @@ const MAX_PORT_REROLLS = 50;
  *   getWindowAudioSettings?: () => { stream: boolean; discord: boolean }; setWindowAudioEnabled?: (experience: "stream" | "discord", enabled: boolean) => boolean }} [options.settingsStore]
  *   既定は in-memory。get/set は同期でも Promise でもよい（await する）。
  *   音声の直接入力の設定は同期で読み、保存できたら true を返す。
+ * @param {import("./venue/neutral-venue.mjs").NeutralOptions} [options.neutral]
  * @param {{ isSupported: () => boolean; maxDurationMs?: number; onSessionRequiredChange?: (required: boolean) => void }} [options.directAudio]
  * @param {ReturnType<typeof import("./venue/window-audio.mjs").createVenueWindowAudio>} [options.windowAudio]
  *   現在の実効モデルと捕捉の保持時間。会話に必要なセッションの種別が変わったら同期で通知する。
@@ -1768,6 +1770,7 @@ export function createCockpitServer(options = {}) {
       transcripts: venueTranscript ? venueTranscript.last(transcriptHistory).map(toWireEntry) : [],
       // S3 追撃 domain-c: Channel の現況（Domain B が redact 済みで返す・未注入なら null）。
       channel: typeof channelStatusImpl === "function" ? (channelStatusImpl() ?? null) : null,
+      neutral: neutral?.snapshot() ?? null,
       // S5「目が開く」: 視覚発火の対象ウインドウの現況（未注入なら null）。
       visionHistory: visionHistorySettings,
       visionTarget: typeof visionTargetStatusImpl === "function" ? (visionTargetStatusImpl() ?? null) : null,
@@ -2008,6 +2011,7 @@ export function createCockpitServer(options = {}) {
    * @param {any} e
    */
   function handleVenueVad(e) {
+    neutral?.refreshParticipation();
     if (e && (e.type === "speechEnd" || e.type === "speechCancel")) lastSpeechEndAtMs = nowImpl();
     broadcast("vad", {
       type: e.type,
@@ -3075,6 +3079,7 @@ export function createCockpitServer(options = {}) {
 
   /** 場を閉じた状態に戻す（体験とロールの一覧も手放す）。 */
   function clearVenue() {
+    neutral?.close();
     youtubeComments.clearReceived();
     localTaskResults.length = 0;
     memoryOrganising = false;
@@ -3161,6 +3166,19 @@ export function createCockpitServer(options = {}) {
     stopAcceptingTasks: () => venueTaskResources?.stopAccepting()
   };
 
+  const neutral = options.neutral && createNeutralVenue(options.neutral, {
+    now: nowImpl,
+    getParticipation: () => fireOrchestrator?.getState() === "speaking" ? "speaking"
+      : pipeline?.userSpeaking?.() ? "listening" : "neither",
+    onChange: broadcastState,
+    broadcastDiagnostic: (event) => broadcast("diagnostic", event)
+  });
+  function openNeutral(resume = false) {
+    if (!closed && !killed && venueLifecycle.phase === "open" && venueTranscript) {
+      neutral?.open(venueTranscript, resume);
+    }
+  }
+
   const venueLifecycle = createVenueLifecycle({
     ...venueClosingOperations,
     broadcastState,
@@ -3180,8 +3198,12 @@ export function createCockpitServer(options = {}) {
     },
     normalizeEntranceResult,
     nowImpl,
-    onOpened: syncVisualSources,
+    onOpened() {
+      syncVisualSources();
+      openNeutral();
+    },
     onClosing() {
+      neutral?.close();
       syncDirectAudio();
       syncVisualSources();
     },
@@ -4144,6 +4166,10 @@ export function createCockpitServer(options = {}) {
     }
     const killedBefore = killed;
     killed = body.killed; // 正本更新。
+    if (killed !== killedBefore) {
+      if (killed) neutral?.close();
+      else openNeutral(true);
+    }
     // Discord モード Domain H: つまみの切り替えを記録へ（前後の真偽だけ）。
     reportControl({ control: "kill", from: killedBefore, to: killed });
     // orchestrator へ遷移時伝播（best-effort・onSetSelfFireEnabled :887-893 と同型の失敗寛容）。
@@ -4518,6 +4544,7 @@ export function createCockpitServer(options = {}) {
       },
       onState: (state) => {
         broadcast("soul", { state });
+        neutral?.refreshParticipation();
         // speak-now の相槌: 相槌の発火でチャッピーが喋り始めた時点を、相槌どうしの歯止めの数え始めにする
         // （backchannel.md §2）。この忙しさが明けたときの after-busy の判定も止まる。
         if (state === "speaking" && backchannelFirePending && speakNow) speakNow.markBackchannelSpoken();
@@ -5274,6 +5301,7 @@ export function createCockpitServer(options = {}) {
     async close() {
       if (closed) return;
       closed = true;
+      neutral?.close();
       syncDirectAudio();
       syncVisualSources();
       // CLI shutdown uses endStream before server teardown. If HTTP close is already

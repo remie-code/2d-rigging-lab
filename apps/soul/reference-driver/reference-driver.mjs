@@ -680,8 +680,10 @@ function loadContract() {
     const helloExample = examples?.happyPath?.messages?.find(
       (message) => message?.message?.kind === "server.hello"
     );
+    // The worked hello includes the optional autonomous neutral consumer.
+    // A server without that consumer must still advertise every prior kind.
     const expectedKinds =
-      helloExample?.message?.payload?.supportedKinds ?? [
+      helloExample?.message?.payload?.supportedKinds?.filter((kind) => kind !== "intent.neutral") ?? [
         "intent.set",
         "intent.envelope",
         "intent.speech"

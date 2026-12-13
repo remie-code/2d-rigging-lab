@@ -48,14 +48,15 @@ export function parseControlChannelRequestEnvelope(
   };
 }
 
-export function createControlChannelServerHello(speechMotions?: SpeechMotionCatalog):
+export function createControlChannelServerHello(speechMotions?: SpeechMotionCatalog, neutralEnabled = false):
   RuntimePlayerControlChannelServerHello {
   return {
     v: runtimePlayerControlChannelProtocolVersion,
     kind: "server.hello",
     payload: {
       protocol: runtimePlayerControlChannelProtocolVersion,
-      supportedKinds: runtimePlayerControlChannelSupportedKinds,
+      supportedKinds: neutralEnabled ? runtimePlayerControlChannelSupportedKinds
+        : runtimePlayerControlChannelSupportedKinds.filter((kind) => kind !== "intent.neutral"),
       ...(speechMotions ? { speechMotions } : {})
     }
   };

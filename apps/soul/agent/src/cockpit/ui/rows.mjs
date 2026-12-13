@@ -55,6 +55,7 @@ import {
 import { boundVisionLogEvent, MAX_VISION_LOG_IMAGE_CHARS, MAX_VISION_LOG_IMAGES } from "../view-logic/vision-log.mjs";
 import { formatClock } from "../view-logic/format-time.mjs";
 import { fireAudioLogText } from "../view-logic/fire-audio-log.mjs";
+import { neutralLogView } from "../view-logic/neutral.mjs";
 
 /** @typedef {{ rows: any[]; nextId: number }} FeedState */
 
@@ -348,6 +349,10 @@ export function feedAfterSseEvent(feed, eventName, d, nowMs) {
     case "discard":
       return feedWithGhost(feed, discardGhostLabel(d), nowMs);
     case "diagnostic":
+      if (d?.type === "neutral") {
+        const entry = neutralLogView(d);
+        return entry ? appended(feed, { kind: "neutral-marker", atMs: nowMs, timeText: formatClock(nowMs), ...entry }) : feed;
+      }
       if (d && d.type === "bargeIn") return feedWithBargeInMarker(feed, d, nowMs);
       if (d?.type === "fireAudioInput" || d?.type === "fireAudioOutcome") return feedWithFireAudio(feed, d, nowMs);
       return feedWithGhost(feed, diagnosticGhostLabel(d), nowMs, diagnosticFailure(d), d?.status);

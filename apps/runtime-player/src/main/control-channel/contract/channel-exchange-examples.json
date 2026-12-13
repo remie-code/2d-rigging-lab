@@ -18,7 +18,8 @@
               "intent.envelope",
               "intent.speech",
               "intent.speechStream",
-              "intent.motion"
+              "intent.motion",
+              "intent.neutral"
             ]
           }
         }
@@ -50,6 +51,38 @@
       {
         "direction": "serverToClient",
         "message": { "v": 1, "replyTo": "req-43", "result": "accepted" }
+      }
+    ]
+  },
+  "neutralPath": {
+    "description": "Only when advertised. No speech or gesture command is required. Updates within the scene use the same generation.",
+    "messages": [
+      {
+        "direction": "clientToServer",
+        "message": {
+          "v": 1, "id": "neutral-1", "kind": "intent.neutral",
+          "payload": { "op": "set", "generation": 7, "context": { "attention": "game", "focus": "focused", "participation": "listening" } }
+        }
+      },
+      {
+        "direction": "serverToClient",
+        "message": { "v": 1, "replyTo": "neutral-1", "result": "accepted" }
+      },
+      {
+        "direction": "serverToClient",
+        "note": "Only if the Player actually starts a gesture.",
+        "message": {
+          "v": 1, "kind": "neutral.gesture",
+          "payload": { "generation": 7, "gestureId": "brief-glance", "context": { "attention": "game", "focus": "focused", "participation": "listening" } }
+        }
+      },
+      {
+        "direction": "clientToServer",
+        "message": { "v": 1, "id": "neutral-2", "kind": "intent.neutral", "payload": { "op": "clear", "generation": 7 } }
+      },
+      {
+        "direction": "serverToClient",
+        "message": { "v": 1, "replyTo": "neutral-2", "result": "accepted" }
       }
     ]
   },

@@ -122,7 +122,7 @@ describe("Control Channel contract JSON ↔ TS sync", () => {
   });
 
   it("emits a server.hello that matches the schema and examples (announces all supported kinds)", () => {
-    const hello = createControlChannelServerHello();
+    const hello = createControlChannelServerHello(undefined, true);
 
     expect(hello).toStrictEqual({
       v: 1,
@@ -134,7 +134,8 @@ describe("Control Channel contract JSON ↔ TS sync", () => {
           "intent.envelope",
           "intent.speech",
           "intent.speechStream",
-          "intent.motion"
+          "intent.motion",
+          "intent.neutral"
         ]
       }
     });
