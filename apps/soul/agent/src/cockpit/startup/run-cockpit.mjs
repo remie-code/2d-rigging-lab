@@ -10,6 +10,7 @@ import { cockpitHtmlPath } from "../cockpit-page.mjs";
 import { assertSubscriptionAuthEnv } from "../../mind/env-guard.mjs";
 import { BRAINS, isCodexBrainId, supportsDirectAudioForBrain } from "../../mind/brains.mjs";
 import { createFireOrchestrator } from "../../mind/fire-orchestrator.mjs";
+import { createNeutralJudge } from "../../mind/neutral-judge.mjs";
 import {
   DEFAULT_ROLES_DIR,
   createRoleInstructionStore,
@@ -1060,6 +1061,10 @@ export async function runCockpit(args, remoteVenueId) {
     // 配信の組み直し Domain A: 起動時の引っ越しの結果（ログのタブに出す・引っ越しが無ければ空）。
     notices: startupNotices,
     fireOrchestratorFactory,
+    neutral: {
+      channel: lazyChannel, hasBody: currentBody, judge: createNeutralJudge(),
+      onDiagnostic: (event) => process.stdout.write(`[cockpit] neutral ${JSON.stringify(event)}\n`)
+    },
     onSetChannelUrl,
     channelStatus,
     // S5「目が開く」: 対象ウインドウ設定の口（GET /api/windows は既定 listWindowsImpl=Domain A listWindows

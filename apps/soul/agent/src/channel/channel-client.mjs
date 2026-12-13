@@ -44,6 +44,7 @@
  */
 
 import { performance } from "node:perf_hooks";
+import { createNeutralClient } from "./neutral-channel.mjs";
 
 const HELLO_TIMEOUT_MS = 4000;
 const REPLY_TIMEOUT_MS = 4000;
@@ -67,6 +68,8 @@ const SPEECH_ENVELOPE_UTF8_CAP = 64 * 1024;
  *   Passive local diagnostics hook. It receives no payload/body text.
  * @param {number} [options.connectionGeneration] lazy connection generation for correlation.
  * @returns {Promise<{
+ *   sendNeutral: (request: import("./neutral-channel.mjs").NeutralRequest) => Promise<import("./neutral-channel.mjs").NeutralOutcome>;
+ *   onNeutralGesture: (listener: (event: import("./neutral-channel.mjs").NeutralGesture) => void) => () => void;
  *   sendMotion: (intent: unknown) => Promise<{ result: string; error: unknown; rttMs: number }>;
  *   sendSpeech: (timeline: unknown) => Promise<{ result: string; error: unknown; rttMs: number; requestId: string; serializedUtf8Bytes: number }>;
  *   sendEnvelope: (intent: { slotId: string; peak: number; attackMs: number; sustainMs: number; decayMs: number }) => Promise<{ result: string; error: unknown; rttMs: number }>;
@@ -90,6 +93,7 @@ export async function connectChannel(url, options = {}) {
   const replyTimeoutMs = options.replyTimeoutMs ?? REPLY_TIMEOUT_MS;
   const onTrace = options.onTrace;
   const connectionGeneration = options.connectionGeneration ?? 0;
+  const neutral = createNeutralClient(connectionGeneration);
   const trace = (event, fields = {}) => {
     if (typeof onTrace !== "function") return;
     try {
@@ -129,6 +133,11 @@ export async function connectChannel(url, options = {}) {
       return;
     }
 
+    if (message?.kind === "neutral.gesture") {
+      neutral.receive(message);
+      return;
+    }
+
     if (message && typeof message.replyTo === "string") {
       const waiter = pending.get(message.replyTo);
       if (waiter === undefined) {
@@ -137,6 +146,13 @@ export async function connectChannel(url, options = {}) {
         return;
       }
       pending.delete(message.replyTo);
+      if (waiter.kind === "intent.neutral") {
+        if (message.v !== 1 || (message.result === "accepted" && message.error !== undefined)) {
+          waiter.reject(diagnosticError("Invalid neutral reply.", "invalid_reply", "control_channel.reply"));
+          return;
+        }
+        if (message.result === "accepted") neutral.accepted(waiter.payload);
+      }
       const outcome = {
         result: message.result,
         error: message.error ?? null,
@@ -165,6 +181,7 @@ export async function connectChannel(url, options = {}) {
 
   const closedError = diagnosticError("Control Channel socket closed unexpectedly.", "channel_closed", "control_channel.close");
   socket.addEventListener("close", () => {
+    neutral.close();
     trace("channel.close");
     helloReject(closedError);
     for (const waiter of pending.values()) {
@@ -177,17 +194,24 @@ export async function connectChannel(url, options = {}) {
     helloReject(diagnosticError("Control Channel socket error.", "channel_socket_error", "control_channel.socket"));
   });
 
-  await withTimeout(waitForOpen(socket), helloTimeoutMs, "socket open", "channel_open_timeout", "control_channel.open_timeout");
-  trace("channel.opened");
-  await withTimeout(helloPromise, helloTimeoutMs, "server.hello", "server_hello_timeout", "control_channel.hello_timeout");
-
-  // capabilities 照合: 契約の supportedKinds を hello が満たすか。
-  const supported = new Set(helloPayload?.supportedKinds ?? []);
-  const missing = requiredKinds.filter((kind) => !supported.has(kind));
-  if (missing.length > 0) {
-    throw new Error(
-      `server.hello is missing required supportedKinds: ${missing.join(", ")}`
-    );
+  // A failed open can also reject hello before we start awaiting it.
+  void helloPromise.catch(() => {});
+  let supported;
+  try {
+    await withTimeout(waitForOpen(socket), helloTimeoutMs, "socket open", "channel_open_timeout", "control_channel.open_timeout");
+    trace("channel.opened");
+    await withTimeout(helloPromise, helloTimeoutMs, "server.hello", "server_hello_timeout", "control_channel.hello_timeout");
+    supported = new Set(helloPayload?.supportedKinds ?? []);
+    const missing = requiredKinds.filter((kind) => !supported.has(kind));
+    if (missing.length > 0) {
+      throw new Error(
+        `server.hello is missing required supportedKinds: ${missing.join(", ")}`
+      );
+    }
+  } catch (error) {
+    // The caller never gets a handle for a failed handshake.
+    try { socket.close(); } catch { /* already closed */ }
+    throw error;
   }
   trace("channel.hello", { supportedKindCount: supported.size, durationMs: performance.now() - connectionStartedAt });
 
@@ -196,6 +220,9 @@ export async function connectChannel(url, options = {}) {
     const envelope = { v: 1, id, kind, payload };
     const serialized = JSON.stringify(envelope);
     const serializedUtf8Bytes = Buffer.byteLength(serialized, "utf8");
+    if (kind === "intent.neutral" && serializedUtf8Bytes > SPEECH_ENVELOPE_UTF8_CAP) {
+      throw diagnosticError("Neutral request exceeds the channel limit.", "neutral_envelope_oversize", "control_channel.preflight");
+    }
     // Preflight the exact text that would be passed to socket.send().  Do this
     // before registering a pending reply: oversize is local, never reaches the
     // Runtime, and must not make this otherwise healthy connection unusable.
@@ -217,7 +244,8 @@ export async function connectChannel(url, options = {}) {
     }
     const t0 = performance.now();
     const settled = new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject, t0, kind, serializedUtf8Bytes });
+      pending.set(id, { resolve, reject, t0, kind, serializedUtf8Bytes,
+        ...(kind === "intent.neutral" ? { payload: { op: payload?.op, generation: payload?.generation } } : {}) });
     });
     trace("channel.request.send", {
       requestId: id,
@@ -252,6 +280,11 @@ export async function connectChannel(url, options = {}) {
 
   return {
     speechMotions: readSpeechMotionCatalog(helloPayload?.speechMotions),
+    onNeutralGesture: neutral.onNeutralGesture,
+    sendNeutral(request) {
+      return neutral.deliver(socket.readyState === 1, supported.has("intent.neutral"),
+        () => sendRequest("intent.neutral", request, "neutral reply"));
+    },
     async sendMotion(intent) {
       if (!supported.has("intent.motion")) {
         throw diagnosticError("Runtime Player does not support speech motion.", "channel_motion_unsupported", "control_channel.preflight");

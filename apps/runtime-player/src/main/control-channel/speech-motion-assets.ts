@@ -62,21 +62,25 @@ export type SpeechMotionSnapshot = {
   resolve(performanceId: string, attentionTargetId: string): { clip: MotionClip } | { reason: string };
 };
 
-function record(value: unknown): value is Record<string, unknown> {
+export function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function fields(value: unknown, allowed: string): value is Record<string, unknown> {
+export function fields(value: unknown, allowed: string): value is Record<string, unknown> {
   return record(value) && Object.keys(value).every((key) => allowed.split(" ").includes(key));
 }
 
-function id(value: unknown): value is string {
+export function id(value: unknown): value is string {
   return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/.test(value) &&
     !Object.hasOwn(Object.prototype, value);
 }
 
-function numberIn(value: unknown, min: number, max: number): value is number {
+export function numberIn(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+}
+
+export function description(value: unknown): value is string {
+  return typeof value === "string" && !!value.trim() && value.length <= 1000;
 }
 
 function validateTrack(value: unknown, durationMs: number, min: number, max: number): boolean {
@@ -90,7 +94,7 @@ function validateTrack(value: unknown, durationMs: number, min: number, max: num
   return true;
 }
 
-function validateClip(value: unknown, label: string): void {
+export function validateMotionClip(value: unknown, label: string): asserts value is MotionClip {
   if (!fields(value, "entry durationMs tracks fixed defaults hold stage stageYLeadIn stageScaleLinear stageScaleEntryMs") ||
       (value.entry !== "lead-in" && value.entry !== "preserve-clock") ||
       !numberIn(value.durationMs, 1, 10_000) || !Number.isInteger(value.durationMs)) {
@@ -139,10 +143,6 @@ function validateClip(value: unknown, label: string): void {
   }
 }
 
-function description(value: unknown): value is string {
-  return typeof value === "string" && !!value.trim() && value.length <= 1000;
-}
-
 function validateTargets(
   targets: unknown, clips: Record<string, unknown>, used: Set<string>
 ): asserts targets is MotionCandidate["targets"] {
@@ -182,7 +182,7 @@ function parseAsset(value: unknown): MotionAsset {
   }
   for (const [name, clip] of Object.entries(value.clips)) {
     if (!used.has(name)) throw new Error(`unreferenced clip ${name}`);
-    validateClip(clip, name);
+    validateMotionClip(clip, name);
   }
   return { definition: value, candidates };
 }
@@ -218,23 +218,25 @@ async function publishDefinition(directory: string, sha256: string, content: str
   }
 }
 
-export async function loadSpeechMotionSnapshot(
-  userData: string,
-  report: (message: string) => void
-): Promise<SpeechMotionSnapshot> {
-  const directory = resolve(userData, "speech-motions");
-  report(`Speech motion assets: ${directory}`);
+/** Scan only the active profile. Never install, repair or supplement its contents on startup. */
+export async function loadMotionAssetFiles<T>(
+  userData: string, kind: "speech" | "neutral", parseAsset: (value: unknown) => T, report: (message: string) => void
+): Promise<ReadonlyMap<string, T>> {
+  const directory = resolve(userData, `${kind}-motions`);
+  const label = kind === "speech" ? "Speech motion assets" : "Neutral motion assets";
+  report(`${label}: ${directory}`);
   const files = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-    report(`Speech motion assets: ${directory}: ${error.code ?? error.message}`);
+    report(`${label}: ${directory}: ${error.code ?? error.message}`);
     return [];
   });
-  const sources = new Map<string, { filename: string; asset?: MotionAsset }[]>();
+  const sources = new Map<string, { filename: string; asset?: T }[]>();
   for (const file of files.sort((a, b) => a.name.localeCompare(b.name))) {
     if (!file.isFile() || !file.name.toLowerCase().endsWith(".json")) continue;
     const filename = join(directory, file.name);
     try {
       const value: unknown = JSON.parse(await readFile(filename, "utf8"));
-      const source: { filename: string; asset?: MotionAsset } = { filename };
+      const source: { filename: string; asset?: T } = { filename };
+      // A malformed file that still declares a valid ID must not silently lose a collision.
       if (record(value) && id(value.id) && value.id !== "none") {
         const entries = sources.get(value.id) ?? [];
         entries.push(source);
@@ -245,14 +247,22 @@ export async function loadSpeechMotionSnapshot(
       report(`${filename}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  const uniqueSources = new Map<string, MotionAsset>();
-  for (const [parentId, entries] of sources) {
+  const uniqueSources = new Map<string, T>();
+  for (const [assetId, entries] of sources) {
     if (entries.length > 1) {
-      report(`Duplicate speech motion id ${parentId}: ${entries.map(({ filename }) => filename).join(", ")}`);
+      report(`Duplicate ${kind} motion id ${assetId}: ${entries.map(({ filename }) => filename).join(", ")}`);
     } else if (entries[0]?.asset) {
-      uniqueSources.set(parentId, entries[0].asset);
+      uniqueSources.set(assetId, entries[0].asset);
     }
   }
+  return uniqueSources;
+}
+
+export async function loadSpeechMotionSnapshot(
+  userData: string,
+  report: (message: string) => void
+): Promise<SpeechMotionSnapshot> {
+  const uniqueSources = await loadMotionAssetFiles(userData, "speech", parseAsset, report);
   const owners = new Map<string, string[]>();
   for (const [parentId, asset] of uniqueSources) {
     for (const selectionId of asset.candidates.keys()) {

@@ -29,6 +29,7 @@ import { killSwitchView } from "../view-logic/control.mjs";
 import { isRoleIdShape } from "../view-logic/role.mjs";
 import { venueConnectionView } from "../view-logic/discord.mjs";
 import { coughChipView } from "../view-logic/cough-chip.mjs";
+import { neutralView } from "../view-logic/neutral.mjs";
 
 /**
  * Current public identity is supplied by the server. The UI validates the
@@ -122,10 +123,12 @@ export function QuotaGauge({ view }) {
  * （coughChip = view-logic/cough-chip.mjs の状態・最後の咳から 8 秒で nowMs が消す）。札の置き場（.cough-slot）は
  * 札が無いときも同じ幅で残し、札の出入りで帯の並びが動かないようにする。文字と確率は札の title だけ。
  * @param {{ identity?: unknown; modelText?: string; soul?: string; ears?: string; compacting?: boolean; stream?: any; warnings?: any[]; quota?: any;
- *   coughChip?: any; killed?: boolean; killError?: string; nowMs: number; onKill?: () => void; onRevive?: () => void }} props
+ *   neutral?: any; coughChip?: any; killed?: boolean; killError?: string; nowMs: number; onKill?: () => void; onRevive?: () => void }} props
  */
-export function TopBar({ identity, modelText = "", soul, ears, compacting = false, stream = null, warnings, quota, coughChip = null, killed = false, killError = "", nowMs, onKill, onRevive }) {
+export function TopBar({ identity, modelText = "", soul, ears, compacting = false, stream = null, neutral = null, warnings, quota, coughChip = null, killed = false, killError = "", nowMs, onKill, onRevive }) {
   const pill = statusPillView(soul, ears, compacting, stream);
+  const name = identityDisplayName(identity);
+  const state = stream?.phase === "open" ? neutralView(neutral) : null;
   const cough = coughChipView(coughChip, nowMs);
   const connection = venueConnectionView(stream);
   const warn = warningsView(warnings, nowMs);
@@ -134,18 +137,32 @@ export function TopBar({ identity, modelText = "", soul, ears, compacting = fals
   const eleven = quotaGaugeView("ElevenLabs 月", quota && quota.elevenlabs);
   return html`
     <header class=${"top-bar" + (killView.killed ? " killing" : "")}>
-      <h1 class="top-name">${identityDisplayName(identity)}</h1>
-      ${modelText ? html`<span class="top-model">${modelText}</span>` : null}
-      <span class=${pill.className}><span class="pill-dot"></span>${pill.text}</span>
+      <div class="top-identity">
+        <h1 class="top-name" title=${name}>${name}</h1>
+        ${modelText ? html`<span class="top-model" title=${modelText}>${modelText}</span>` : null}
+      </div>
+      <span class=${pill.className} title="耳・声と処理の稼働状態"><span class="pill-dot"></span>${pill.text}</span>
       <span class="cough-slot">${cough ? html`<span class=${cough.className} title=${cough.title}>${cough.text}</span>` : null}</span>
+      <div class="neutral-slot">
+        ${killView.killed ? html`<span class=${killView.statusClassName}>${killView.statusText}</span>` : state && html`
+          <dl class="neutral-status" aria-label="今の状態">
+            <div><dt>注目先</dt><dd>${state.target}</dd></div>
+            <div><dt>集中度</dt><dd>${state.level}</dd></div>
+            <div><dt>会話</dt><dd>${state.role}</dd></div>
+            <div title="Player がこの状態を受け取ったかを示します。実際の仕草はログで確認できます。">
+              <dt>身体へ</dt><dd>${state.receipt}</dd>
+            </div>
+          </dl>`}
+      </div>
       ${connection ? html`<span class=${connection.className} title=${connection.title} role="status">${connection.text}</span>` : null}
-      ${killView.killed ? html`<span class=${killView.statusClassName}>${killView.statusText}</span>` : null}
-      <div class="top-warnings" role="status" aria-live="polite">
-        ${warn.items.map((w) => html`<span key=${w.key} class=${w.className} title=${w.title}>${w.text}</span>`)}
-        ${warn.moreText ? html`<span class="warn-chip more" title=${warn.moreTitle}>${warn.moreText}</span>` : null}
+      <div class="top-notices">
+        <div class="top-warnings" role="status" aria-live="polite">
+          ${warn.items.map((w) => html`<span key=${w.key} class=${w.className} title=${w.title}>${w.text}</span>`)}
+          ${warn.moreText ? html`<span class="warn-chip more" title=${warn.moreTitle}>${warn.moreText}</span>` : null}
+        </div>
+        ${killError ? html`<div class="err kill-error" role="alert" title=${killError}>${killError}</div>` : null}
       </div>
       <div class="top-right">
-        ${killError ? html`<span class="err kill-error">${killError}</span>` : null}
         <${QuotaGauge} view=${codex} />
         <${QuotaGauge} view=${eleven} />
         <button class=${killView.className} type="button"

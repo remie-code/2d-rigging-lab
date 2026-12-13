@@ -1,8 +1,10 @@
 import type { RuntimePlayerMappingSlot } from "../../preload/model-mapping-bridge-contract";
 import {
   runtimePlayerControlChannelSupportedKinds,
+  type NeutralRequest,
   type RuntimePlayerControlChannelResponseEnvelope
 } from "./contract/channel-protocol-contract";
+import { parseNeutralRequest } from "./channel-neutral-state";
 import {
   validateControlChannelIntentEnvelope,
   validateControlChannelIntentSet,
@@ -94,6 +96,7 @@ export type ControlChannelRequestDispatch =
       readonly speech?: ControlChannelSpeechWrite;
       readonly speechStream?: ControlChannelSpeechStreamWrite;
       readonly motion?: SpeechMotionRequest;
+      readonly neutral?: NeutralRequest;
     };
 
 export type DispatchControlChannelRequestInput = {
@@ -106,6 +109,7 @@ export type DispatchControlChannelRequestInput = {
   readonly getCurrentSlots: () => readonly RuntimePlayerMappingSlot[] | null;
   readonly getMotionParameters?: () => readonly RuntimePlayerMappingTarget[] | null;
   readonly speechMotionSnapshot?: SpeechMotionSnapshot;
+  readonly acceptsNeutral?: (request: NeutralRequest) => boolean;
   /** Wall-clock instant the request was received (overlay expiry anchor). */
   readonly receivedAtMs: number;
   /** Default TTL window applied when the intent omits `ttlMs` (C4 §4). */
@@ -137,7 +141,7 @@ export function dispatchControlChannelRequest(
     };
   }
 
-  if (!isSupportedKind(envelope.kind)) {
+  if (!isSupportedKind(envelope.kind) || (envelope.kind === "intent.neutral" && !input.acceptsNeutral)) {
     // Unknown kind: reject, but the connection stays open (§3.5).
     return {
       kind: "reply",
@@ -147,6 +151,20 @@ export function dispatchControlChannelRequest(
         message: `Unsupported request kind: ${envelope.kind}.`
       })
     };
+  }
+
+  if (envelope.kind === "intent.neutral") {
+    const neutral = parseNeutralRequest(envelope.payload);
+    if (!neutral || !input.acceptsNeutral?.(neutral)) {
+      return {
+        kind: "reply",
+        reply: createControlChannelRejectedResponse({
+          replyTo: envelope.id, code: "invalidPayload",
+          message: neutral ? "Retired neutral generation." : "Invalid neutral context."
+        })
+      };
+    }
+    return { kind: "reply", reply: createControlChannelAcceptedResponse(envelope.id), neutral };
   }
 
   if (envelope.kind === "intent.motion") {

@@ -1,168 +1,208 @@
 import { speechMotionStageRanges, type MotionClip, type MotionStageChannel, type MotionTrack } from "./speech-motion-assets";
 import type { RuntimePlayerMappingTarget } from "../../preload/model-mapping-bridge-contract";
+import { MotionLane } from "./motion-lane";
+import {
+  blendMotion, firstTurn, MotionHistory, reservedForLipSync, semanticAxis, SPEECH_MOTION_ENTRY_MS, SPEECH_MOTION_MAX_OPEN_HOLD_MS,
+  SPEECH_MOTION_RELEASE_MS, type NeutralMotion
+} from "./motion-transition";
 
-export const SPEECH_MOTION_ENTRY_MS = 180;
-export const SPEECH_MOTION_RELEASE_MS = 400;
-export const SPEECH_MOTION_MAX_OPEN_HOLD_MS = 30_000;
-
-export function blendMotion(from: number, to: number, fraction: number): number {
-  const t = Math.max(0, Math.min(1, fraction));
-  const eased = t * t * t * (t * (t * 6 - 15) + 10);
-  return from + (to - from) * eased;
-}
-
-export function sampleMotionTrack(points: MotionTrack, elapsed: number, linear = false): number {
-  let [fromTime, from] = points[0]!;
-  for (let index = 1; index < points.length; index += 1) {
-    const [toTime, to] = points[index]!;
-    if (elapsed <= toTime) {
-      const fraction = (elapsed - fromTime) / (toTime - fromTime);
-      return linear ? from + (to - from) * Math.max(0, fraction) : blendMotion(from, to, fraction);
-    }
-    fromTime = toTime;
-    from = to;
-  }
-  return from;
-}
+export {
+  blendMotion, sampleMotionTrack, SPEECH_MOTION_ENTRY_MS, SPEECH_MOTION_MAX_OPEN_HOLD_MS, SPEECH_MOTION_RELEASE_MS,
+  type NeutralMotion
+} from "./motion-transition";
 
 type Pose = Record<string, number>;
-type Channel = {
-  readonly at: number;
-  readonly points: MotionTrack;
-  readonly from: number;
-  readonly defaultValue: number;
-  readonly entry: MotionClip["entry"] | "fixed";
-  readonly linear?: boolean;
-  readonly entryMs?: number;
-  readonly range?: Pick<RuntimePlayerMappingTarget, "min" | "max">;
-  readonly animationEnd: number;
-  releaseAt: number;
-  readonly holdAfterEnd?: number;
-};
-type Release = { readonly at: number; readonly from: number; readonly defaultValue: number };
-type Motion = Channel | Release;
+type Stage = Partial<Record<MotionStageChannel, number>>;
+const stageChannels = ["y", "scale", "horizontal", "depth"] as const;
+
+function gazeVisibility(left: number | undefined, right: number | undefined): number {
+  const open = Math.max(left ?? right ?? 1, right ?? left ?? 1);
+  return blendMotion(0, 1, (open - 0.04) / 0.31);
+}
 
 export class SpeechMotionPlayback {
-  readonly #parameters = new Map<string, Motion>();
-  readonly #stage = new Map<MotionStageChannel, Motion>();
+  readonly #parameters = new Map<string, MotionLane>();
+  readonly #stage = new Map<MotionStageChannel, MotionLane>();
+  readonly #history = new MotionHistory<Pose>();
+  readonly #stageHistory = new Map<MotionStageChannel, MotionHistory<number>>();
+  readonly #eyes = new Map<string, string>();
   #parameterBase: Pose = {};
-  #stageBase: Partial<Record<MotionStageChannel, number>> = {};
+  #stageBase: Stage = {};
+  #neutralUntil = -Infinity;
 
   start(clip: MotionClip, now: number, parameters: readonly RuntimePlayerMappingTarget[]): void {
+    this.#start(clip, now, parameters);
+  }
+
+  /** Explicit transition. Autonomous selection must defer to isSpeechMotionActive. */
+  startNeutral(motion: NeutralMotion, now: number, parameters: readonly RuntimePlayerMappingTarget[]): void {
+    this.#start(motion.clip, now, parameters, motion);
+  }
+
+  isSpeechMotionActive(now: number): boolean {
+    for (const lane of this.#parameters.values()) if (lane.active(now)) return true;
+    for (const lane of this.#stage.values()) if (lane.active(now)) return true;
+    return false;
+  }
+
+  /** The motion and any authored hold; excludes the resting pose and release. */
+  isNeutralMotionActive(now: number): boolean {
+    return now < this.#neutralUntil;
+  }
+
+  #start(clip: MotionClip, now: number, parameters: readonly RuntimePlayerMappingTarget[], neutral?: NeutralMotion): void {
+    const kind = neutral?.mode ?? "speech";
     const leadIn = clip.entry === "lead-in" ? SPEECH_MOTION_ENTRY_MS : 0;
     const animationEnd = now + leadIn + clip.durationMs;
-    const holdAfterEnd = clip.hold?.untilSpeechEnd ? clip.hold.ms : undefined;
+    const holdAfterEnd = !neutral && clip.hold?.untilSpeechEnd ? clip.hold.ms : undefined;
     const releaseAt = animationEnd + (holdAfterEnd === undefined ? clip.hold?.ms ?? 0 : SPEECH_MOTION_MAX_OPEN_HOLD_MS);
-    for (const [id, points] of Object.entries(clip.tracks ?? {})) {
-      const parameter = parameters.find(({ parameterId }) => parameterId === id);
-      const defaultValue = parameter?.default ?? clip.defaults?.[id] ?? 0;
-      const base = this.#parameterBase[id] ?? defaultValue;
-      this.#parameters.set(id, {
-        at: now, points, defaultValue, entry: clip.entry, animationEnd, releaseAt,
-        from: this.#sample(this.#parameters, id, now, base) ?? base,
-        ...(holdAfterEnd === undefined ? {} : { holdAfterEnd }),
-        ...(parameter ? { range: parameter } : {})
-      });
+    this.#neutralUntil = neutral ? releaseAt : -Infinity;
+    for (const [id, lane] of this.#parameters) lane.interrupt(now, this.#parameterBase[id] ?? lane.rest);
+    for (const [id, lane] of this.#stage) lane.interrupt(now, this.#stageBase[id] ?? lane.rest);
+
+    // Model-bound clips use the model's semantic axes and safe operating ranges.
+    // An unbound speech clip remains an authored-track preview.
+    const bound = !!neutral || parameters.length > 0;
+    const targets = new Map(parameters.map(target => [target.parameterId, target]));
+    const axisFor = (id: string) => semanticAxis(id, targets.get(id));
+    const tracks = Object.entries(clip.tracks ?? {});
+    const yaw = tracks.find(([id]) => axisFor(id) === "face.angle.x");
+    let turn: ReturnType<typeof firstTurn> | undefined;
+    if (yaw && bound && neutral?.axes?.[yaw[0]] !== "relative" && clip.entry === "preserve-clock") {
+      const [id, points] = yaw;
+      const base = this.#parameterBase[id] ?? targets.get(id)?.default ?? clip.defaults?.[id] ?? 0;
+      turn = firstTurn(points, this.#parameters.get(id)?.sample(now, base) ?? base);
     }
-    for (const [id, value] of Object.entries(clip.fixed ?? {})) {
-      this.#parameters.set(id, {
-        at: now, points: [[0, value]], from: value,
-        defaultValue: parameters.find(({ parameterId }) => parameterId === id)?.default ?? clip.defaults?.[id] ?? 0,
-        entry: "fixed", animationEnd, releaseAt, ...(holdAfterEnd === undefined ? {} : { holdAfterEnd })
-      });
+    if (bound) {
+      for (const id of [...targets.keys(), ...Object.keys(clip.tracks ?? {}), ...Object.keys(clip.fixed ?? {})]) {
+        const axis = axisFor(id);
+        if (axis.startsWith("eye.") || axis.startsWith("eyeball.")) this.#eyes.set(axis, id);
+      }
     }
-    for (const id of ["y", "scale", "horizontal", "depth"] as const) {
+    // A fixed lid can open immediately. Preserve the gaze that was visible
+    // before that change, not a hidden key underneath the closed eyelids.
+    const left = this.#eyes.get("eye.left.open") ?? "param_eye_left_open";
+    const right = this.#eyes.get("eye.right.open") ?? "param_eye_right_open";
+    const lid = (id: string) => this.#parameters.get(id)?.sample(now, this.#parameterBase[id] ?? 1) ?? this.#parameterBase[id];
+    const beforeLeft = lid(left);
+    const beforeRight = lid(right);
+    const before = gazeVisibility(beforeLeft, beforeRight);
+    const after = gazeVisibility(clip.fixed?.[left] ?? beforeLeft, clip.fixed?.[right] ?? beforeRight);
+    if (after > before) {
+      for (const key of ["eyeball.x", "eyeball.y"]) {
+        const id = this.#eyes.get(key);
+        const lane = id && this.#parameters.get(id);
+        if (id && lane) lane.resumeVisibleGaze(now, this.#parameterBase[id] ?? lane.rest, before / after);
+      }
+    }
+    const addParameter = (id: string, points: MotionTrack, fixed: boolean) => {
+      const target = targets.get(id);
+      const axis = bound ? axisFor(id) : "";
+      if (reservedForLipSync(id, axis)) return;
+      const rest = target?.default ?? clip.defaults?.[id] ?? 0;
+      const lane = this.#parameters.get(id) ?? new MotionLane();
+      const posture = !fixed && !axis.startsWith("eye.") && !axis.startsWith("brow.") &&
+        (axis.startsWith("face.angle.") || axis.startsWith("body.angle.") ||
+          axis.startsWith("eyeball.") || neutral?.axes?.[id] !== undefined);
+      lane.start(now, {
+        kind, axis, points, rest, range: target, base: this.#parameterBase[id] ?? rest, turn,
+        neutral: !!neutral, mode: neutral?.axes?.[id], entry: fixed ? "fixed" : clip.entry,
+        entryMs: Math.min(SPEECH_MOTION_RELEASE_MS, clip.durationMs), linear: false,
+        animationEnd, releaseAt: kind === "sustained" && posture ? Infinity : releaseAt, holdAfterEnd,
+        velocity: value => bound ? this.#history.velocity(now, value, pose => pose[id]) : 0
+      });
+      this.#parameters.set(id, lane);
+    };
+    for (const [id, points] of tracks) addParameter(id, points, false);
+    for (const [id, value] of Object.entries(clip.fixed ?? {})) addParameter(id, [[0, value]], true);
+
+    for (const id of stageChannels) {
       const points = clip.stage?.[id];
       if (!points) continue;
-      const defaultValue = id === "scale" ? 1 : 0;
-      const base = this.#stageBase[id] ?? defaultValue;
+      const rest = id === "scale" ? 1 : 0;
       const entry = id === "y" && clip.stageYLeadIn ? "lead-in" : clip.entry;
-      // Explicit Stage tracks end at their last key. A single key holds for the clip duration.
+      // Explicit speech Y/scale end at the last key, independently of voice.
+      const explicit = id === "y" || id === "scale";
       const trackEnd = points.length === 1 ? clip.durationMs : points.at(-1)![0];
-      const end = id === "y" || id === "scale"
-        ? now + (entry === "lead-in" ? SPEECH_MOTION_ENTRY_MS : 0) + trackEnd
-        : animationEnd;
-      this.#stage.set(id, {
-        at: now, points, defaultValue, entry, animationEnd: end,
-        range: speechMotionStageRanges[id],
-        releaseAt: id === "y" || id === "scale" ? end : releaseAt,
-        ...(id === "scale" && clip.stageScaleLinear ? { linear: true } : {}),
-        ...(id === "scale" && clip.stageScaleEntryMs !== undefined ? { entryMs: clip.stageScaleEntryMs } : {}),
-        ...(id !== "y" && id !== "scale" && holdAfterEnd !== undefined ? { holdAfterEnd } : {}),
-        from: this.#sample(this.#stage, id, now, base) ?? base
+      const end = now + (entry === "lead-in" ? SPEECH_MOTION_ENTRY_MS : 0) + (explicit ? trackEnd : clip.durationMs);
+      const until = neutral ? Math.max(end, releaseAt) : explicit ? end : releaseAt;
+      if (neutral) this.#neutralUntil = Math.max(this.#neutralUntil, until);
+      const lane = this.#stage.get(id) ?? new MotionLane();
+      lane.start(now, {
+        kind, axis: bound ? "stage." + id : "", points, rest, entry, base: this.#stageBase[id] ?? rest,
+        neutral: !!neutral, mode: neutral?.stageAxes?.[id], range: speechMotionStageRanges[id], turn: undefined,
+        linear: id === "scale" && !!clip.stageScaleLinear,
+        entryMs: Math.min(id === "scale" ? clip.stageScaleEntryMs ?? SPEECH_MOTION_RELEASE_MS : SPEECH_MOTION_RELEASE_MS, end - now),
+        animationEnd: end, releaseAt: kind === "sustained" ? Infinity : until,
+        holdAfterEnd: explicit ? undefined : holdAfterEnd,
+        velocity: value => bound ? this.#stageHistory.get(id)?.velocity(now, value, v => v) ?? 0 : 0
       });
+      this.#stage.set(id, lane);
     }
   }
 
   end(now: number): void {
-    for (const motion of [...this.#parameters.values(), ...this.#stage.values()]) {
-      if ("holdAfterEnd" in motion && motion.holdAfterEnd !== undefined && now < motion.releaseAt) {
-        motion.releaseAt = Math.min(motion.releaseAt, Math.max(now, motion.animationEnd) + motion.holdAfterEnd);
-      }
-    }
+    for (const lane of this.#parameters.values()) lane.end(now);
+    for (const lane of this.#stage.values()) lane.end(now);
   }
 
   release(now: number): void {
-    this.#release(this.#parameters, now, this.#parameterBase);
-    this.#release(this.#stage, now, this.#stageBase);
+    this.#release(now, false);
   }
 
-  #release<K extends string>(motions: Map<K, Motion>, now: number, base: Partial<Record<K, number>>): void {
-    for (const [id, motion] of motions) {
-      if (!("points" in motion) || now >= motion.releaseAt) continue;
-      const target = base[id] ?? motion.defaultValue;
-      const from = this.#sample(motions, id, now, target) ?? target;
-      motions.set(id, { at: now, from, defaultValue: motion.defaultValue });
-    }
+  releaseNeutral(now: number): void {
+    this.#neutralUntil = -Infinity;
+    this.#release(now, true);
+  }
+
+  #release(now: number, neutral: boolean): void {
+    for (const [id, lane] of this.#parameters) lane.release(now, this.#parameterBase[id] ?? lane.rest, neutral);
+    for (const [id, lane] of this.#stage) lane.release(now, this.#stageBase[id] ?? lane.rest, neutral);
   }
 
   parameters(now: number, base: Pose): Pose {
     this.#parameterBase = base;
-    if (!this.#parameters.size) return base;
-    const values = { ...base };
-    for (const [id, motion] of this.#parameters) {
-      const value = this.#sample(this.#parameters, id, now, base[id] ?? motion.defaultValue);
+    const values = this.#parameters.size ? { ...base } : base;
+    for (const [id, lane] of this.#parameters) {
+      const value = lane.sample(now, base[id] ?? lane.rest);
       if (value !== undefined) values[id] = value;
+      if (lane.empty) this.#parameters.delete(id);
     }
+    // Gate owned gaze after composing both lids; unowned physiology is untouched.
+    const left = this.#eyes.get("eye.left.open") ?? "param_eye_left_open";
+    const right = this.#eyes.get("eye.right.open") ?? "param_eye_right_open";
+    const visible = gazeVisibility(values[left], values[right]);
+    if (visible < 1) {
+      for (const key of ["eyeball.x", "eyeball.y"]) {
+        const id = this.#eyes.get(key);
+        const lane = id && this.#parameters.get(id);
+        if (id && lane) values[id] = lane.rest + (values[id]! - lane.rest) * visible;
+      }
+    }
+    this.#history.record(now, values);
     return values;
   }
 
   stage(now: number, id: MotionStageChannel, base: number | null): number | undefined {
-    this.#stageBase[id] = base ?? 0;
-    return this.#sample(this.#stage, id, now, this.#stageBase[id]);
-  }
-
-  #sample<K>(motions: Map<K, Motion>, id: K, now: number, base: number): number | undefined {
-    const motion = motions.get(id);
-    if (!motion) return undefined;
-    const { from, at } = motion;
-    if ("points" in motion && now < motion.releaseAt) {
-      const elapsed = Math.max(0, now - at);
-      const start = motion.points[0]![1];
-      if (motion.entry === "fixed") return start;
-      if (motion.entry === "lead-in") {
-        return elapsed < SPEECH_MOTION_ENTRY_MS
-          ? blendMotion(from, start, elapsed / SPEECH_MOTION_ENTRY_MS)
-          : sampleMotionTrack(motion.points, elapsed - SPEECH_MOTION_ENTRY_MS, motion.linear);
-      }
-      const entryMs = Math.min(motion.entryMs ?? SPEECH_MOTION_RELEASE_MS, motion.animationEnd - at);
-      const correction = entryMs > 0 ? blendMotion(from - start, 0, elapsed / entryMs) : 0;
-      const value = sampleMotionTrack(motion.points, elapsed, motion.linear) + correction;
-      return motion.range ? Math.min(motion.range.max, Math.max(motion.range.min, value)) : value;
-    }
-    const releaseAt = "points" in motion ? motion.releaseAt : at;
-    if (now >= releaseAt + SPEECH_MOTION_RELEASE_MS) {
-      motions.delete(id);
-      return undefined;
-    }
-    const final = "points" in motion ? motion.points.at(-1)![1] : from;
-    return blendMotion(final, base, (now - releaseAt) / SPEECH_MOTION_RELEASE_MS);
+    const rest = base ?? (id === "scale" ? 1 : 0);
+    this.#stageBase[id] = rest;
+    const lane = this.#stage.get(id);
+    const value = lane?.sample(now, rest);
+    if (lane?.empty) this.#stage.delete(id);
+    const history = this.#stageHistory.get(id) ?? new MotionHistory<number>();
+    history.record(now, value ?? rest);
+    this.#stageHistory.set(id, history);
+    return value;
   }
 
   clear(): void {
     this.#parameters.clear();
     this.#stage.clear();
+    this.#eyes.clear();
+    this.#history.clear();
+    this.#stageHistory.clear();
     this.#parameterBase = {};
     this.#stageBase = {};
+    this.#neutralUntil = -Infinity;
   }
 }

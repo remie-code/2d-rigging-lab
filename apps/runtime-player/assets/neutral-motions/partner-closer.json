@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "id": "partner-closer",
+  "description": "身体を相方の方へ傾け、少し身を乗り出す。目だけを一度動かして聞き続ける。",
+  "mode": "sustained",
+  "weight": 0.82,
+  "cooldownMs": 12000,
+  "when": {
+    "attention": [
+      "partner"
+    ]
+  },
+  "multipliers": {
+    "participation": {
+      "listening": 1.75,
+      "speaking": 0.55
+    },
+    "focus": {
+      "focused": 1.25,
+      "relaxed": 0.66
+    }
+  },
+  "axes": {
+    "param_face_angle_x": "target",
+    "param_face_angle_y": "target",
+    "param_face_angle_z": "target",
+    "param_body_angle_x": "target",
+    "param_body_angle_z": "target",
+    "param_eyeball_y": "target"
+  },
+  "stageAxes": {
+    "y": "target",
+    "scale": "relative"
+  },
+  "clip": {
+    "entry": "preserve-clock",
+    "durationMs": 5100,
+    "tracks": {
+      "param_face_angle_x": [[0, 0], [1360, -22.46], [3400, -21.9], [5100, -21.63]],
+      "param_face_angle_y": [[0, 0], [1100, -0.74], [2600, -0.34], [4010, -0.91], [4960, -1.03]],
+      "param_face_angle_z": [[0, 0], [1600, -8.39], [3100, -7.46], [5000, -7.66]],
+      "param_body_angle_x": [[0, 0], [1740, -6.74], [4860, -6.37]],
+      "param_body_angle_z": [[0, 0], [1970, -3.56], [4800, -3.42]],
+      "param_eyeball_x": [[0, 0], [180, -0.38], [1380, -0.14], [2810, -0.12], [3020, -0.05], [4190, -0.06], [4370, -0.17]],
+      "param_eyeball_y": [[0, 0], [200, -0.07], [2780, -0.055], [2980, 0.07], [4420, 0.035]]
+    },
+    "stage": {
+      "y": [[0, 0], [1680, 4.86], [4510, 3.43], [4980, 4.38]],
+      "scale": [[0, 1], [1990, 1.036], [4590, 1.031]]
+    }
+  }
+}

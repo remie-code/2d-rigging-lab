@@ -216,6 +216,7 @@ export function App(props) {
   const [glance, setGlance] = useState(emptyGlance);
   // ── 上の帯の計器（snapshot + SSE quota / warnings）と遅延のしきい値（snapshot） ──
   const [quota, setQuota] = useState(/** @type {any} */ (null));
+  const [neutral, setNeutral] = useState(/** @type {any} */ (null));
   const [warnings, setWarnings] = useState(/** @type {any[]} */ ([]));
   const [latencyThresholds, setLatencyThresholds] = useState(/** @type {any} */ (DEFAULT_LATENCY_THRESHOLDS));
   const [killError, setKillError] = useState("");
@@ -287,6 +288,8 @@ export function App(props) {
   const applyNonFeedSseEvent = (eventName, d, nowMs) => {
     switch (eventName) {
       case "state": //   :816
+        // POST の応答が遅れても、受理表示は最新の SSE から巻き戻さない。
+        setNeutral(d?.neutral ?? null);
         applyStateRef.current(d);
         return;
       case "discard": // :825-829 カウンタ（ゴースト行は feed 側）+ reason "cough" は上の帯の札（期限切れなら ×1 から）
@@ -325,6 +328,7 @@ export function App(props) {
     const subscribe = () => {
       const ES = props.eventSourceImpl || globalThis.EventSource;
       const source = new ES("/api/events");
+      source.onerror = () => { if (!cancelled) setNeutral(null); };
       for (const name of SSE_EVENT_NAMES) {
         source.addEventListener(name, (/** @type {{ data: string }} */ ev) => {
           if (cancelled) return;
@@ -346,6 +350,7 @@ export function App(props) {
         setFeed(feedFromHistory(s.transcripts || [], now())); // 履歴復元（latency 無し・:902）
         // 会話とコメント（範囲・遅延は復元しない）。場の状態も覚える（このあとの SSE state で新しい場が開いたと分かるように・Domain M）。
         setGlance(glanceFromHistory(s.transcripts || [], now(), s.stream));
+        setNeutral(s.neutral ?? null);
         applyStateRef.current(s);
       })
       .catch(() => {
@@ -538,6 +543,7 @@ export function App(props) {
         ears=${ears}
         compacting=${compacting}
         stream=${settings.stream}
+        neutral=${neutral}
         warnings=${warnings}
         quota=${quota}
         coughChip=${coughChip}

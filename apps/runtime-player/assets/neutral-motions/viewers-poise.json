@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "id": "viewers-poise",
+  "description": "上を見たまま、少し背を引いて落ち着く。表情の後の傾きはそのままにする。",
+  "mode": "sustained",
+  "weight": 0.83,
+  "cooldownMs": 0,
+  "when": {
+    "attention": [
+      "viewers"
+    ]
+  },
+  "multipliers": {
+    "focus": {
+      "relaxed": 1.6
+    }
+  },
+  "axes": {
+    "param_face_angle_x": "target",
+    "param_face_angle_y": "target",
+    "param_face_angle_z": "relative",
+    "param_body_angle_x": "target",
+    "param_body_angle_z": "target",
+    "param_eyeball_x": "target",
+    "param_eyeball_y": "target"
+  },
+  "stageAxes": {
+    "y": "target",
+    "scale": "relative"
+  },
+  "clip": {
+    "entry": "preserve-clock",
+    "durationMs": 4010,
+    "tracks": {
+      "param_face_angle_x": [[0, 0], [1370, -0.4], [2250, -0.66], [3680, -1.1]],
+      "param_face_angle_y": [[0, 0], [1190, 8.4], [1760, 8.0], [3020, 6.35], [3960, 6.82]],
+      "param_face_angle_z": [[0, 0], [1270, -1.5], [2430, -0.92], [3800, -1.21]],
+      "param_body_angle_x": [[0, 0], [1880, -0.78], [3290, -0.61]],
+      "param_body_angle_z": [[0, 0], [1510, -0.4], [2440, -0.19], [3800, -0.35]],
+      "param_eyeball_x": [[0, 0], [260, 0.01], [1730, -0.02], [1950, -0.17], [3370, -0.07]],
+      "param_eyeball_y": [[0, 0], [270, 0.38], [1310, 0.15], [2090, 0.22], [3640, 0.16]]
+    },
+    "stage": {
+      "y": [[0, 0], [1270, -5.2], [1990, -3.8], [3220, -0.8], [4010, -1.5]],
+      "scale": [[0, 1], [1720, 0.986], [2730, 0.99], [3890, 0.988]]
+    }
+  }
+}

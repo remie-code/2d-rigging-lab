@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "id": "look-up",
+  "description": "目がふと上に行き、顎が少しついていく。先に視線が下り、ゆっくり首が戻る。",
+  "mode": "temporary",
+  "weight": 0.87,
+  "cooldownMs": 42000,
+  "when": {
+    "attention": [
+      "game",
+      "partner",
+      "none"
+    ],
+    "focus": [
+      "normal",
+      "relaxed"
+    ]
+  },
+  "multipliers": {
+    "attention": {
+      "partner": 0.54
+    },
+    "focus": {
+      "relaxed": 1.35
+    }
+  },
+  "axes": {
+    "param_eyeball_x": "relative",
+    "param_eyeball_y": "relative",
+    "param_face_angle_x": "relative",
+    "param_face_angle_y": "relative",
+    "param_face_angle_z": "relative"
+  },
+  "stageAxes": {
+    "y": "relative"
+  },
+  "clip": {
+    "entry": "preserve-clock",
+    "durationMs": 3520,
+    "tracks": {
+      "param_eyeball_x": [[0, 0], [210, 0.32], [510, 0.29], [1240, 0.11], [1830, 0.09], [2060, -0.11], [2940, 0.0]],
+      "param_eyeball_y": [[0, 0], [190, 0.48], [490, 0.43], [1180, 0.21], [1810, 0.19], [2020, -0.11], [2780, 0.0]],
+      "param_face_angle_x": [[0, 0], [710, 3.69], [1470, 4.05], [1890, 3.76], [2770, -0.39], [3350, 0.0]],
+      "param_face_angle_y": [[0, 0], [870, 5.95], [1370, 5.38], [1910, 5.1], [2760, -0.84], [3340, 0.0]],
+      "param_face_angle_z": [[0, 0], [1170, -2.33], [1960, -2.05], [3160, 0.0]],
+      "param_brow_left_y": [[0, 0], [590, 0.11], [2010, 0.02], [3010, 0.0]],
+      "param_brow_right_y": [[0, 0], [390, 0.073], [1770, 0.01], [2870, 0.0]]
+    },
+    "stage": {
+      "y": [[0, 0], [930, -3.19], [1830, -2.7], [2710, 0.73], [3520, 0.0]]
+    }
+  }
+}

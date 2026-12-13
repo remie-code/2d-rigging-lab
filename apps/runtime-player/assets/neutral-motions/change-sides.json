@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "id": "change-sides",
+  "description": "一度目を閉じて背中を伸ばし、反対側に身体を預け直す。",
+  "mode": "sustained",
+  "weight": 0.72,
+  "cooldownMs": 65000,
+  "when": {
+    "attention": [
+      "none",
+      "game"
+    ],
+    "focus": [
+      "relaxed"
+    ],
+    "participation": [
+      "neither"
+    ]
+  },
+  "multipliers": {
+    "attention": {
+      "game": 0.6
+    }
+  },
+  "axes": {
+    "param_face_angle_x": "target",
+    "param_face_angle_y": "target",
+    "param_face_angle_z": "target",
+    "param_body_angle_x": "target",
+    "param_body_angle_z": "target",
+    "param_eyeball_x": "target",
+    "param_eyeball_y": "target"
+  },
+  "stageAxes": {
+    "y": "target",
+    "scale": "relative"
+  },
+  "clip": {
+    "entry": "preserve-clock",
+    "durationMs": 5730,
+    "tracks": {
+      "param_face_angle_x": [[0, 0], [1490, -5.57], [2250, -6.26], [3440, -4.96], [4340, -4.78], [5620, -5.1]],
+      "param_face_angle_y": [[0, 0], [1160, 9.32], [1610, 9.83], [2330, 6.24], [3250, -0.7], [3870, -0.39], [5670, -0.93]],
+      "param_face_angle_z": [[0, 0], [1890, -9.37], [2640, -10.07], [3930, -6.72], [4840, -7.26], [5730, -5.77]],
+      "param_body_angle_x": [[0, 0], [1320, -1.76], [2610, -3.42], [3930, -2.99], [5670, -3.07]],
+      "param_body_angle_z": [[0, 0], [2210, -3.96], [3350, -3.55], [4940, -3.62]],
+      "param_eyeball_x": [[0, 0], [300, -0.09], [1900, -0.12], [3180, 0.09], [5520, 0.06]],
+      "param_eyeball_y": [[0, 0], [410, 0.15], [1490, 0.12], [2180, 0.035], [3510, -0.07], [5540, -0.1]],
+      "param_eye_left_open": [[0, 1], [460, 1.0], [640, 0.03], [780, 0.0], [1130, 0.93], [1320, 1.0]],
+      "param_brow_left_y": [[0, 0], [1160, 0.12], [3840, -0.025], [5100, 0.0]],
+      "param_brow_right_y": [[0, 0], [1280, 0.095], [3540, -0.015], [4880, 0.0]],
+      "param_eye_right_open": [[0, 1], [460, 1.0], [640, 0.03], [780, 0.0], [1130, 0.93], [1320, 1.0]]
+    },
+    "defaults": {
+      "param_eye_left_open": 1,
+      "param_eye_right_open": 1
+    },
+    "stage": {
+      "y": [[0, 0], [1280, -11.16], [1750, -10.28], [3400, 6.1], [4210, 4.47], [5400, 5.26]],
+      "scale": [[0, 1], [1470, 0.961], [2130, 0.964], [3880, 0.985], [5540, 0.982]]
+    }
+  }
+}

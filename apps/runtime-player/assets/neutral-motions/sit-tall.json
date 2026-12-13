@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "id": "sit-tall",
+  "description": "視線を前に据え、背筋を伸ばして重心を反対へ預ける。",
+  "mode": "sustained",
+  "weight": 0.78,
+  "cooldownMs": 0,
+  "when": {
+    "attention": [
+      "game",
+      "none"
+    ]
+  },
+  "multipliers": {
+    "focus": {
+      "focused": 0.68,
+      "relaxed": 1.1
+    }
+  },
+  "axes": {
+    "param_face_angle_x": "target",
+    "param_face_angle_y": "target",
+    "param_face_angle_z": "target",
+    "param_body_angle_x": "target",
+    "param_body_angle_z": "target",
+    "param_eyeball_x": "target",
+    "param_eyeball_y": "target"
+  },
+  "stageAxes": {
+    "y": "target",
+    "scale": "relative"
+  },
+  "clip": {
+    "entry": "preserve-clock",
+    "durationMs": 4590,
+    "tracks": {
+      "param_face_angle_x": [[0, 0], [1030, 2.2], [2320, 1.42], [4390, 1.52]],
+      "param_face_angle_y": [[0, 0], [910, 2.45], [1340, 2.67], [2220, -1.05], [2950, -0.58], [4380, -0.82]],
+      "param_face_angle_z": [[0, 0], [1470, 2.56], [2300, 1.18], [3520, 1.63], [4590, 1.39]],
+      "param_body_angle_x": [[0, 0], [1720, 1.92], [2650, 1.37], [4360, 1.52]],
+      "param_body_angle_z": [[0, 0], [1660, 1.89], [2720, 1.15], [4100, 1.27]],
+      "param_eyeball_x": [[0, 0], [250, -0.04], [1700, -0.075], [2510, 0.12], [4380, 0.045]],
+      "param_eyeball_y": [[0, 0], [390, 0.06], [1620, -0.01], [2010, -0.13], [3760, -0.08]]
+    },
+    "stage": {
+      "y": [[0, 0], [1040, -7.9], [1400, -7.2], [2440, 0.4], [3570, -0.62], [4520, -0.15]],
+      "scale": [[0, 1], [1390, 0.984], [2660, 1.001], [4350, 1.0]]
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "id": "test-settle",
+  "description": "試験用。相方へ少し向いた姿勢に落ち着く。",
+  "mode": "sustained",
+  "weight": 2,
+  "cooldownMs": 12000,
+  "when": {
+    "attention": ["partner", "none"],
+    "participation": ["listening", "neither"]
+  },
+  "multipliers": {
+    "attention": { "partner": 2 },
+    "focus": { "focused": 0.25, "relaxed": 1.5 },
+    "participation": { "listening": 1.5 }
+  },
+  "axes": { "param_face_angle_x": "target", "param_body_angle_x": "target" },
+  "stageAxes": { "y": "target" },
+  "clip": {
+    "entry": "preserve-clock",
+    "durationMs": 1300,
+    "tracks": {
+      "param_face_angle_x": [[0, 0], [800, -8], [1300, -7]],
+      "param_body_angle_x": [[0, 0], [1300, -3]]
+    },
+    "stage": { "y": [[0, 0], [1300, 2]] }
+  }
+}

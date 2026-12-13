@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "id": "test-glance",
+  "description": "試験用。目を少し上げ、顎と一緒に戻す。",
+  "mode": "temporary",
+  "weight": 1,
+  "cooldownMs": 5000,
+  "multipliers": { "focus": { "focused": 0, "relaxed": 2 } },
+  "axes": { "param_eyeball_y": "target", "param_face_angle_y": "relative" },
+  "stageAxes": { "scale": "relative" },
+  "clip": {
+    "entry": "preserve-clock",
+    "durationMs": 950,
+    "tracks": {
+      "param_eyeball_y": [[0, 0], [210, 0.3], [640, 0.25], [850, 0]],
+      "param_face_angle_y": [[0, 0], [430, 2], [950, 0]]
+    },
+    "stage": { "scale": [[0, 1], [530, 1.002], [950, 1]] }
+  }
+}

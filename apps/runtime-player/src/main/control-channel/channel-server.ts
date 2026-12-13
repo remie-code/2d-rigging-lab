@@ -12,6 +12,7 @@ import {
   type RuntimePlayerControlChannelRejectionCode
 } from "./contract/channel-protocol-contract";
 import { dispatchControlChannelRequest } from "./channel-request-dispatch";
+import type { NeutralChannelState } from "./channel-neutral-state";
 import { createControlChannelServerHello } from "./channel-protocol-messages";
 import type { RuntimePlayerControlChannelOverlayStore } from "./control-channel-overlay-store";
 import { RUNTIME_PLAYER_SPEECH_MOUTH_OPEN_SLOT } from "./speech-timeline-state";
@@ -109,6 +110,7 @@ export type RuntimePlayerControlChannelServerOptions = {
   readonly getCurrentSlots?: () => readonly RuntimePlayerMappingSlot[] | null;
   readonly getMotionParameters?: () => readonly RuntimePlayerMappingTarget[] | null;
   readonly speechMotionSnapshot?: SpeechMotionSnapshot;
+  readonly neutral?: NeutralChannelState;
   readonly defaultWindowMs?: number;
   readonly nowMs?: () => number;
   /** Passive local diagnostics only; absent in focused legacy tests. */
@@ -120,6 +122,7 @@ export type RuntimePlayerControlChannelServerOptions = {
 const WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 export class RuntimePlayerControlChannelServer {
+  readonly neutral: NeutralChannelState | undefined;
   readonly #token: string;
   readonly #port: number;
   readonly #overlayStore: RuntimePlayerControlChannelOverlayStore;
@@ -150,6 +153,7 @@ export class RuntimePlayerControlChannelServer {
     this.#getCurrentSlots = options.getCurrentSlots ?? (() => null);
     this.#getMotionParameters = options.getMotionParameters ?? (() => null);
     this.#speechMotionSnapshot = options.speechMotionSnapshot;
+    this.neutral = options.neutral;
     this.#defaultWindowMs =
       options.defaultWindowMs ?? runtimePlayerControlChannelDefaultWindowMs;
     this.#nowMs = options.nowMs ?? (() => Date.now());
@@ -226,6 +230,7 @@ export class RuntimePlayerControlChannelServer {
       connection.close();
     }
     this.#connections.clear();
+    this.neutral?.disconnect();
     // C5 Domain A: ease every slot to the living base over the universal release
     // instead of an immediate snap (§2.3). The heart keeps ticking through the close,
     // so the体 solves smoothly back to呼吸.
@@ -317,7 +322,7 @@ export class RuntimePlayerControlChannelServer {
     });
     this.#connections.add(connection);
     connection.send(createControlChannelServerHello(
-      this.#speechMotionSnapshot?.catalog
+      this.#speechMotionSnapshot?.catalog, this.neutral !== undefined
     ));
     this.#diagnosticSink.record({
       event: "connection.connected",
@@ -336,11 +341,15 @@ export class RuntimePlayerControlChannelServer {
       readonly connectionGeneration: number;
     }
   ): void {
+    const neutral = this.neutral;
     const dispatch = dispatchControlChannelRequest({
       text,
       accepting: this.#server !== null,
       getCurrentSlots: this.#getCurrentSlots,
       getMotionParameters: this.#getMotionParameters,
+      ...(neutral ? {
+        acceptsNeutral: (request) => neutral.accepts(connectionInfo.connectionGeneration, request)
+      } : {}),
       ...(this.#speechMotionSnapshot ? { speechMotionSnapshot: this.#speechMotionSnapshot } : {}),
       receivedAtMs: this.#nowMs(),
       defaultWindowMs: this.#defaultWindowMs,
@@ -357,7 +366,9 @@ export class RuntimePlayerControlChannelServer {
       return;
     }
 
-    if (dispatch.motion !== undefined) {
+    if (dispatch.neutral !== undefined) {
+      neutral?.apply(connectionInfo.connectionGeneration, dispatch.neutral, (event) => connection.send(event));
+    } else if (dispatch.motion !== undefined) {
       this.#overlayStore.applySpeechMotion(dispatch.motion, connectionInfo.connectionGeneration, this.#nowMs());
     } else if (dispatch.overlay !== undefined) {
       // intent.set → degenerate curve write (C4 path, UNCHANGED).
@@ -464,6 +475,7 @@ export class RuntimePlayerControlChannelServer {
     if (!this.#connections.delete(connection)) {
       return;
     }
+    this.neutral?.disconnect(connectionInfo.connectionGeneration);
     // Disconnect → 全スロット同時release (C5 §2.3): the体 eases to the生理 baseline over
     // the universal release instead of snapping — 魂を殺しても表情がすっと解けて呼吸が残る.
     this.#overlayStore.releaseAll(this.#nowMs(), connectionInfo.connectionGeneration);

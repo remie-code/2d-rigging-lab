@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "id": "viewers-follow",
+  "description": "視線を上の行に移し、ほんの少し左へ首を傾けながら続きを追う。",
+  "mode": "sustained",
+  "weight": 1,
+  "cooldownMs": 0,
+  "when": {
+    "attention": [
+      "viewers"
+    ]
+  },
+  "multipliers": {
+    "focus": {
+      "focused": 2
+    },
+    "participation": {
+      "speaking": 0.56
+    }
+  },
+  "axes": {
+    "param_face_angle_x": "target",
+    "param_face_angle_y": "target",
+    "param_face_angle_z": "target",
+    "param_body_angle_x": "target",
+    "param_body_angle_z": "target",
+    "param_eyeball_x": "target",
+    "param_eyeball_y": "target"
+  },
+  "stageAxes": {
+    "y": "target",
+    "scale": "relative"
+  },
+  "clip": {
+    "entry": "preserve-clock",
+    "durationMs": 5170,
+    "tracks": {
+      "param_face_angle_x": [[0, 0], [1320, -3.1], [2680, -2.82], [3910, 0.94], [5030, 1.12]],
+      "param_face_angle_y": [[0, 0], [1580, 6.47], [2710, 6.1], [3780, 3.7], [4960, 4.38]],
+      "param_face_angle_z": [[0, 0], [1620, -4.6], [2410, -4.23], [4100, -3.54], [5170, -3.7]],
+      "param_body_angle_x": [[0, 0], [1900, -2.04], [4230, -1.66]],
+      "param_body_angle_z": [[0, 0], [2160, -1.38], [4780, -1.68]],
+      "param_eyeball_x": [[0, 0], [210, -0.23], [1030, -0.12], [2120, -0.09], [2410, 0.08], [2780, 0.11], [2960, 0.32], [3920, 0.09], [4690, 0.05]],
+      "param_eyeball_y": [[0, 0], [185, 0.35], [1320, 0.24], [2730, 0.26], [2990, 0.14], [4510, 0.2]]
+    },
+    "stage": {
+      "y": [[0, 0], [1340, -2.6], [2310, -2.18], [3710, 1.2], [4680, 0.65]],
+      "scale": [[0, 1], [1750, 1.023], [2410, 1.02], [3620, 1.026], [4980, 1.024]]
+    }
+  }
+}

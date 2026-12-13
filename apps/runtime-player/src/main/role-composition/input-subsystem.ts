@@ -5,7 +5,7 @@ import type { InputProfile } from "../input-profiles/input-profile-document";
 import { registerInputBridgeHandlers as defaultRegisterInputBridgeHandlers } from "../input-bridge-handlers";
 import { registerInputProfileBridgeHandlers as defaultRegisterInputProfileBridgeHandlers } from "../input-profile-bridge-handlers";
 import { registerModelMappingBridgeHandlers as defaultRegisterModelMappingBridgeHandlers } from "../model-mapping-bridge-handlers";
-import { createAutoMappingSlots } from "../live-mapping/runtime-export-auto-mapping";
+import { createAutoMappingSlots, createDirectTargetCandidates } from "../live-mapping/runtime-export-auto-mapping";
 import { RuntimePlayerControlChannelOverlayStore } from "../control-channel/control-channel-overlay-store";
 import {
   createAutonomousFrameHeart as defaultCreateAutonomousFrameHeart,
@@ -249,8 +249,11 @@ export const composeStaticInputSubsystem: RuntimePlayerInputSubsystemComposer = 
     // 粗いオーバーレイ第二seam (Domain B): read the un-expired overlay values at the
     // WALL clock. The heart passes its own `wallNowMs` (absolute), matching the
     // absolute `expiresAtMs` the server stamps — never the generator's logical time.
-    getChannelOverlay: (nowMs, baseValues, prevResolved) =>
-      controlChannelOverlayStore.snapshot(nowMs, baseValues, prevResolved),
+    getChannelOverlay: (nowMs, baseValues, prevResolved) => {
+      // One decision before any Stage or model samples, using the heart's own clock.
+      controlChannelOverlayStore.advanceNeutralMotion(nowMs);
+      return controlChannelOverlayStore.snapshot(nowMs, baseValues, prevResolved);
+    },
     getSpeechStageYOffsetPx: (nowMs) =>
       controlChannelOverlayStore.sampleStageYOffsetPx(nowMs),
     getSpeechStageScale: (nowMs) => controlChannelOverlayStore.sampleStageScale(nowMs),
@@ -297,14 +300,17 @@ export const composeStaticInputSubsystem: RuntimePlayerInputSubsystemComposer = 
       deps.liveParameters.clear();
     },
     setRuntimeExportPayload: async (payload) => {
+      const slots = createAutoMappingSlots(payload);
+      controlChannelOverlayStore.bindNeutralMotionModel(createDirectTargetCandidates(payload), slots);
       heart.start({
         payload,
-        slots: createAutoMappingSlots(payload),
+        slots,
         seed: deriveAutonomousSessionSeed(payload)
       });
     },
     clearRuntimeExport: () => {
       heart.stop();
+      controlChannelOverlayStore.clearAll();
     },
     flushPendingProfileSave: async () => {},
     disconnect: async () => {

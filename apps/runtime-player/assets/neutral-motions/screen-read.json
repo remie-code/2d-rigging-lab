@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "id": "screen-read",
+  "description": "目線を小さく横に送り、顎を引きながら画面に少し寄る。下の行で止まる。",
+  "mode": "sustained",
+  "weight": 1,
+  "cooldownMs": 0,
+  "when": {
+    "attention": [
+      "game",
+      "none"
+    ]
+  },
+  "multipliers": {
+    "attention": {
+      "none": 0.4
+    },
+    "focus": {
+      "focused": 2.25,
+      "relaxed": 0.36
+    },
+    "participation": {
+      "speaking": 0.45
+    }
+  },
+  "axes": {
+    "param_face_angle_x": "target",
+    "param_face_angle_y": "target",
+    "param_face_angle_z": "target",
+    "param_body_angle_x": "target",
+    "param_body_angle_z": "target",
+    "param_eyeball_x": "target",
+    "param_eyeball_y": "target"
+  },
+  "stageAxes": {
+    "y": "target",
+    "scale": "relative"
+  },
+  "clip": {
+    "entry": "preserve-clock",
+    "durationMs": 5730,
+    "tracks": {
+      "param_face_angle_x": [[0, 0], [1230, -2.8], [1940, -2.4], [2820, -2.1], [3610, 2.1], [4260, 2.58], [5570, 1.1]],
+      "param_face_angle_y": [[0, 0], [1270, -2.12], [2310, -1.68], [3550, -3.75], [4910, -4.65], [5390, -4.1]],
+      "param_face_angle_z": [[0, 0], [1540, 3.05], [3090, 2.85], [4160, -0.84], [5730, -0.59]],
+      "param_body_angle_x": [[0, 0], [2080, 0.77], [4370, 1.79], [5520, 1.55]],
+      "param_body_angle_z": [[0, 0], [1710, 1.83], [2960, 1.65], [4080, 0.7], [5600, 0.99]],
+      "param_eyeball_x": [[0, 0], [200, -0.32], [870, -0.15], [2490, -0.19], [2680, 0.33], [3140, 0.27], [3750, 0.12], [4130, 0.09], [4370, -0.2], [5510, -0.09]],
+      "param_eyeball_y": [[0, 0], [190, -0.12], [2560, -0.09], [2780, -0.12], [4110, -0.16], [4350, -0.32], [4980, -0.22]]
+    },
+    "stage": {
+      "y": [[0, 0], [1270, 1.37], [3260, 2.7], [4750, 5.4], [5410, 4.36]],
+      "scale": [[0, 1], [1810, 1.009], [2920, 1.008], [4130, 1.028], [5500, 1.025]]
+    }
+  }
+}

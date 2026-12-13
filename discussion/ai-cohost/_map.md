@@ -1,5 +1,7 @@
 # AI Cohost Map
 
+- チャッピーのニュートラルと演技の余韻（2026-12-13）　[体験・責務の合意](architecture/contextual-neutral-motion.md)・[方式③の比較](experiments/neutral-continuity.md)・[3 Wave の計画と進行](implementation/orchestration/contextual-neutral-motion-wave-plan.md)
+
 - Cockpit「準備・設定」の6タブとエラー調査（2026-12-13）　[合意](architecture/cockpit-settings-redesign.md)・[3 Wave の計画と進行](implementation/orchestration/cockpit-settings-redesign-wave-plan.md)
 
 - 資産の配置・Git管理: [モデルと演技の構成管理規約](../model-authoring/asset-versioning-policy.md)（2026-11-14合意。再現できる動画・フレーム列等は追跡しない）。

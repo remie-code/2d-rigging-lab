@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "id": "viewers-greet",
+  "description": "コメントの方へ目を上げる。顔も追いつき、少し顎を引いたところで視線を留める。",
+  "mode": "sustained",
+  "weight": 1,
+  "cooldownMs": 0,
+  "when": {
+    "attention": [
+      "viewers"
+    ]
+  },
+  "multipliers": {
+    "participation": {
+      "speaking": 1.6
+    }
+  },
+  "axes": {
+    "param_face_angle_x": "target",
+    "param_face_angle_y": "target",
+    "param_face_angle_z": "target",
+    "param_body_angle_x": "target",
+    "param_body_angle_z": "target",
+    "param_eyeball_x": "target",
+    "param_eyeball_y": "target"
+  },
+  "stageAxes": {
+    "y": "target",
+    "scale": "relative"
+  },
+  "clip": {
+    "entry": "preserve-clock",
+    "durationMs": 3510,
+    "tracks": {
+      "param_face_angle_x": [[0, 0], [1190, 2.6], [2020, 1.7], [3460, 2.2]],
+      "param_face_angle_y": [[0, 0], [980, 9.1], [1470, 8.6], [2410, 5.1], [3200, 5.65]],
+      "param_face_angle_z": [[0, 0], [1420, 3.8], [2100, 3.27], [3510, 4.15]],
+      "param_body_angle_x": [[0, 0], [1520, 1.42], [3080, 1.16]],
+      "param_body_angle_z": [[0, 0], [1710, 1.65], [2900, 1.31]],
+      "param_eyeball_x": [[0, 0], [270, 0.12], [1260, 0.04], [2690, 0.06], [2870, -0.07]],
+      "param_eyeball_y": [[0, 0], [200, 0.46], [890, 0.18], [1370, 0.23], [2510, 0.2], [3200, 0.14]],
+      "param_brow_left_y": [[0, 0], [540, 0.12], [1210, 0.085], [2610, 0.0]],
+      "param_brow_right_y": [[0, 0], [420, 0.09], [1010, 0.063], [2380, 0.0]]
+    },
+    "stage": {
+      "y": [[0, 0], [1010, -4.36], [1540, -3.75], [2620, 0.9], [3430, 0.34]],
+      "scale": [[0, 1], [1270, 1.009], [2180, 1.005], [3340, 1.014]]
+    }
+  }
+}

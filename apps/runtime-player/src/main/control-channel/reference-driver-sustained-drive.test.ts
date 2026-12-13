@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { RuntimePlayerLiveParameterFrame } from "../../preload/live-parameter-bridge-contract";
 import type {
@@ -16,6 +16,8 @@ import {
   type AutonomousFrameHeart
 } from "../role-composition/autonomous-frame-heart";
 import { RuntimePlayerControlChannelServer } from "./channel-server";
+import { NeutralChannelState } from "./channel-neutral-state";
+import * as protocol from "./channel-protocol-messages";
 import { RuntimePlayerControlChannelOverlayStore } from "./control-channel-overlay-store";
 import { createControlChannelWebSocketUrl } from "./channel-url";
 
@@ -56,6 +58,7 @@ const runningServers: RuntimePlayerControlChannelServer[] = [];
 const runningHearts: AutonomousFrameHeart[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const heart of runningHearts.splice(0)) {
     heart.stop();
   }
@@ -180,9 +183,33 @@ function delay(ms: number): Promise<void> {
 }
 
 describe("Reference driver sustained drive (C4 Domain D)", () => {
-  it(
-    "drives head-horizontal through WS→overlay→heart, survives disconnect/reconnect, keeps frames flowing, and meets the RTT p95 budget",
-    async () => {
+  it.each(["intent.set", "intent.envelope", "intent.speech", "intent.speechStream", "intent.motion"])(
+    "rejects a hello missing required %s even when intent.neutral is present",
+    async (missing) => {
+      const hello = protocol.createControlChannelServerHello(undefined, true);
+      vi.spyOn(protocol, "createControlChannelServerHello").mockReturnValue({
+        ...hello,
+        payload: {
+          ...hello.payload,
+          supportedKinds: hello.payload.supportedKinds.filter((kind) => kind !== missing)
+        }
+      });
+      const server = new RuntimePlayerControlChannelServer({
+        overlayStore: new RuntimePlayerControlChannelOverlayStore(), token: TEST_TOKEN, port: 0,
+        neutral: new NeutralChannelState()
+      });
+      runningServers.push(server);
+      const state = await server.open();
+      if (state.kind !== "open") throw new Error("Test channel did not open.");
+      const result = await runReferenceDriver(createControlChannelWebSocketUrl({ port: state.port, token: TEST_TOKEN }));
+      expect(result.code).toBe(1);
+      expect(result.stderr.trim()).toBe(`reference-driver: server.hello is missing expected supportedKinds: ${missing}`);
+    }
+  );
+
+  it.each([false, true])(
+    "drives head-horizontal through WS→overlay→heart, survives disconnect/reconnect, keeps frames flowing, and meets the RTT p95 budget (neutral enabled: %s)",
+    async (neutralEnabled) => {
       const store = new RuntimePlayerControlChannelOverlayStore();
 
       const frames: RuntimePlayerLiveParameterFrame[] = [];
@@ -198,6 +225,7 @@ describe("Reference driver sustained drive (C4 Domain D)", () => {
         overlayStore: store,
         token: TEST_TOKEN,
         port: 0,
+        ...(neutralEnabled ? { neutral: new NeutralChannelState() } : {}),
         getCurrentSlots: () => SCENARIO_SLOTS
       });
       runningServers.push(server);

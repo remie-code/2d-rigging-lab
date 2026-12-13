@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "id": "glance-game",
+  "description": "上体を相方に向けたまま、ふと画面の方へ目をやって戻る。",
+  "mode": "temporary",
+  "weight": 0.84,
+  "cooldownMs": 46000,
+  "when": {
+    "attention": [
+      "partner"
+    ],
+    "focus": [
+      "normal",
+      "relaxed"
+    ]
+  },
+  "multipliers": {
+    "participation": {
+      "listening": 0.68
+    }
+  },
+  "axes": {
+    "param_eyeball_x": "relative",
+    "param_eyeball_y": "relative",
+    "param_face_angle_x": "relative",
+    "param_face_angle_y": "relative",
+    "param_face_angle_z": "relative",
+    "param_body_angle_x": "relative"
+  },
+  "stageAxes": {
+    "y": "relative",
+    "scale": "relative"
+  },
+  "clip": {
+    "entry": "preserve-clock",
+    "durationMs": 4270,
+    "tracks": {
+      "param_eyeball_x": [[0, 0], [180, 0.67], [550, 0.62], [1180, 0.45], [2220, 0.42], [2420, -0.32], [2640, -0.28], [3420, 0.0]],
+      "param_eyeball_y": [[0, 0], [200, -0.22], [1410, -0.09], [2220, -0.12], [2430, 0.17], [3480, 0.0]],
+      "param_face_angle_x": [[0, 0], [1100, 11.7], [1880, 12.3], [2510, 12.0], [3300, -0.64], [4130, 0.0]],
+      "param_face_angle_y": [[0, 0], [1060, -2.65], [1770, -2.26], [2630, -2.3], [3410, 1.27], [4090, 0.0]],
+      "param_face_angle_z": [[0, 0], [1320, 3.17], [2500, 2.61], [3570, -0.9], [4270, 0.0]],
+      "param_body_angle_x": [[0, 0], [1940, 1.31], [2640, 1.2], [4240, 0.0]]
+    },
+    "stage": {
+      "y": [[0, 0], [1390, 1.4], [3390, -1.32], [4270, 0.0]],
+      "scale": [[0, 1], [1500, 0.993], [2760, 0.994], [4240, 1.0]]
+    }
+  }
+}
