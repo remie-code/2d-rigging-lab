@@ -1,30 +1,10 @@
 // @ts-check
-/**
- * ui: 観測フィード（操縦席の作り直しで準備・設定の「ログ」タブへ移した・cockpit-glance-redesign.md §5・§9.2。
- * 中身は今のフィードそのまま: 全行・マーカー・ゴースト行・usage・discarded・uptime）。
- *
- * rows.mjs が構築した行レコードを**機械的に描くだけ**の層（表示文字列の導出はここに無い・
- * すべて view-logic → rows.mjs で済んでいる・L0 裁定）。現 cockpit.html の #timeline
- * （:225-228）+ 各 add*Row の DOM 構築部 + フッタ（:230-233 discarded/uptime）+
- * usage-note（:222）の移植先。
- *
- * 自動スクロール（モック §2 準拠・hooks）:
- *  - 末尾追従が既定（現 cockpit.html の `timeline.scrollTop = timeline.scrollHeight` :383 等と同値）。
- *  - ユーザーが上へスクロールしたら追従を止め「最新へ ↓」ボタンを出す。
- *  - ボタン押下 or 末尾近くまで戻ると追従再開。
- *
- * props 契約:
- *  - rows:       rows.mjs の行レコード配列（feed.rows）。
- *  - usageNote:  string  usage 表示（view-logic usageNoteText 導出済み・初期 ""）。
- *  - discarded:  number|string  破棄カウンタ（SSE discard / state スナップショット由来）。
- *  - uptimeText: string  formatHms 導出済みの uptime（初期 "00:00:00"）。
- *  - active:     boolean  ログのタブが見えているか（隠れている間は高さが 0 で末尾追従が効かないため、
- *                見えた時点で追従中なら末尾へ寄せ直す）。省略時は true（常に見えている扱い）。
- *
- * トップレベル副作用ゼロ（export function のみ）。
- */
+/** 観測行と通知履歴を同じ時系列で表示する。詳細表示中は追従と閲覧位置の更新を止める。 */
+import { html, useRef, useState, useLayoutEffect, useMemo } from "../vendor/htm.preact.standalone.mjs";
 
-import { html, useRef, useState, useEffect, useCallback } from "../vendor/htm.preact.standalone.mjs";
+
+import { notificationCopyText, useSettingsNotifications } from "./settings/notifications.mjs";
+import { formatClock } from "../view-logic/format-time.mjs";
 
 /** 末尾追従とみなすスクロール残量の閾値（px）。 */
 export const STICK_THRESHOLD_PX = 40;
@@ -97,51 +77,156 @@ export function FeedRow({ row }) {
   }
 }
 
-/**
- * 観測フィード本体（スクロール領域 + メタ計器 + 「最新へ ↓」）。
- * @param {{ rows: any[]; usageNote?: string; discarded?: number | string; uptimeText?: string; active?: boolean }} props
- */
-export function Feed({ rows, usageNote, discarded, uptimeText, active = true }) {
-  const scrollRef = useRef(/** @type {HTMLElement | null} */ (null));
-  const stuckRef = useRef(true); // 追従状態の即時参照（effect と onScroll の間で 1 render 遅れない）。
-  const [stuck, setStuck] = useState(true);
+const noNotifications = { getSnapshot: () => empty, subscribe: () => () => {} };
+const empty = { records: [], selectedId: null };
 
-  // 行が増えたら末尾追従（追従中のみ）。現 cockpit.html は行追加のたび scrollTop=scrollHeight（:383 等）。
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (el && stuckRef.current) el.scrollTop = el.scrollHeight;
-  }, [rows, active]);
+/** @param {any} props */
+function FailureRow({ row, expanded, toggle, disabled }) {
+  const [status, setStatus] = useState("");
+  const label = row.failure || row.label;
+  const at = new Date(row.atMs);
+  async function copy() {
+    // Diagnostic text can contain user input. Copy only fixed labels and numeric statuses.
+    const text = row.failure
+      ? [at.toISOString(), row.failure, row.safeCause].join(" / ")
+      : notificationCopyText(row);
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus("コピーしました");
+    } catch {
+      setStatus("コピーできませんでした");
+    }
+  }
+  return html`<div class="row feed-failure" data-error-id=${row.id} aria-current=${expanded ? "true" : null}>
+    <span class="time">${row.timeText || formatClock(row.atMs)}</span>
+    <span class="who">エラー</span>
+    <div class="text">
+      <button type="button" aria-expanded=${expanded} disabled=${disabled} onClick=${toggle}>${expanded ? "▾" : "▸"} ${label}</button>
+      ${row.failure ? html`<div>${row.markerText} ${row.whoText} ${row.text}</div>` : null}
+      ${expanded && html`<div class="feed-detail">
+        <div>発生日時　${at.toLocaleString("ja-JP")}</div>
+        <div>操作　${label}</div>
+        <div>原因　${row.safeCause || row.cause}</div>
+        <button type="button" onClick=${copy}>詳細をコピー</button> <span role="status">${status}</span>
+      </div>`}
+    </div>
+  </div>`;
+}
 
-  const onScroll = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const next = isStuckToBottom({
-      scrollTop: el.scrollTop,
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight
-    });
-    stuckRef.current = next;
-    setStuck(next);
-  }, []);
+/** @param {{ rows: any[]; usageNote?: string; discarded?: number | string; uptimeText?: string;
+ * active?: boolean; notifications?: any; onReturnFromDetails?: (() => void) | null }} props */
+export function Feed({ rows, usageNote, discarded, uptimeText, active = true, notifications, onReturnFromDetails }) {
+  const { records, selectedId } = useSettingsNotifications(notifications ?? noNotifications);
+  const [errorsOnly, setErrorsOnly] = useState(false);
+  const [expanded, setExpanded] = useState(/** @type {any} */ (null));
+  const selected = selectedId ?? expanded;
+  const scroll = useRef(/** @type {HTMLElement | null} */ (null));
+  const filter = useRef(/** @type {HTMLButtonElement | null} */ (null));
+  // Preserve each view independently. Detail navigation never writes these positions.
+  const positions = useRef([{ top: 0, follow: true }, { top: 0, follow: true }]);
+  const position = positions.current[Number(errorsOnly)];
+  const [following, setFollowing] = useState(true);
+  const entries = useMemo(() => {
+    const list = errorsOnly ? rows.filter(row => row.failure) : rows.slice();
+    // Keep the original order of observation rows (including speaking and historical rows).
+    const merged = [];
+    let i = 0;
+    for (const row of list) {
+      while (i < records.length && records[i].atMs < row.atMs) merged.push(records[i++]);
+      merged.push(row);
+    }
+    return merged.concat(records.slice(i));
+  }, [rows, records, errorsOnly]);
 
-  const jumpToLatest = useCallback(() => {
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-    stuckRef.current = true;
-    setStuck(true);
-  }, []);
+  function jump() {
+    if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+    position.follow = true;
+    setFollowing(true);
+  }
+
+  function onScroll() {
+    const el = scroll.current;
+    if (!active || !el?.clientHeight || selected != null) return;
+    position.top = el.scrollTop;
+    position.follow = isStuckToBottom(el);
+    setFollowing(position.follow);
+  }
+
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    if (!active || !el) return;
+    if (selected != null) {
+      const target = el.querySelector('[aria-current="true"]');
+      if (target) {
+        el.scrollTop += target.getBoundingClientRect().top - el.getBoundingClientRect().top;
+        if (selectedId) target.querySelector("button")?.focus({ preventScroll: true });
+      }
+    } else {
+      el.scrollTop = position.follow ? el.scrollHeight : position.top;
+      setFollowing(position.follow);
+    }
+  }, [active, selected, position]);
+
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    if (!active || !el) return;
+    if (selected == null && position.follow) jump();
+    // A delayed event may be inserted above the detail (including equal timestamps).
+    if (selected == null) return;
+    const target = el.querySelector('[aria-current="true"]');
+    if (target) {
+      const bounds = el.getBoundingClientRect();
+      const row = target.getBoundingClientRect();
+      if (row.top >= bounds.bottom || row.bottom <= bounds.top) el.scrollTop += row.top - bounds.top;
+    }
+  }, [active, entries, selected, position]);
+
+  // Lazy thumbnails can grow a row after the render has already scrolled to the end.
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    if (!el || !active || selected != null) return;
+    const align = () => { if (position.follow) el.scrollTop = el.scrollHeight; };
+    el.addEventListener("load", align, true);
+    const observer = new ResizeObserver(align);
+    observer.observe(el);
+    return () => {
+      el.removeEventListener("load", align, true);
+      observer.disconnect();
+    };
+  }, [active, selected, position]);
+
+  function leave() {
+    if (selectedId && onReturnFromDetails) onReturnFromDetails();
+    else if (selectedId) notifications.returnFromDetails();
+    else {
+      filter.current?.focus({ preventScroll: true });
+      setExpanded(null);
+    }
+  }
 
   return html`
     <section class="feed-panel" aria-label="observation feed">
-      <div class="feed-scroll" role="log" aria-live="polite" ref=${scrollRef} onScroll=${onScroll}>
-        ${rows.map((row) => html`<${FeedRow} key=${row.id} row=${row} />`)}
+      <div class="feed-tools">
+        <button type="button" ref=${filter} aria-pressed=${errorsOnly} disabled=${!!selectedId}
+          onClick=${() => { setExpanded(null); setErrorsOnly(!errorsOnly); }}>エラーのみ</button>
+        ${selected != null ? html`<button type="button" class="feed-return" onClick=${leave}>戻る</button>`
+          : following ? html`<span class="feed-live">● 最新のログを表示中</span>`
+          : html`<button class="jump-to-latest" type="button" onClick=${jump}>最新へ ↓</button>`}
+        <span class="feed-stats">稼働時間 <span class="footer-uptime">${uptimeText}</span>　破棄 <span class="footer-discarded">${discarded}</span> 件</span>
       </div>
-      ${stuck ? null : html`<button class="jump-to-latest" type="button" onClick=${jumpToLatest}>最新へ ↓</button>`}
-      <div class="feed-meta">
-        <span class="usage-note">${usageNote}</span>
-        <span>discarded: <span class="footer-discarded">${discarded}</span></span>
-        <span>uptime: <span class="footer-uptime">${uptimeText}</span></span>
+      <div class="feed-columns" aria-hidden="true"><span>時刻</span><span>話者・処理</span><span>内容</span><span>所要時間</span></div>
+      <div class="feed-scroll" role="log" aria-live="polite" ref=${scroll} onScroll=${onScroll}>
+        ${entries.map(row => row.kind && !row.failure
+          ? html`<${FeedRow} key=${row.id} row=${row} />`
+          : html`<${FailureRow} key=${row.id} row=${row} expanded=${row.id === selected} disabled=${!!selectedId && !!row.kind}
+              toggle=${() => {
+                if (row.id === selected) leave();
+                else if (selectedId && !row.kind) notifications.showDetails(row.id);
+                else if (!selectedId) setExpanded(row.id);
+              }} />`)}
+        ${!entries.length && html`<p>${errorsOnly ? "エラーはありません" : "ログはありません"}</p>`}
       </div>
+      <div class="feed-meta"><span class="usage-note">${usageNote}</span></div>
     </section>
   `;
 }

@@ -186,7 +186,7 @@ function emptyEntry() {
  * edit made while a request is pending is retained while the server baseline
  * is updated from the response.
  *
- * @param {{ fetchImpl?: any; onChange?: () => void }} [options]
+ * @param {{ fetchImpl?: any; onChange?: () => void; onFailure?: (failure: { operation: string; status?: number; code?: string }) => void }} [options]
  */
 export function createConversationInstructionController(options = {}) {
   const fetchImpl = options.fetchImpl || globalThis.fetch;
@@ -234,6 +234,7 @@ export function createConversationInstructionController(options = {}) {
       if (!response.ok || !parsed) {
         entry.status = "error";
         entry.error = responseError(response, "会話指示を読み込めませんでした");
+        options.onFailure?.({ operation: "instructionLoad", status: response?.status });
         notify();
         return { ok: false, error: entry.error };
       }
@@ -254,6 +255,7 @@ export function createConversationInstructionController(options = {}) {
       if (entry.requestSeq !== seq) return { ok: false, stale: true };
       entry.status = "error";
       entry.error = "会話指示の読み込みに失敗しました: " + String(error);
+      options.onFailure?.({ operation: "instructionLoad", code: "request" });
       notify();
       return { ok: false, error: entry.error };
     }
@@ -302,6 +304,7 @@ export function createConversationInstructionController(options = {}) {
       if (!response.ok || !parsed) {
         entry.status = "error";
         entry.error = responseError(response, "会話指示を保存できませんでした");
+        options.onFailure?.({ operation: "instructionSave", status: response?.status });
         notify();
         return { ok: false, error: entry.error };
       }
@@ -321,6 +324,7 @@ export function createConversationInstructionController(options = {}) {
       if (entry.requestSeq !== seq) return { ok: false, stale: true };
       entry.status = "error";
       entry.error = "会話指示の保存に失敗しました: " + String(error);
+      options.onFailure?.({ operation: "instructionSave", code: "request" });
       notify();
       return { ok: false, error: entry.error };
     }
@@ -344,6 +348,7 @@ export function createConversationInstructionController(options = {}) {
       if (!response.ok || !parsed) {
         entry.status = "error";
         entry.error = responseError(response, "既定の会話指示へ戻せませんでした");
+        options.onFailure?.({ operation: "instructionReset", status: response?.status });
         notify();
         return { ok: false, error: entry.error };
       }
@@ -364,6 +369,7 @@ export function createConversationInstructionController(options = {}) {
       if (entry.requestSeq !== seq) return { ok: false, stale: true };
       entry.status = "error";
       entry.error = "既定の会話指示へ戻す処理に失敗しました: " + String(error);
+      options.onFailure?.({ operation: "instructionReset", code: "request" });
       notify();
       return { ok: false, error: entry.error };
     }

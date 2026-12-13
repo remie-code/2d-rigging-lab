@@ -9,6 +9,7 @@
  *    Discord の場の間は YouTube の Connect を出さない。ロールのタブの話し始めは Discord の場では選ばせない。
  *  - 配信の側が変わっていないこと（「配信者」・方式が選べる・Connect が出る・配信の準備のタブが先頭・ボタンは今のまま）。
  */
+import { settingsSource } from "./cockpit-settings-source.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -168,7 +169,7 @@ test("SpeakStartSelect: fixed（Discord の場）は speak-now を出して押�
 });
 
 test("ロールのタブ: 話し始めの select に fixed を渡し、Discord の場では断りの文面を出す（ロールは体験の外の共通の場所のまま）", () => {
-  const src = read("settings-drawer.mjs");
+  const src = settingsSource();
   assert.match(src, /<\$\{SpeakStartSelect\} speakStart=\$\{roleDraft \? roleDraft\.speakStartMode : null\} disabled=\$\{roleInputsDisabled\}\n\s+fixed=\$\{speakStartIsFixed\}/);
   assert.match(src, /const speakStartIsFixed = speakStartFixed === true;/);
   assert.match(src, /speakStartIsFixed \? html`<div class="drawer-note"><span class="drawer-hint speak-start-fixed-note">\$\{DISCORD_SPEAK_START_FIXED_NOTE\}<\/span><\/div>`/);
@@ -178,21 +179,21 @@ test("ロールのタブ: 話し始めの select に fixed を渡し、Discord �
 
 test("タブ: 配信の準備 / Discord の準備 / ロール / 運転 / 記憶 / ログ（配信の準備が先頭・開くと配信の準備・増えたのは 1 つだけ）", () => {
   assert.deepEqual(SETTINGS_CATEGORIES.map((c) => c.label), ["配信の準備", "Discord の準備", "ロール", "運転", "記憶", "ログ"]);
-  const src = read("settings-drawer.mjs");
+  const src = settingsSource();
   assert.match(src, /useState\("prepare"\)/);
   assert.match(src, /id="cockpit-settings-panel-discord"[^>]*role="tabpanel" aria-labelledby="cockpit-settings-tab-discord" hidden=\$\{activeCategory !== "discord"\}/);
 });
 
 test("Discord の準備のタブ: サーバー（読み込む）→ ボイスチャンネル → 見る窓（目）→ 文字起こし → いちばん下に「Discord の VC に入る」", () => {
-  const src = read("settings-drawer.mjs");
+  const src = settingsSource();
   const panel = src.slice(src.indexOf('id="cockpit-settings-panel-discord"'), src.indexOf('id="cockpit-settings-panel-role"'));
   const order = [
-    "<h3>Discord の準備</h3>",
+    "<h3>参加先</h3>",
     '<label for="discord-guild-select">サーバー</label>',
     'class="btn-discord-catalog"',
     "読み込む",
     '<label for="discord-channel-select">ボイスチャンネル</label>',
-    '<label for="discord-vision-select">見る窓（目）</label>',
+    '<label for="discord-vision-select">見る窓</label>',
     '<label for="discord-stt-engine-select">文字起こし</label>',
     'class="btn-discord-join"'
   ];
@@ -209,13 +210,13 @@ test("Discord の準備のタブ: サーバー（読み込む）→ ボイスチ
   assert.match(panel, /options=\$\{STT_ENGINE_OPTIONS\}/);
   assert.doesNotMatch(panel, /\$\{discordPrep\.(guildId|channelId)\}<\/|>\$\{discordPrep\./, "id を文字として描かない");
   // Discord の場の間は替えられない（サーバも 409）・入口が無ければ案内だけ。
-  assert.match(panel, /disabled=\$\{discordLocked\}/);
+  assert.match(panel, /disabled=\$\{discordLocked \|\| prepSaving\}/);
   assert.match(panel, /DISCORD_UNAVAILABLE_NOTE/);
   assert.match(src, /const discordLocked = discordVenue;/);
 });
 
 test("Discord の準備のタブの API: 準備は GET / POST /api/discord/prep・一覧は POST /api/discord/catalog・見る窓は /api/discord/vision-target・入るは experience: discord", () => {
-  const src = read("settings-drawer.mjs");
+  const src = settingsSource();
   assert.match(src, /doFetch\("\/api\/discord\/prep"\)/);
   assert.match(src, /doFetch\("\/api\/discord\/vision-target"\)/);
   assert.match(src, /postJson\("\/api\/discord\/prep", patch\)/);
@@ -229,10 +230,10 @@ test("Discord の準備のタブの API: 準備は GET / POST /api/discord/prep�
 });
 
 test("配信の準備のタブ: Discord の場の間は YouTube の Connect を出さず案内を出す・配信の場 / 閉じている間は今まで通り Connect", () => {
-  const src = read("settings-drawer.mjs");
+  const src = settingsSource();
   assert.match(
     src,
-    /\$\{discordVenue \? null : html`\n\s+<button class="btn-chat-connect" type="button" disabled=\$\{connectBusy\} onClick=\$\{onChatConnect\}>\n\s+Connect\n\s+<\/button>`\}/
+    /\$\{discordVenue \? null : html`\n\s+<button class="btn-chat-connect" type="button" aria-disabled=\$\{connectBusy\} onClick=\$\{onChatConnect\}>\n\s+接続\n\s+<\/button>`\}/
   );
   assert.match(src, /\$\{discordVenue \? html`<span class="drawer-hint discord-chat-hidden-hint">\$\{DISCORD_CHAT_HIDDEN_NOTE\}<\/span>` : null\}/);
   assert.match(src, /const discordVenue = isDiscordVenue\(settings && settings\.stream\);/);

@@ -1,0 +1,156 @@
+// @ts-check
+import { html, useState, useEffect, useRef } from "../../vendor/htm.preact.standalone.mjs";
+import { windowListView, savedDeviceSelection, directAudioToggleView } from "../../view-logic/settings.mjs";
+import { isDiscordVenue } from "../../view-logic/discord.mjs";
+
+/**
+ * @param {{ experience: "stream" | "discord"; enabled?: boolean; supported?: boolean | null;
+ *           saving: boolean; error?: string; onSave: (enabled: boolean) => void }} props
+ */
+export function DirectAudioToggle({ experience, enabled, supported, saving, error, onSave }) {
+  const id = `${experience}-direct-audio-enabled`;
+  const statusId = `${id}-status`;
+  const scopeId = `${id}-scope`;
+  const view = directAudioToggleView(enabled, supported);
+  const inDiscord = experience === "discord";
+  return html`
+    <div class="drawer-row">
+      <label for=${id}>${inDiscord ? "参加者の声を直接入力" : "配信者の声"}</label>
+      <input id=${id} type="checkbox" checked=${view.checked} disabled=${saving || typeof enabled !== "boolean"}
+        aria-describedby=${inDiscord ? `${statusId} ${scopeId}` : statusId}
+        onChange=${(/** @type {any} */ event) => {
+          const input = event.currentTarget;
+          const next = input.checked;
+          input.checked = view.checked;
+          onSave(next);
+        }} />
+      <span class="prep-toggle-state">${typeof enabled === "boolean" ? view.checked ? "ON" : "OFF" : "設定を確認中"}</span>
+      <span id=${statusId} class="drawer-hint" hidden=${supported === true}>${view.text}</span>
+    </div>
+    <div class="drawer-note">
+      ${inDiscord ? html`<span id=${scopeId} class="drawer-hint">有効時は、自分を含む VC の参加者全員（チャッピー自身を除く）の声をモデルに送ります。</span>` : null}
+      ${error ? html`<span class="err" role="alert">${error}</span>` : null}
+    </div>
+  `;
+}
+
+/** @param {import("./shared.mjs").PreparationProps} props */
+export function usePreparation({ settings, doFetch, postJson, saveStreamPrep, notifications }) {
+  /** @param {string} operation @param {any} [failure] */
+  const report = (operation, failure) => {
+    const reason = failure?.j?.error;
+    const code = reason === "chat not available" || reason === "chat source is required (stream URL / video ID / channel /live URL)."
+      ? reason : failure?.j?.code ?? failure?.code;
+    notifications?.report({ operation, status: failure?.status, code });
+  };
+  // 処理中もボタンのフォーカスを保つ。再描画前の連打も同じ要求として扱う。
+  const inFlight = useRef(new Set());
+  const [pending, setPending] = useState(new Set());
+  /** @param {string} key @param {() => Promise<unknown>} request */
+  const runOnce = async (key, request) => {
+    if (inFlight.current.has(key)) return;
+    inFlight.current.add(key);
+    setPending(new Set(inFlight.current));
+    try {
+      await request();
+    } finally {
+      inFlight.current.delete(key);
+      setPending(new Set(inFlight.current));
+    }
+  };
+  // ── 配信の準備: ゲームの窓（保存した窓を選んだ状態で出す・選び直したら上書きしない）──
+  const [winOptions, setWinOptions] = useState(/** @type {Array<{value:string;label:string}>} */ ([]));
+  const [winSelected, setWinSelected] = useState("");
+  const winEditedRef = useRef(false);
+
+  /** ウインドウ一覧の取得（選択は下の effect が保存した窓へ合わせる）。 */
+  const loadWindows = () => runOnce("windows", () =>
+    doFetch("/api/windows")
+      .then(readPreparationResponse)
+      .then((/** @type {any} */ j) => {
+        const view = windowListView(j);
+        if (view.errorText) {
+          report("windows");
+          return;
+        }
+        setWinOptions(view.options);
+      })
+      .catch((/** @type {unknown} */ e) => report("windows", e)));
+
+  const savedWindow = settings && settings.visionTarget ? settings.visionTarget.title ?? null : null;
+  useEffect(() => {
+    setWinSelected((/** @type {string} */ current) => savedDeviceSelection(winOptions, savedWindow, current, winEditedRef.current));
+  }, [winOptions, savedWindow]);
+  const streamPrep = settings?.streamPrep;
+  /** @param {"stream" | "discord"} experience @param {boolean} enabled */
+  const saveDirectAudio = async (experience, enabled) => {
+    try {
+      await saveStreamPrep(() => postJson("/api/direct-audio", { experience, enabled }));
+    } catch (error) {
+      report("directAudio", error);
+    }
+  };
+
+  /** @param {"stream" | "discord"} experience @param {boolean} enabled */
+  const saveWindowAudio = (experience, enabled) =>
+    saveStreamPrep(() => postJson("/api/window-audio", { experience, enabled })).catch(error => report("windowAudio", error));
+
+  // Discord モード Domain G: Discord の場か（YouTube の Connect を出さない・Discord の準備を固める・話し始めを選ばせない）。
+  const discordVenue = isDiscordVenue(settings && settings.stream);
+  useEffect(() => { loadWindows(); }, []);
+  return {
+    pending, runOnce, winOptions, winSelected, setWinSelected, winEditedRef, report,
+    loadWindows, savedWindow, streamPrep, discordVenue, saveDirectAudio, saveWindowAudio
+  };
+}
+
+/** @param {Response} response */
+export function readPreparationResponse(response) {
+  if (!response.ok) throw Object.assign(new Error(), { status: response.status });
+  return response.json();
+}
+
+export const PREPARATION_CSS = `
+.cockpit-settings-modal .prep-panel:not([hidden]) { display: flex; flex-direction: column; }
+.prep-panel > * { flex: none; }
+.prep-panel h3:not(:first-child) { margin-top: 12px; }
+.prep-panel .drawer-row { padding-block: 5px; gap: 6px var(--row-gap); }
+.prep-panel .drawer-row > :is(button, select, input:not([type=checkbox])) { min-height: 35px; }
+.prep-panel .drawer-row button { min-width: 68px; font-weight: 600; }
+.prep-panel button[aria-disabled=true] { opacity: .6; cursor: wait; }
+.prep-panel .btn-chat-connect { background: #1a302d; border-color: #335952; }
+.prep-panel .drawer-note { padding-bottom: 4px; color: var(--muted); }
+.prep-panel .drawer-note:empty { display: none; }
+.prep-panel .prep-chat-note:has(.err) .chat-auto-connect-hint { display: none; }
+.prep-panel .drawer-note:has(.drawer-status) { min-height: 22px; }
+.prep-panel :is(.drawer-status,.vision-target-status,.audio-device-status) {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+}
+.prep-panel .vision-target-status::before { content: "●"; color: var(--teal); margin-right: 8px; }
+.prep-panel .prep-toggle-state { color: var(--muted); font-size: 12px; font-weight: 600; }
+.prep-panel input:checked + .prep-toggle-state { color: var(--teal); }
+.prep-panel .prepare-more { margin: 12px 0 0; border-top: 1px solid var(--border); padding: 0; }
+.prep-panel .prepare-more summary { padding: 13px 4px; color: var(--fg); font-size: 14px; }
+.prep-panel summary span { margin-left: 12px; }
+.prep-panel .drawer-row.prep-footer {
+  margin-top: auto; border-top: 1px solid var(--border); padding-top: 14px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center; min-height: 54px;
+}
+.prep-panel .prep-footer > span { grid-area: 1 / 1; max-height: 36px; overflow: auto; }
+.prep-panel .prep-footer:has(.err:not(:empty)) .drawer-hint { visibility: hidden; }
+.prep-panel .prep-footer button { grid-area: 1 / 2; margin-left: auto; padding: 10px 22px; flex: none; }
+.prep-panel .prep-footer .err { overflow: auto; max-height: 36px; font-size: 12px; }
+.prep-panel .vision-history-settings label { display: flex; align-items: center; gap: 10px; }
+.prep-panel .vision-history-settings input { height: 35px; text-align: center; }
+.prep-panel .vision-history-settings [role=status] { font-size: 12px; color: var(--muted); }
+.prep-panel .vision-history-settings [aria-invalid=true] { border-color: var(--down); }
+.prep-panel .vision-history-settings .drawer-row > label:first-child { flex-basis: var(--label-width); }
+@media (max-width: 720px), (max-height: 480px) {
+  .prep-panel .drawer-row.prep-footer { grid-template-columns: 1fr; grid-template-rows: 38px auto; }
+  .prep-panel .prep-footer button { grid-area: 2 / 1; }
+  .prep-panel .prep-footer > span { max-height: 38px; }
+  .prep-panel .prep-chat-note { min-height: 65px; align-content: flex-start; }
+  .prep-panel .vision-history-settings .drawer-row > label:first-child { flex-basis: 100%; }
+}
+`;

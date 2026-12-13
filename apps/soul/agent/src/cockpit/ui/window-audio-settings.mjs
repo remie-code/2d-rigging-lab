@@ -22,12 +22,12 @@ export function WindowAudioToggle({ experience, enabled, supported, targetTitle,
           input.checked = view.checked;
           onSave(next);
         }} />
-    </div>
-    <div class="drawer-note" id=${statusId}>
-      <span class="drawer-hint">${view.preferenceText}</span>
-      ${view.supportText ? html`<span class="drawer-hint">${view.supportText}</span>` : null}
-      ${view.targetText ? html`<span class="drawer-hint">${view.targetText}</span>` : null}
-      ${error ? html`<span class="err" role="alert">${error}</span>` : null}
+      <span class="prep-toggle-state">${view.preferenceText}</span>
+      <span class="drawer-hint" id=${statusId}>
+        ${view.supportText ? html`<span class="drawer-hint">${view.supportText}</span>` : null}
+        ${view.targetText ? html`<span class="drawer-hint">${view.targetText}</span>` : null}
+        ${error ? html`<span class="err" role="alert">${error}</span>` : null}
+      </span>
     </div>
   `;
 }
