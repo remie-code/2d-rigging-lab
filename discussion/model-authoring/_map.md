@@ -46,6 +46,8 @@
 | [research/player-mapping-strength-survey.md](research/player-mapping-strength-survey.md) | 母音 mapping strength と実機評価の調査 | Facts recorded; human gate remains |
 | [research/variant-feature-survey.md](research/variant-feature-survey.md) | Variant feature の調査 | Facts recorded |
 | [research/see-through-update-survey-2026-11.md](research/see-through-update-survey-2026-11.md) | See-through の公式更新と手元の Windows WebUI、閉じ目素材での NF4 / bf16 比較案 | Facts recorded |
+| [research/nano-banana-3-model-parts-survey.md](research/nano-banana-3-model-parts-survey.md) | Nano Banana 3の局所編集・透過抽出・レイヤー分解と2Dモデル素材制作への適性、利用入口と初回試験案 | 2026-12-11 公式資料調査。手元の素材での生成は未実測 |
+| [research/nano-banana-3-plans-and-access.md](research/nano-banana-3-plans-and-access.md) | Flow Image Extract が使える最安プラン、日本の料金、Gemini アプリ・AI Studio・API との違い | 2026-12-11 公式資料調査と無料 Flow の実機観測 |
 
 ## 現在の状態サマリ
 
