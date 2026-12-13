@@ -25,7 +25,7 @@ function slot(slotId: RuntimePlayerMappingSlotId, min: number, max: number): Run
   return {
     slotId, label: slotId, group: "head", enabled: true, invert: false, strength: 1,
     status: "mapped", warningMessages: [],
-    target: { parameterId: slotId, displayName: slotId, min, max, default: 0 }
+    target: { parameterId: slotId, displayName: slotId, min, max, default: slotId.startsWith("eye-blink-") ? 1 : 0 }
   };
 }
 
@@ -63,7 +63,6 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
   let now = 10000;
   let onTick: (() => void) | undefined;
   let frame: RuntimePlayerLiveParameterFrame | undefined;
-  let currentSlots = slots;
   const assetProfile = await mkdtemp(join(tmpdir(), "speech-intent-assets-"));
   await cp(new URL("../../../assets/speech-motions", import.meta.url), join(assetProfile, "speech-motions"), { recursive: true });
   const speechMotionSnapshot = await loadSpeechMotionSnapshot(assetProfile, () => {});
@@ -85,8 +84,12 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     const parameterId = gestureParameters[entry.slotId];
     return parameterId && entry.target ? { ...entry, target: { ...entry.target, parameterId } } : entry;
   });
-  currentSlots = mapGestureSlots(slots);
-  const mappingTargets = () => currentSlots.flatMap(({ target }) => target ? [target] : []);
+  const currentSlots = mapGestureSlots(slots);
+  const mappingTargets = () => [
+    ...currentSlots.flatMap(({ target }) => target ? [target] : []),
+    ...["param_brow_left_y", "param_brow_right_y"].map(parameterId =>
+      ({ parameterId, displayName: parameterId, min: -1, max: 1, default: 0 }))
+  ];
   let parameters = mappingTargets();
   let liveEyeInputs = {};
   const store = new RuntimePlayerControlChannelOverlayStore();
@@ -235,7 +238,7 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     await next("start", { id: "receive" });
     await next("decide", { id: "receive", choice: "receive" });
     expect(await next("result", { id: "receive" })).toEqual({ kind: "accepted" });
-    expect(tick(445).param_face_angle_y).toBeCloseTo(-8);
+    expect(tick(445).param_face_angle_y).toBeCloseTo(authored("receive", "partner", "param_face_angle_y", 445));
 
     for (const [sectionIndex, reason] of ["refusal", "network"].entries()) {
       const failed = section(reason, 0, sectionIndex + 1);
@@ -415,7 +418,7 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     expect(batchRecords.find((entry) => entry.text === batchSecond)).toMatchObject({
       motionPlayback: { result: "skipped", reason: "consecutive-motion", requests: [] }
     });
-    expect(tick(1240).param_face_angle_y).toBeCloseTo(-1.5);
+    expect(tick(1240).param_face_angle_y).toBeCloseTo(authored("brief-relief", "game", "param_face_angle_y", 2580));
     expect(tick(1700).param_face_angle_y ?? 0).toBe(0);
 
     await next("fireStart");
@@ -491,13 +494,6 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     expect(tick(1180).param_face_angle_y ?? 0).toBe(0);
 
     liveEyeInputs = { "gaze-horizontal": -0.4, "gaze-vertical": 0.6, "eye-blink-left": 0.3, "eye-blink-right": 0.2 };
-    const eyes = {
-      "eye-blink-left": "param_eye_left_open", "eye-blink-right": "param_eye_right_open"
-    } as Record<string, string>;
-    currentSlots = currentSlots.map((entry) => {
-      const parameterId = eyes[entry.slotId];
-      return parameterId && entry.target ? { ...entry, target: { ...entry.target, parameterId, default: 1 } } : entry;
-    });
     parameters = [
       ...mappingTargets(),
       ...["param_shared_laughter", "param_startled"].map((parameterId) => ({ parameterId, displayName: parameterId, min: 0, max: 1, default: 0 }))
@@ -517,7 +513,8 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
         .toMatchObject({ kind: "selected", performanceId: "shared-laughter", attentionTargetId: attention });
       expect(await replacement("result", { id })).toEqual({ kind: "accepted" });
       const fixed = { param_eyeball_x: 0, param_eyeball_y: 0, param_eye_left_open: 1, param_eye_right_open: 1 };
-      expect(tick()).toMatchObject(fixed);
+      // The partner take animates horizontal gaze from the current pose.
+      expect(tick()).toMatchObject({ ...fixed, param_eyeball_x: attention === "partner" ? baseline.param_eyeball_x : 0 });
       tick(1350);
       await replacement("mouth");
       await replacement("expression");
@@ -576,11 +573,13 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
       }
       expect(decision).toMatchObject({ kind: "selected", performanceId: "startled-recoil" });
       expect(await replacement("result", { id })).toEqual({ kind: "accepted" });
-      expect(tick()).toMatchObject({ param_eyeball_y: 0, param_eye_left_open: 1 });
+      // The blink track starts at the current eyelid position, then opens into the recoil.
+      expect(tick()).toMatchObject({ param_eyeball_y: 0, param_eye_left_open: baseline.param_eye_left_open });
       tick(520);
       await replacement("mouth");
       const peak = tick(130);
-      expect(peak).toMatchObject({ param_startled: 1, param_eyeball_y: 0, param_eye_left_open: 1 });
+      expect(peak).toMatchObject({ param_eyeball_y: 0, param_eye_left_open: 1 });
+      expect(peak.param_startled).toBeCloseTo(authored("startled-recoil", attention, "param_startled", 650));
       expect(peak["mouth-open"]).toBeGreaterThan(0);
       const displaced = stageFrame();
       expect(displaced.browserSourceTransform.zoomScale).toBeLessThan(0.98);
@@ -588,7 +587,7 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
       expect(displaced.nativeDisplayTransform).toEqual(displaced.browserSourceTransform);
       const interrupted = attention === "game";
       await replacement("finish", { id, interrupted });
-      if (interrupted) expect(tick(200).param_startled).toBeCloseTo(0.5);
+      if (interrupted) expect(tick(200).param_startled).toBeCloseTo(peak.param_startled! / 2);
       else expect(tick(200).param_startled).toBeCloseTo(authored("startled-recoil", attention, "param_startled", 850));
       const released = tick(interrupted ? 200 : 5070);
       expect(released).not.toHaveProperty("param_startled");

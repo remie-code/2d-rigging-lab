@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { cp, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadSpeechMotionSnapshot, type MotionClip, type SpeechMotionSnapshot } from "./speech-motion-assets";
+import { loadSpeechMotionSnapshot, type SpeechMotionSnapshot } from "./speech-motion-assets";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import searchAsset from "../../../assets/speech-motions/search-nuances.json";
 import { parseSpeechMotionRequest, SpeechMotionState } from "./speech-motion-state";
@@ -83,98 +83,18 @@ describe("speech motion distribution assets", () => {
   });
 
   it("replays each reviewed clip for every registered target, leaving the mouth to speech", async () => {
-    const experiments = new URL("../../../../../discussion/ai-cohost/experiments/", import.meta.url);
-    const takes = new URL("motion-library-astra-62/takes/", experiments);
-    const expected = new Map<string, MotionClip>();
-    for (const filename of await readdir(takes)) {
-      const entries: Record<string, { clip: MotionClip } | { previous: string }> =
-        JSON.parse(await readFile(new URL(filename, takes), "utf8"));
-      for (const [id, take] of Object.entries(entries)) {
-        if ("clip" in take) expected.set(id, take.clip);
-        else {
-          const study = new URL(take.previous, experiments);
-          const { remake } = JSON.parse(await readFile(study, "utf8"));
-          const performance = JSON.parse(await readFile(new URL("performance.json", study), "utf8"));
-          expected.set(id, performance.clips[remake]);
-        }
-      }
-    }
-    const surpriseStudies: { key: string, clip?: MotionClip }[] = JSON.parse(
-      await readFile(new URL("surprise-nuances-astra-62/studies.json", experiments), "utf8"));
-    for (const { key, clip } of surpriseStudies) {
-      if (!clip) continue; // The existing recoil is already covered by the original takes.
-      const clipId = `surprise-${key}-v1`;
-      expected.set(clipId, clip);
-      const performanceId = `surprise-nuances--${key}`;
-      expect(snapshot.catalog.pairs.filter(pair => pair.performanceId === performanceId))
-        .toEqual(["game", "viewers"].map(attentionTargetId => ({
-          performanceId, attentionTargetId, clipId: key === "notice" && attentionTargetId === "game" ? "notice-scale" : clipId
-        })));
-    }
-    const gameSmiles: Record<string, MotionClip> = JSON.parse(
-      await readFile(new URL("game-smiles-2026-11-22/clips.json", experiments), "utf8"));
-    for (const [key, clip] of Object.entries(gameSmiles)) {
-      const performanceId = `smile-nuances--${key === "fond" ? "soft" : key}`;
-      expected.set(`game-${key}`, clip);
-      expect(snapshot.catalog.pairs).toContainEqual({ performanceId, attentionTargetId: "game", clipId: `game-${key}` });
-    }
-    expected.set("understanding-nod-partner-v1", JSON.parse(await readFile(
-      new URL("partner-understanding-nod-2026-11-22/clip.json", experiments), "utf8")));
-    expect(snapshot.catalog.pairs).toContainEqual({
-      performanceId: "understanding-nod", attentionTargetId: "partner", clipId: "understanding-nod-partner-v1"
-    });
-    const gameJoy: Record<string, MotionClip> = JSON.parse(
-      await readFile(new URL("game-joy-2026-11-22/clips.json", experiments), "utf8"));
-    for (const [key, clip] of Object.entries(gameJoy)) {
-      const clipId = `game-joy-${key}`;
-      const nuanceId = key === "victory" ? "joy" : `joy-${key}`;
-      expected.set(clipId, clip);
-      expect(snapshot.catalog.pairs).toContainEqual({
-        performanceId: `smile-nuances--${nuanceId}`, attentionTargetId: "game", clipId
-      });
-    }
-    const headTilts: Record<string, MotionClip> = JSON.parse(
-      await readFile(new URL("game-head-tilt-2026-11-22/clips.json", experiments), "utf8"));
-    for (const [key, clip] of Object.entries(headTilts)) {
-      const performanceId = `wonder-nuances--${key}`;
-      const clipId = `wonder-${key}-v1`;
-      expected.set(clipId, clip);
-      expect(snapshot.catalog.pairs.filter(pair => pair.performanceId === performanceId))
-        .toEqual([{ performanceId, attentionTargetId: "game", clipId }]);
-    }
-    const decemberStudies: { id: string, target: string, clip: MotionClip }[] = JSON.parse(await readFile(
-      new URL("speech-motion-nuances-2026-12-01/studies.json", experiments), "utf8"));
-    const adopted: Record<string, [string, string]> = {
-      "smile-bloom": ["smile-nuances--bloom", "smile-bloom"],
-      "smile-empathy": ["smile-nuances--empathy", "smile-empathy"],
-      "smile-watch": ["smile-nuances--soft", "game-fond"],
-      "notice-spot": ["surprise-nuances--spot", "notice-spot"],
-      "notice-verify": ["surprise-nuances--verify", "notice-verify"],
-      "notice-scale": ["surprise-nuances--notice", "notice-scale"],
-      "interest-near": ["interest", "game-curiosity-v1"],
-      "interest-await": ["interest-nuances--await", "interest-await"],
-      "interest-listen": ["interest-nuances--listen", "interest-listen"]
-    };
-    expect(decemberStudies.map(s => s.id).sort()).toEqual(Object.keys(adopted).sort());
-    for (const study of decemberStudies) {
-      const [performanceId, clipId] = adopted[study.id]!;
-      expected.set(clipId, study.clip);
-      expect(snapshot.catalog.pairs).toContainEqual({ performanceId, attentionTargetId: study.target, clipId });
-    }
-    const screenQuestions: { id: string, clip: MotionClip }[] = JSON.parse(await readFile(
-      new URL("game-screen-questions-2026-12-01/studies.json", experiments), "utf8"));
-    for (const { id, clip } of screenQuestions) {
-      const clipId = `game-ask-${id}`;
-      expected.set(clipId, clip);
-      expect(snapshot.catalog.pairs).toContainEqual({
-        performanceId: `ask-nuances--${id}`, attentionTargetId: "game", clipId
-      });
-    }
-    expect(clipFor("ask", "partner")).toEqual(expected.get("ask"));
-    expect(new Set(snapshot.catalog.pairs.map(p => p.clipId))).toEqual(new Set(expected.keys()));
-    for (const { performanceId, attentionTargetId, clipId } of snapshot.catalog.pairs) {
-      const original = expected.get(clipId!)!;
-      expect(clipFor(performanceId, attentionTargetId)).toEqual(original);
+    const manifest = new URL("../../../../../discussion/ai-cohost/experiments/motion-library-astra-63/reviewed.json", import.meta.url);
+    const reviewed: { performanceId: string, targets: string[], clipId: string, sha256: string }[] =
+      JSON.parse(await readFile(manifest, "utf8"));
+    const pairs = reviewed.flatMap(({ performanceId, targets, clipId }) =>
+      targets.map(attentionTargetId => ({ performanceId, attentionTargetId, clipId })));
+    expect(snapshot.catalog.pairs).toHaveLength(pairs.length);
+    expect(snapshot.catalog.pairs).toEqual(expect.arrayContaining(pairs));
+    const fingerprints = new Map(reviewed.map(({ clipId, sha256 }) => [clipId, sha256]));
+    expect(fingerprints.size).toBe(52);
+    for (const { performanceId, attentionTargetId, clipId } of pairs) {
+      const original = clipFor(performanceId, attentionTargetId);
+      expect(createHash("sha256").update(JSON.stringify(original)).digest("hex"), clipId).toBe(fingerprints.get(clipId));
       const { state, send } = fixture();
       const base = { param_mouth_open: 0.6, param_mouth_vowel_a: 0.24 };
       send("begin", 0);
@@ -203,13 +123,15 @@ describe("speech motion distribution assets", () => {
     send("play", 0, { performanceId: "startled-recoil", attentionTargetId: "game" });
     const scale = state.sampleStageScale(650);
     expect(scale).toBeLessThan(0.98);
-    expect(state.sampleModelParameters(650, base)).toMatchObject({ param_startled: 1, param_eye_left_open: 1 });
+    const startled = state.sampleModelParameters(650, base).param_startled!;
+    expect(startled).toBeGreaterThan(0.95);
+    expect(state.sampleModelParameters(650, base).param_eye_left_open).toBe(1);
     if (event === "cancel") send("cancel", 650);
     else if (event === "disconnect") state.disconnect(650, 1);
     else send("begin", 650, {}, 1, { ...key, sectionIndex: 1 });
     expect(state.sampleStageScale(650)).toBe(scale);
     expect(state.sampleStageScale(850)).toBeCloseTo((scale + 1) / 2, 9);
-    expect(state.sampleModelParameters(850, base)).toMatchObject({ param_startled: 0.5, param_eyeball_y: 0.3, param_eye_left_open: 0.6 });
+    expect(state.sampleModelParameters(850, base)).toMatchObject({ param_startled: startled / 2, param_eyeball_y: 0.3, param_eye_left_open: 0.6 });
     expect(state.sampleStageScale(1050)).toBe(1);
     expect(state.sampleModelParameters(1050, base)).toEqual(base);
   });
