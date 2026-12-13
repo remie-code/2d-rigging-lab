@@ -11,6 +11,8 @@ export function createCockpitHttpServer({ reservedServer, host, isClosed, remote
     ["GET /api/events", openSse],
     ["POST /api/stream/stt-engine", operations.handleStreamSttEngine],
     ["POST /api/stream/ocr-enabled", operations.handleStreamOcrEnabled],
+    ["POST /api/direct-audio", operations.handleDirectAudio],
+    ["POST /api/window-audio", operations.handleWindowAudio],
     ["POST /api/stream/start", operations.handleStreamStart],
     ["POST /api/ears/start", operations.handleStreamStart],
     ["POST /api/stream/stop", (_req, res) => operations.handleStreamStop(res)],

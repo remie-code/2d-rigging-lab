@@ -54,6 +54,7 @@ import {
 } from "../view-logic/ghost.mjs";
 import { boundVisionLogEvent, MAX_VISION_LOG_IMAGE_CHARS, MAX_VISION_LOG_IMAGES } from "../view-logic/vision-log.mjs";
 import { formatClock } from "../view-logic/format-time.mjs";
+import { fireAudioLogText } from "../view-logic/fire-audio-log.mjs";
 
 /** @typedef {{ rows: any[]; nextId: number }} FeedState */
 
@@ -114,11 +115,26 @@ export function feedWithGhost(feed, label, nowMs) {
 export function feedWithFireMarker(feed, d, nowMs) {
   return appended(feed, {
     kind: "fire-marker",
+    fireId: d?.fireId ?? null,
     timeText: formatClock((d && d.atMs) || nowMs),
     whoText: "fire",
     markerText: "*",
     text: fireMarkerText(d)
   });
+}
+
+/** @param {FeedState} feed @param {any} d @param {number} nowMs */
+function feedWithFireAudio(feed, d, nowMs) {
+  const text = fireAudioLogText(d);
+  if (!text || !Number.isSafeInteger(d.fireId) || d.fireId <= 0) return feed;
+  const index = feed.rows.findLastIndex((row) =>
+    (row.kind === "fire-marker" || row.kind === "ghost") && row.fireId === d.fireId);
+  if (index === -1) {
+    return appended(feed, { kind: "ghost", fireId: d.fireId, timeText: formatClock(nowMs), text: `発話 #${d.fireId} — ${text}` });
+  }
+  const rows = [...feed.rows];
+  rows[index] = { ...rows[index], text: `${rows[index].text} · ${text}` };
+  return { ...feed, rows };
 }
 
 /**
@@ -312,6 +328,7 @@ export function feedAfterSseEvent(feed, eventName, d, nowMs) {
       return feedWithGhost(feed, discardGhostLabel(d), nowMs);
     case "diagnostic":
       if (d && d.type === "bargeIn") return feedWithBargeInMarker(feed, d, nowMs);
+      if (d?.type === "fireAudioInput" || d?.type === "fireAudioOutcome") return feedWithFireAudio(feed, d, nowMs);
       return feedWithGhost(feed, diagnosticGhostLabel(d), nowMs);
     case "fire":
       return d && d.accepted === true ? feedWithFireMarker(feed, d, nowMs) : feed;

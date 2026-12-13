@@ -135,6 +135,7 @@ export function settingsFromSnapshot(s) {
     compaction: (s && s.compaction) ?? null,
     streamPrep: (s && s.streamPrep) ?? null,
     streamPrepRevision: (s && s.streamPrepRevision) ?? null,
+    directAudioSupported: typeof s?.directAudioSupported === "boolean" ? s.directAudioSupported : null,
     // ①の Codex の頭の fast（{ enabled, applicable, supported }・設定「頭脳・会話」タブ）。compaction と同型の
     // null 許容（codexFastStatus 未注入なら null）。
     codexFast: (s && s.codexFast) ?? null,
@@ -145,16 +146,17 @@ export function settingsFromSnapshot(s) {
 }
 
 /**
- * 配信設定 POST と SSE に共通の版を見て、配信の準備だけを更新する。
+ * 準備設定 POST と SSE に共通の版を見て、準備設定と音声入力の対応可否を更新する。
  * @param {ReturnType<typeof settingsFromSnapshot>} current
- * @param {{ streamPrep?: any; streamPrepRevision?: number | null }} incoming
+ * @param {{ streamPrep?: any; streamPrepRevision?: number | null; directAudioSupported?: boolean | null }} incoming
  */
 export function mergeStreamPrepSnapshot(current, incoming) {
   if (!incoming.streamPrep || (incoming.streamPrepRevision ?? -1) < (current.streamPrepRevision ?? -1)) return current;
   return {
     ...current,
     streamPrep: incoming.streamPrep,
-    streamPrepRevision: incoming.streamPrepRevision ?? null
+    streamPrepRevision: incoming.streamPrepRevision ?? null,
+    directAudioSupported: typeof incoming.directAudioSupported === "boolean" ? incoming.directAudioSupported : null
   };
 }
 
@@ -267,7 +269,8 @@ export function App(props) {
     setSettings((previous) => mergeStreamPrepSnapshot({
       ...nextSettings,
       streamPrep: previous.streamPrep,
-      streamPrepRevision: previous.streamPrepRevision
+      streamPrepRevision: previous.streamPrepRevision,
+      directAudioSupported: previous.directAudioSupported
     }, nextSettings));
     setExtras(venueExtrasFromSnapshot(s)); //                    Discord の入口の有無・話し始めの固定（Discord モード Domain G）
     // 操縦席の作り直し 1 回目のキー（無い古いサーバでは前値のまま）。
@@ -367,7 +370,7 @@ export function App(props) {
 
   /** @param {() => Promise<{ ok: boolean; j: any }>} request */
   const saveStreamPrep = async (request) => {
-    if (streamPrepSavingRef.current) throw new Error("配信設定を保存中");
+    if (streamPrepSavingRef.current) throw new Error("準備設定を保存中");
     streamPrepSavingRef.current = true;
     setStreamPrepSaving(true);
     try {

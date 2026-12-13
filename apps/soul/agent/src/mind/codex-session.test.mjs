@@ -2,11 +2,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { APP_SERVER_ARGS, MCP_CONFIG_READ_FAILED_WARNING, MODEL_LIST_FAILED_WARNING, SERVICE_TIERS, createCodexSession, mcpServerDisableOverrides, serviceTiersFromModelList, sweepCodexRollouts } from "./codex-session.mjs";
+import { encodeWav } from "../voice/wav-encode.mjs";
+import { createVenueWindowAudio } from "../cockpit/venue/window-audio.mjs";
+import { createWindowAudioCapture } from "../window-audio/window-audio-capture.mjs";
 
 class FakeChild extends EventEmitter {
   constructor(onMessage) {
@@ -117,7 +120,10 @@ function makeSpawnHarness(specForProcess = () => ({})) {
       } else if (message.method === "thread/start") {
         threadRequests.push(message);
         if (spec.onThread) spec.onThread(message, api, child);
-        else api.response(message, { thread: { id: spec.threadId ?? `thread-${threadRequests.length}` } });
+        else api.response(message, { thread: {
+          id: spec.threadId ?? `thread-${threadRequests.length}`,
+          ...(spec.effectiveEphemeral !== undefined ? { ephemeral: spec.effectiveEphemeral } : {})
+        } });
       } else if (message.method === "turn/start") {
         turnRequests.push(message);
         if (spec.onTurn) spec.onTurn(message, api, child);
@@ -187,6 +193,388 @@ function createTestSession(harness, scratch, extra = {}) {
     disposeRpcTimeoutMs: 20,
     shutdownTimeoutMs: 20,
     ...extra
+  });
+}
+
+const directAudioImage = { type: "image", source: { type: "base64", media_type: "image/png", data: "AA==" } };
+const directAudioText = { type: "text", text: "既存の入力" };
+const audioClip = (label, sample = 1) => ({
+  label, wav: encodeWav(new Int16Array([sample]), { sampleRate: 16000 })
+});
+
+test("codex-session: passes ordered labeled WAVs alongside existing image and text and cleans up on success", async () => {
+  await withScratch(async (scratch) => {
+    const clips = [audioClip("話者B", 2), audioClip("話者A", 1)];
+    const expectedWavs = clips.map(({ wav }) => Buffer.from(wav));
+    const files = [];
+    const harness = makeSpawnHarness(() => ({
+      effectiveEphemeral: true,
+      onTurn(request, api) {
+        const { input } = request.params;
+        assert.deepEqual(input.map(({ type, text }) => text ?? type),
+          ["localImage", "人格\n\n既存の入力", "話者B", "localAudio", "話者A", "localAudio"]);
+        files.push(...input.filter((item) => item.path).map((item) => item.path));
+        assert.deepEqual(files.slice(1).map((file) => readFileSync(file)), expectedWavs);
+        successfulTurn(api, request, "送信済み");
+      }
+    }));
+    const session = createTestSession(harness, scratch, { model: "gpt-6.3-astra", systemPrompt: "人格", ephemeral: true });
+    try {
+      let reported;
+      let audioValidityChecks = 0;
+      const pending = session.ask([directAudioImage, directAudioText], {
+        audioClips: clips,
+        isAudioInputCurrent() { audioValidityChecks += 1; return true; },
+        onTurnStarted(meta) { reported = { ...meta.audioInput }; }
+      });
+      clips[0].wav.fill(0);
+      clips[1].label = "changed";
+      const result = await pending;
+      assert.equal(result.replyText, "送信済み");
+      assert.deepEqual(result.audioInput, { status: "sent", clipCount: 2 });
+      assert.deepEqual(reported, result.audioInput);
+      assert.equal(audioValidityChecks, 1);
+      assert.ok(files.every((file) => !existsSync(file)));
+      assert.equal(harness.turnRequests.length, 1);
+    } finally {
+      await session.dispose();
+    }
+  });
+});
+
+for (const validity of ["expired", "throws", "non-boolean"]) {
+  test(`codex-session: staged audio is dropped immediately before turn/start when the validity check ${validity}`, async () => {
+    await withScratch(async (scratch) => {
+      let invalidated = false;
+      let cwd;
+      let validityChecks = 0;
+      let stagedAtValidityCheck;
+      const audioOnDisk = () => readdirSync(cwd).filter((name) => name.startsWith("audio-"));
+      const harness = makeSpawnHarness(() => ({
+        onThread(request, api) {
+          cwd = request.params.cwd;
+          assert.equal(audioOnDisk().length, 0);
+          assert.equal(validityChecks, 0);
+          invalidated = true;
+          api.response(request, { thread: { id: "thread-after-venue-change", ephemeral: true }, model: "gpt-6.3-astra" });
+        },
+        onTurn(request, api) {
+          assert.equal(validityChecks, 1);
+          assert.deepEqual(audioOnDisk(), []);
+          assert.deepEqual(request.params.input.map(({ type }) => type), ["localImage", "text"]);
+          successfulTurn(api, request, "会話継続");
+        }
+      }));
+      const session = createTestSession(harness, scratch, { model: "gpt-6.3-astra", ephemeral: true });
+      try {
+        let reported;
+        const result = await session.ask([directAudioImage, directAudioText], {
+          audioClips: [audioClip("旧VCの話者")],
+          isAudioInputCurrent() {
+            validityChecks += 1;
+            stagedAtValidityCheck = audioOnDisk().length;
+            if (validity === "throws") throw new Error("fixture venue lookup failed");
+            if (validity === "non-boolean") return /** @type {any} */ (Promise.resolve(true));
+            return !invalidated;
+          },
+          onTurnStarted(meta) { reported = meta.audioInput; }
+        });
+        assert.equal(result.replyText, "会話継続");
+        assert.equal(stagedAtValidityCheck, 1);
+        assert.deepEqual(result.audioInput, { status: "invalidated", clipCount: 0 });
+        assert.deepEqual(reported, result.audioInput);
+        assert.equal(harness.turnRequests.length, 1);
+      } finally {
+        await session.dispose();
+      }
+    });
+  });
+}
+
+test("codex-session: invalid WAV falls back to the original text", async () => {
+  await withScratch(async (scratch) => {
+    const harness = makeSpawnHarness(() => ({ effectiveEphemeral: true }));
+    const session = createTestSession(harness, scratch, { model: "gpt-6.3-astra", systemPrompt: "人格", ephemeral: true });
+    try {
+      const result = await session.ask("質問", {
+        audioClips: [{ label: "A", wav: Buffer.from("invalid WAV") }]
+      });
+      assert.deepEqual(result.audioInput, { status: "preparation-failed", clipCount: 0 });
+      assert.equal(result.replyText, "はい。");
+      assert.deepEqual(harness.turnRequests.map((request) => request.params.input),
+        [[{ type: "text", text: "人格\n\n質問" }]]);
+    } finally {
+      await session.dispose();
+    }
+  });
+});
+
+for (const [failure, windowStatus] of [
+  ["none", "sent"],
+  ["invalidation", "invalidated"],
+  ["malformed WAV", "preparation-failed"],
+  ["partial write", "preparation-failed"],
+  ["persistent thread", "persistent-thread"],
+  ["unknown persistence", "thread-persistence-unknown"],
+  ["unsupported effective model", "unsupported-model"],
+  ["turn rejection", "sent"]
+]) {
+  test(`codex-session: window and people have independent WAV delivery (${failure})`, async () => {
+    await withScratch(async (scratch) => {
+      let current = true;
+      const writes = [];
+      const write = fs.writeFileSync;
+      fs.writeFileSync = (file, ...rest) => {
+        if (typeof file === "string" && path.basename(file).startsWith("audio-")) {
+          writes.push(file);
+          if (failure === "partial write" && writes.length === 3) {
+            write(file, "fixture incomplete WAV");
+            throw new Error("fixture write failure");
+          }
+        }
+        return write(file, ...rest);
+      };
+      syncBuiltinESMExports();
+      const gateBlocked = ["persistent-thread", "thread-persistence-unknown", "unsupported-model"].includes(windowStatus);
+      const harness = makeSpawnHarness(() => ({
+        onThread(request, api) {
+          current = failure !== "invalidation";
+          api.response(request, {
+            thread: { id: "thread-separated-audio", ephemeral: failure === "unknown persistence"
+              ? undefined : failure !== "persistent thread" },
+            model: failure === "unsupported effective model" ? "gpt-6.1-sol" : "gpt-6.3-astra"
+          });
+        },
+        onTurn(request, api) {
+          const { input } = request.params;
+          const labels = ["localImage", "人格\n\n既存の入力"];
+          if (!gateBlocked) labels.push("模擬の話者", "localAudio");
+          if (windowStatus === "sent") labels.push("見ている窓の音", "localAudio", "見ている窓の音 2", "localAudio");
+          assert.deepEqual(input.map(({ type, text }) => text ?? type), labels);
+          assert.deepEqual(writes.filter(existsSync), input.filter(({ type }) => type === "localAudio").map(({ path }) => path));
+          if (failure === "turn rejection") api.rpcError(request, "fixture rejected the turn");
+          else successfulTurn(api, request, "会話継続");
+        }
+      }));
+      const session = createTestSession(harness, scratch, { model: "gpt-6.3-astra", systemPrompt: "人格", ephemeral: true });
+      try {
+        let reported;
+        const pending = session.ask([directAudioImage, directAudioText], {
+          audioSources: [
+            { source: "people", audioClips: [audioClip("模擬の話者")] },
+            { source: "window", isAudioInputCurrent: () => current, audioClips: [
+              { label: "見ている窓の音", wav: failure === "malformed WAV" ? Buffer.alloc(1)
+                : encodeWav(Buffer.alloc(441 * 4), { sampleRate: 44100, channels: 2 }) },
+              audioClip("見ている窓の音 2")
+            ] }
+          ],
+          onTurnStarted(meta) { reported = meta.audioInputs; }
+        });
+        if (failure === "turn rejection") {
+          await assert.rejects(pending, /fixture rejected the turn/);
+          assert.equal(reported, undefined);
+        } else {
+          const result = await pending;
+          assert.deepEqual(result.audioInputs, [
+            { source: "people", status: gateBlocked ? windowStatus : "sent", clipCount: gateBlocked ? 0 : 1 },
+            { source: "window", status: windowStatus, clipCount: windowStatus === "sent" ? 2 : 0 }
+          ]);
+          assert.deepEqual(reported, result.audioInputs);
+        }
+        assert.equal(harness.threadRequests[0].params.ephemeral, true);
+        assert.equal(harness.turnRequests.length, 1);
+        assert.ok(writes.every((file) => !existsSync(file)));
+      } finally {
+        fs.writeFileSync = write;
+        syncBuiltinESMExports();
+        await session.dispose();
+      }
+    });
+  });
+}
+
+test("codex-session: a partially written audio batch is removed before the original image and text are sent", async () => {
+  await withScratch(async (scratch) => {
+    const originalWrite = fs.writeFileSync;
+    const audioFiles = [];
+    fs.writeFileSync = (file, ...rest) => {
+      if (typeof file === "string" && path.basename(file).startsWith("audio-")) {
+        audioFiles.push(file);
+        if (audioFiles.length === 2) {
+          originalWrite(file, "incomplete WAV");
+          throw new Error("fixture partial audio write");
+        }
+      }
+      return originalWrite(file, ...rest);
+    };
+    syncBuiltinESMExports();
+    const harness = makeSpawnHarness(() => ({
+      effectiveEphemeral: true,
+      onTurn(request, api) {
+        assert.deepEqual(request.params.input.map(({ type }) => type), ["localImage", "text"]);
+        assert.ok(existsSync(request.params.input[0].path));
+        assert.equal(audioFiles.length, 2);
+        assert.ok(audioFiles.every((file) => !existsSync(file)));
+        successfulTurn(api, request, "会話継続");
+      }
+    }));
+    const session = createTestSession(harness, scratch, { model: "gpt-6.3-astra", ephemeral: true });
+    try {
+      let reported;
+      const result = await session.ask([directAudioImage, directAudioText], {
+        audioClips: [audioClip("A"), audioClip("B")], onTurnStarted(meta) { reported = meta.audioInput; }
+      });
+      assert.equal(result.replyText, "会話継続");
+      assert.deepEqual(result.audioInput, { status: "preparation-failed", clipCount: 0 });
+      assert.deepEqual(reported, result.audioInput);
+      assert.equal(harness.turnRequests.length, 1);
+    } finally {
+      fs.writeFileSync = originalWrite;
+      syncBuiltinESMExports();
+      await session.dispose();
+    }
+  });
+});
+
+for (const requestedModel of ["gpt-6.1-sol", "gpt-6.3-astra"]) {
+  test(`codex-session: no audio is sent with effective GPT-6.1 Sol (requested ${requestedModel})`, async () => {
+    await withScratch(async (scratch) => {
+      const harness = makeSpawnHarness(() => ({
+        onThread(request, api) {
+          api.response(request, { thread: { id: "older-model" }, model: "gpt-6.1-sol" });
+        },
+        onTurn(request, api) {
+          assert.deepEqual(request.params.input.map(({ type }) => type), ["localImage", "text"]);
+          successfulTurn(api, request, "通常の返事");
+        }
+      }));
+      const session = createTestSession(harness, scratch, { model: requestedModel });
+      try {
+        const content = [directAudioImage, directAudioText];
+        const result = await session.ask(content, { audioClips: [audioClip("A")] });
+        assert.deepEqual(result.audioInput, { status: "unsupported-model", clipCount: 0 });
+        assert.equal(result.replyText, "通常の返事");
+        assert.equal("audioInput" in await session.ask(content), false);
+      } finally {
+        await session.dispose();
+      }
+    });
+  });
+}
+
+for (const { requested, effective, status } of [
+  { requested: true, effective: false, status: "persistent-thread" },
+  { requested: true, effective: undefined, status: "thread-persistence-unknown" },
+  { requested: true, effective: "true", status: "thread-persistence-unknown" },
+  { requested: undefined, effective: false, status: "persistent-thread" },
+  { requested: undefined, effective: undefined, status: "thread-persistence-unknown" }
+]) {
+  test(`codex-session: does not stage or send audio with ephemeral request ${String(requested)} and response ${JSON.stringify(effective)}`, async () => {
+    await withScratch(async (scratch) => {
+      const harness = makeSpawnHarness(() => ({
+        effectiveEphemeral: effective,
+        onTurn(request, api) {
+          assert.deepEqual(request.params.input.map(({ type }) => type), ["localImage", "text"]);
+          assert.ok(existsSync(request.params.input[0].path));
+          assert.deepEqual(readdirSync(request.params.cwd).filter((name) => name.startsWith("audio-")), []);
+          successfulTurn(api, request, "会話継続");
+        }
+      }));
+      const session = createTestSession(harness, scratch, { model: "gpt-6.3-astra", ephemeral: requested });
+      try {
+        let reported;
+        let validityChecks = 0;
+        const result = await session.ask([directAudioImage, directAudioText], {
+          audioClips: [audioClip("話者A")],
+          isAudioInputCurrent() { validityChecks += 1; return true; },
+          onTurnStarted(meta) { reported = meta.audioInput; }
+        });
+        assert.equal(result.replyText, "会話継続");
+        assert.deepEqual(result.audioInput, { status, clipCount: 0 });
+        assert.deepEqual(reported, result.audioInput);
+        assert.equal(validityChecks, 0);
+        assert.equal(harness.turnRequests.length, 1);
+        assert.equal(harness.threadRequests[0].params.ephemeral, requested);
+        assert.equal(existsSync(harness.turnRequests[0].params.input[0].path), false);
+      } finally {
+        await session.dispose();
+      }
+    });
+  });
+}
+
+test("codex-session: reconnect checks the new thread's persistence state before sending audio", async () => {
+  await withScratch(async (scratch) => {
+    const harness = makeSpawnHarness((index) => ({
+      effectiveEphemeral: index === 0 ? true : undefined
+    }));
+    const session = createTestSession(harness, scratch, { model: "gpt-6.3-astra", ephemeral: true });
+    try {
+      const options = { audioClips: [audioClip("話者A")] };
+      const first = await session.ask("初回", options);
+      assert.deepEqual(first.audioInput, { status: "sent", clipCount: 1 });
+      const firstThreadId = session.conversationKey();
+      const firstWav = harness.turnRequests[0].params.input.find(({ type }) => type === "localAudio").path;
+      assert.equal(existsSync(firstWav), false);
+      await new Promise((resolve) => {
+        harness.children[0].once("exit", resolve);
+        harness.children[0].exit();
+      });
+      assert.equal(session.conversationKey(), null);
+      const second = await session.ask("再接続", options);
+      assert.deepEqual(second.audioInput, { status: "thread-persistence-unknown", clipCount: 0 });
+      assert.notEqual(session.conversationKey(), firstThreadId);
+      assert.deepEqual(harness.turnRequests[1].params.input.map(({ type }) => type), ["text"]);
+      assert.equal(harness.turnRequests.length, 2);
+    } finally {
+      await session.dispose();
+    }
+  });
+});
+
+for (const failure of ["start rejection", "turn failure", "dispose before ack", "dispose after ack"]) {
+  test(`codex-session: WAV is removed on ${failure} without repeating the inference`, async () => {
+    await withScratch(async (scratch) => {
+      let file;
+      let signalRequested;
+      const requested = new Promise((resolve) => { signalRequested = resolve; });
+      const harness = makeSpawnHarness(() => ({
+        effectiveEphemeral: true,
+        onTurn(request, api) {
+          file = request.params.input.find((item) => item.type === "localAudio")?.path;
+          assert.ok(existsSync(file));
+          signalRequested();
+          if (failure === "start rejection") api.rpcError(request, "fixture rejected the turn");
+          if (failure === "turn failure" || failure === "dispose after ack") {
+            const turn = { id: "failing-turn", status: "inProgress", items: [] };
+            api.response(request, { turn });
+            if (failure === "turn failure") {
+              api.notification("turn/completed", {
+                threadId: request.params.threadId, turn: { ...turn, status: "failed", error: { message: "fixture turn failed" } }
+              });
+            }
+          }
+        }
+      }));
+      const session = createTestSession(harness, scratch, { model: "gpt-6.3-astra", ephemeral: true });
+      try {
+        let signalAccepted;
+        const accepted = new Promise((resolve) => { signalAccepted = resolve; });
+        let reported;
+        const finished = assert.rejects(session.ask("q", {
+          audioClips: [audioClip("A")], onTurnStarted(meta) { reported = meta.audioInput; signalAccepted(); }
+        }), /fixture|disposed/);
+        await requested;
+        if (failure === "dispose after ack") await accepted;
+        if (failure.startsWith("dispose")) await session.dispose();
+        await finished;
+        assert.equal(reported?.status, failure === "turn failure" || failure === "dispose after ack" ? "sent" : undefined);
+        assert.equal(existsSync(file), false);
+        assert.equal(harness.turnRequests.length, 1);
+      } finally {
+        await session.dispose();
+      }
+    });
   });
 }
 
@@ -369,6 +757,103 @@ test("codex-session: vision remains image-first, localImage exists during turn, 
     assert.equal(capturedInput[3].text, "SYS\n\n元の質問");
     assert.ok(capturedInput.slice(0, 3).every((item) => !existsSync(item.path)));
     await session.dispose();
+  });
+});
+
+test("codex-session: drops the old window just before turn/start and keeps Discord material and people audio", async () => {
+  await withScratch(async (scratch) => {
+    let current = true;
+    let dispatched;
+    const harness = makeSpawnHarness(() => ({
+      onThread(request, api) {
+        assert.equal(request.params.ephemeral, true);
+        current = false;
+        api.response(request, { thread: { id: "vision-guard", ephemeral: true } });
+      },
+      onTurn(request, api) {
+        const { input } = request.params;
+        assert.deepEqual(input.map(({ type, text }) => text ?? type),
+          ["人格\n\n会話の内容", "共有した資料", "localImage", "模擬の話者", "localAudio"]);
+        assert.equal(readFileSync(input[2].path, "utf8"), "Discord attachment");
+        successfulTurn(api, request, "会話継続");
+      }
+    }));
+    const session = createTestSession(harness, scratch, { model: "gpt-6.3-astra", systemPrompt: "人格", ephemeral: true });
+    const instruction = "直前の画像を確認する";
+    try {
+      const result = await session.ask([
+        directAudioImage,
+        { type: "text", text: `会話の内容\n${instruction}` },
+        { type: "text", text: "共有した資料" },
+        { type: "image", source: { ...directAudioImage.source, data: Buffer.from("Discord attachment").toString("base64") } }
+      ], {
+        visionInput: { isCurrent: () => current, frameCount: 1, instructionSuffix: instruction, onDispatch: (value) => { dispatched = value; } },
+        audioSources: [
+          { source: "people", audioClips: [audioClip("模擬の話者")] },
+          { source: "window", audioClips: [audioClip("旧窓")], isAudioInputCurrent: () => current }
+        ]
+      });
+      assert.equal(result.replyText, "会話継続");
+      assert.equal(dispatched, false);
+      assert.equal(result.audioInputs.find(({ source }) => source === "people").status, "sent");
+      assert.equal(result.audioInputs.find(({ source }) => source === "window").status, "invalidated");
+    } finally {
+      await session.dispose();
+    }
+  });
+});
+
+test("codex-session: a loopback error while preparing turn/start keeps the same window's JPEG", async () => {
+  await withScratch(async (scratch) => {
+    let failLoopback;
+    let includedImage;
+    const buffer = {};
+    const windowAudio = createVenueWindowAudio({
+      captureFactory: (hooks) => createWindowAudioCapture({
+        ...hooks,
+        resolveTarget: async () => ({ target: { key: "1:12:123" } }),
+        startLoopback(_target, { onReady, onEnd }) {
+          failLoopback = () => onEnd({ kind: "failed", message: "fixture WASAPI error" });
+          onReady();
+          return () => {};
+        }
+      })
+    });
+    const harness = makeSpawnHarness(() => ({
+      onThread(request, api) {
+        failLoopback();
+        api.response(request, { thread: { id: "vision-loopback-failure", ephemeral: true } });
+      },
+      onTurn(request, api) {
+        assert.deepEqual(request.params.input.map(({ type, text }) => text ?? type),
+          ["localImage", "人格\n\n既存の入力", "模擬の話者", "localAudio"]);
+        successfulTurn(api, request, "画面を確認できたよ。");
+      }
+    }));
+    const session = createTestSession(harness, scratch, { model: "gpt-6.3-astra", systemPrompt: "人格", ephemeral: true });
+    try {
+      windowAudio.sync({ buffer, title: "Game", live: true, fixed: true, channel: null });
+      await new Promise(setImmediate);
+      const lease = windowAudio.getInput(buffer);
+      assert.ok(lease.source);
+      const photograph = windowAudio.guardCapture(async () => ({ jpegBase64: directAudioImage.source.data }));
+      const image = await photograph("Game");
+      const result = await session.ask([directAudioImage, directAudioText], {
+        visionInput: { isCurrent: image.isCurrent, frameCount: 1, instructionSuffix: "画像の指示", onDispatch: (included) => { includedImage = included; } },
+        audioSources: [
+          { source: "people", audioClips: [audioClip("模擬の話者")] },
+          { source: "window", audioClips: [audioClip("窓")], isAudioInputCurrent: lease.isCurrent }
+        ]
+      });
+      assert.equal(includedImage, true);
+      assert.equal(image.isCurrent(), true);
+      assert.equal(lease.isCurrent(), false);
+      assert.equal(result.audioInputs.find(({ source }) => source === "window").status, "invalidated");
+      assert.equal(result.replyText, "画面を確認できたよ。");
+    } finally {
+      windowAudio.sync(null);
+      await session.dispose();
+    }
   });
 });
 

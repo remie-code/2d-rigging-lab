@@ -521,3 +521,20 @@ const REQUEST_ERROR_PREFIX = {
 export function requestErrorText(kind, e) {
   return REQUEST_ERROR_PREFIX[kind] + ": " + e;
 }
+/**
+ * @param {unknown} enabled Saved preference for this experience.
+ * @param {boolean | null | undefined} supported Effective model capability from the server.
+ */
+export function directAudioToggleView(enabled, supported) {
+  const checked = enabled === true;
+  if (supported === false) {
+    return { checked, text: "現在のモデルには音声を送りません。対応モデルは GPT-6.3 Astra です。" };
+  }
+  if (supported !== true) {
+    return { checked, text: "音声入力の対応状況を確認できません。対応モデルは GPT-6.3 Astra です。" };
+  }
+  return {
+    checked,
+    text: checked ? "会話の推論に音声を送ります。" : "音声の直接入力は OFF です。"
+  };
+}

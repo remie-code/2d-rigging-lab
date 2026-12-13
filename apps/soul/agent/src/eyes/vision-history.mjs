@@ -88,7 +88,7 @@ export function createVisionHistory({
     const startedAtMs = nowImpl();
     const { frameCount, intervalMs } = forSource.settings;
     const maxAgeMs = (frameCount - 0.5) * intervalMs;
-    history = history.filter((frame) => frame.capturedAtMs >= startedAtMs - maxAgeMs);
+    history = history.filter((frame) => frame.capturedAtMs >= startedAtMs - maxAgeMs && frame.isCurrent?.() !== false);
     if (sampling || foreground) return;
     sampling = true;
     const revision = windowRevision;
@@ -106,7 +106,7 @@ export function createVisionHistory({
       const oldestMs = capturedAtMs - maxAgeMs;
       history = history.filter((frame) => frame.capturedAtMs >= oldestMs && frame.capturedAtMs < capturedAtMs);
       if (result.jpegBase64.length > MAX_HISTORY_BASE64_CHARS) return;
-      history.push(toFrame(result, capturedAtMs, capturedAtMs));
+      history.push({ ...toFrame(result, capturedAtMs, capturedAtMs), isCurrent: result.isCurrent });
       let chars = history.reduce((total, frame) => total + frame.jpegBase64.length, 0);
       while (history.length > frameCount || chars > MAX_HISTORY_BASE64_CHARS) {
         chars -= history.shift().jpegBase64.length;
@@ -126,17 +126,26 @@ export function createVisionHistory({
     previousCapture?.abort();
   }
 
-  function setSource(venueKey, title, requestedSettings) {
+  function setSource(venueKey, title, requestedSettings, fixed = false) {
     if (venueKey == null || !title) {
       stop();
       return;
     }
     const settings = normalizeVisionHistorySettings(requestedSettings);
     if (source?.venueKey === venueKey && source.title === title &&
-        source.settings.frameCount === settings.frameCount && source.settings.intervalMs === settings.intervalMs) return;
+        source.settings.frameCount === settings.frameCount && source.settings.intervalMs === settings.intervalMs) {
+      if (source.fixed !== fixed) {
+        source.fixed = fixed;
+        source.modeRevision += 1;
+        history = [];
+        windowIdentity = null;
+        windowRevision += 1;
+      }
+      return;
+    }
 
     stop();
-    const nextSource = { venueKey, title, settings };
+    const nextSource = { venueKey, title, settings, fixed, modeRevision: 0 };
     source = nextSource;
     if (settings.frameCount > 1) {
       timer = setIntervalImpl(() => void sample(nextSource), settings.intervalMs);
@@ -156,6 +165,7 @@ export function createVisionHistory({
     const available = history.slice();
     const sampledIdentity = windowIdentity;
     const sampledRevision = windowRevision;
+    const sampledModeRevision = currentSource.modeRevision;
     try {
       const result = await take(title, false, request.signal);
       if (source !== currentSource) return captureFailed("aborted", "vision source changed during capture");
@@ -166,10 +176,10 @@ export function createVisionHistory({
       const identity = result.windowIdentity || null;
       const currentAtMs = captureTime(result, requestedAtMs);
       const canUseHistory = identity && identity === sampledIdentity && windowRevision === sampledRevision;
-      setWindowIdentity(identity);
       const frames = canUseHistory
-        ? selectHistory(available, currentSource.settings, requestedAtMs, currentAtMs)
+        ? selectHistory(available.filter((frame) => frame.isCurrent?.() !== false), currentSource.settings, requestedAtMs, currentAtMs)
         : [];
+      if (currentSource.modeRevision === sampledModeRevision) setWindowIdentity(identity);
       frames.push(toFrame(result, currentAtMs, currentAtMs));
       return { ...result, frames };
     } finally {

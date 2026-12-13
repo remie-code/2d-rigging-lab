@@ -4,6 +4,8 @@
 
 | Path | Status | Content |
 |---|---|---|
+| [配信と Discord の窓音](window-audio-wave-plan.md) | 2026-12-13 両Wave独立レビュー合格 | 配信で本人確認。音声区間と応答待ち時間は別途検討 |
+| [配信と Discord の音声入力](direct-audio-wave-plan.md) | 2026-12-12 両Wave独立レビュー合格、本人了承 | 配信マイク・話者別音声を6.3 Astraへ。[統合結果](../waves/direct-audio/wave-2-completion.md) |
 | [6.3 Astra と直前の画面](astra-63-vision-history-wave-plan.md) | 2026-12-12 両Wave独立レビュー合格、本人了承 | モデル対応と画面履歴をCockpitに統合。[実機4条件](../waves/astra-63-vision-history/wave-2-completion.md) |
 | [発話モーションの演技一覧キャッシュ](sentence-motion-catalog-cache-wave-plan.md) | 実装・実API確認・独立レビュー合格（2026-11-28） | 毎文の一括判定で、配布中の演技説明3,938トークンを次の台詞でも再利用できた。[検証結果](../reviews/sentence-motion-catalog-cache.md) |
 | [YouTubeコメントの再取り込み](youtube-comment-redelivery-wave-plan.md) | 実装・独立レビュー合格（2026-11-25） | 再接続時に既読の挨拶が重なる現象と、場単位の既読管理。[検証結果](../reviews/youtube-comment-redelivery.md) |

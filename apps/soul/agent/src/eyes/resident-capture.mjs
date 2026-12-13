@@ -37,6 +37,7 @@
  *  stdin への書き込み失敗（EPIPE 等）は error リスナで握る（落ちたことは exit で知る）。
  */
 
+import { FIND_WINDOW_BY_TITLE, isWindowTarget, PINNED_WINDOW_FUNCTION, WINDOW_IDENTITY_PINVOKES } from "./window-target.mjs";
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 
@@ -95,6 +96,7 @@ export function buildResidentCaptureScriptText(opts = {}) {
     '  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);',
     '  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);',
     '  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);',
+    ...WINDOW_IDENTITY_PINVOKES,
     "  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }",
     "}",
     "'@",
@@ -102,10 +104,17 @@ export function buildResidentCaptureScriptText(opts = {}) {
     "$encoder = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1",
     `$maxSide = ${maxSide}`,
     `$jpegQuality = [int64]${jpegQuality}`,
-    "function Invoke-EyesCapture([string]$title) {",
-    "  $proc = Get-Process | Where-Object { $_.MainWindowTitle -eq $title } | Select-Object -First 1",
+    ...PINNED_WINDOW_FUNCTION,
+    "function Invoke-EyesCapture([string]$title, [int]$ownerId, [long]$windowHandle, [long]$startedAt) {",
+    "  if ($ownerId -gt 0) {",
+    "    $hwnd = [IntPtr]$windowHandle",
+    "    $proc = Confirm-EyesWindow $ownerId $windowHandle $startedAt",
+    "  } else {",
+    `    ${FIND_WINDOW_BY_TITLE}`,
+    "    $proc = $matchesByTitle | Select-Object -First 1",
+    "    $hwnd = $proc.MainWindowHandle",
+    "  }",
     "  if (-not $proc) { return @('CAPTURE_FAIL', 'notFound', \"window not found: $title\") }",
-    "  $hwnd = $proc.MainWindowHandle",
     "  if ([EyesNative]::IsIconic($hwnd)) { return @('CAPTURE_FAIL', 'minimized', 'window is minimized') }",
     "  $rect = New-Object EyesNative+RECT",
     "  [void][EyesNative]::GetWindowRect($hwnd, [ref]$rect)",
@@ -135,7 +144,12 @@ export function buildResidentCaptureScriptText(opts = {}) {
     "  $resized.Dispose()",
     "  $b64 = [Convert]::ToBase64String($ms.ToArray())",
     "  $ms.Dispose()",
-    '  return @(\'CAPTURE_OK\', [string]$outW, [string]$outH, $b64, "$($proc.Id):$($hwnd.ToInt64())", [string]$capturedAtMs)',
+    "  if ($ownerId -gt 0 -and -not (Confirm-EyesWindow $ownerId $windowHandle $startedAt)) {",
+    "    return @('CAPTURE_FAIL', 'notFound', 'selected window closed during capture')",
+    "  }",
+    '  $identity = "$($proc.Id):$($hwnd.ToInt64())"',
+    '  if ($ownerId -gt 0) { $identity = "${identity}:$startedAt" }',
+    "  return @('CAPTURE_OK', [string]$outW, [string]$outH, $b64, $identity, [string]$capturedAtMs)",
     "}",
     "$out = [Console]::Out",
     "$reader = [Console]::In",
@@ -148,9 +162,13 @@ export function buildResidentCaptureScriptText(opts = {}) {
     "  if ($parts.Length -lt 2 -or $parts[0] -ne 'CAPTURE') { continue }",
     "  $id = $parts[1]",
     "  try {",
-    "    if ($parts.Length -ne 3) { throw 'malformed capture request' }",
+    "    if ($parts.Length -ne 3 -and $parts.Length -ne 6) { throw 'malformed capture request' }",
     "    $title = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($parts[2]))",
-    "    $lines = Invoke-EyesCapture $title",
+    "    if ($parts.Length -eq 6) {",
+    "      $lines = Invoke-EyesCapture $title $parts[3] $parts[4] $parts[5]",
+    "    } else {",
+    "      $lines = Invoke-EyesCapture $title",
+    "    }",
     "  } catch {",
     "    $lines = @('CAPTURE_FAIL', 'failed', [string]$_.Exception.Message)",
     "  }",
@@ -165,16 +183,19 @@ export function buildResidentCaptureScriptText(opts = {}) {
  * 要求 1 行を組む純関数（テスト用に公開）。
  * @param {string} id
  * @param {string} title
+ * @param {{pid:number, hwnd:string, processStartedAt:string}} [target]
  * @returns {string}
  */
-export function buildResidentCaptureRequestLine(id, title) {
-  return `CAPTURE ${id} ${Buffer.from(title, "utf8").toString("base64")}\n`;
+export function buildResidentCaptureRequestLine(id, title, target) {
+  if (target && !isWindowTarget(target)) throw new TypeError("Invalid pinned window target");
+  const pinned = target ? ` ${target.pid} ${target.hwnd} ${target.processStartedAt}` : "";
+  return `CAPTURE ${id} ${Buffer.from(title, "utf8").toString("base64")}${pinned}\n`;
 }
 
 /**
  * @typedef {{ jpegBase64: string; width: number; height: number; elapsedMs: number; windowIdentity?: string; capturedAtMs?: number } |
  *   { error: { kind: "notFound"|"minimized"|"failed"|"timeout"|"aborted"; message: string } }} CaptureResult
- * @typedef {{ background?: boolean; includeWindowIdentity?: boolean; includeCaptureTimestamp?: boolean; signal?: AbortSignal }} CaptureOptions
+ * @typedef {{ target?: {pid:number, hwnd:string, processStartedAt:string}; background?: boolean; includeWindowIdentity?: boolean; includeCaptureTimestamp?: boolean; signal?: AbortSignal }} CaptureOptions
  */
 
 /**
@@ -562,7 +583,7 @@ export function createResidentCapture(options = {}) {
           }, captureTimeoutMs)
         );
         try {
-          w.child.stdin.write(buildResidentCaptureRequestLine(id, title));
+          w.child.stdin.write(buildResidentCaptureRequestLine(id, title, options.target));
         } catch (error) {
           // 書けない = 子が既に落ちている。その回は failed で返す（立ち上げ直しは exit の知らせが担う）。
           settleInflight({

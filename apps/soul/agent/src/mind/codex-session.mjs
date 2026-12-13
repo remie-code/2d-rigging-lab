@@ -78,6 +78,8 @@ import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { assertSubscriptionAuthEnvOpenAI } from "./env-guard.mjs";
 import { DEFAULT_SYSTEM_PROMPT } from "./llm-session.mjs";
+import { createCodexAudioDelivery, removeTempFiles } from "./codex-audio-input.mjs";
+import { omitStaleScreen } from "./vision-input.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -86,6 +88,12 @@ const ROLLOUT_FILENAME_RE = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.
 
 export const DEFAULT_MODEL = "gpt-5.6-terra";
 export const DEFAULT_EFFORT = "none";
+export const DIRECT_AUDIO_CODEX_MODEL = "gpt-6.3-astra";
+
+/** @param {unknown} model */
+export function supportsDirectAudioForCodexModel(model) {
+  return model === DIRECT_AUDIO_CODEX_MODEL;
+}
 
 /**
  * `config/read`（ユーザー設定の MCP の名前の読み取り）に失敗したときの警告。onWarning にこの値そのものを渡す。
@@ -326,6 +334,12 @@ function snapshotInput(content, workingDirectory, tempFiles) {
   if (input.length === 0) throw new TypeError("ask(content): no supported text or image content blocks.");
   return input;
 }
+
+/** @typedef {import("./codex-audio-input.mjs").DirectAudioClip} DirectAudioClip */
+/** @typedef {import("./codex-audio-input.mjs").DirectAudioInput} DirectAudioInput */
+/** @typedef {import("./codex-audio-input.mjs").DirectAudioSource} DirectAudioSource */
+/** @typedef {import("./codex-audio-input.mjs").DirectAudioSourceInput} DirectAudioSourceInput */
+/** @typedef {import("./vision-input.mjs").VisionInputGuard} VisionInputGuard */
 
 /** Preserve image-first order by merging the prompt into the first text item. */
 function withSystemPrompt(input, systemPrompt) {
@@ -707,6 +721,9 @@ export function createCodexSession(options = {}) {
   let connection = null;
   let connectionGeneration = 0;
   let threadId = null;
+  let threadModel = model;
+  /** @type {boolean | null} */
+  let threadEphemeral = null;
   let threadHasSuccessfulTurn = false;
   let resetPromise = Promise.resolve();
   let activeAsk = null;
@@ -749,6 +766,7 @@ export function createCodexSession(options = {}) {
     if (connection === stale) {
       connection = null;
       threadId = null;
+      threadEphemeral = null;
       threadHasSuccessfulTurn = false;
       lastContext = null;
       pendingPersonaThreadId = null;
@@ -773,6 +791,7 @@ export function createCodexSession(options = {}) {
     const active = activeAsk;
     if (active && threadId === active.threadId) {
       threadId = null;
+      threadEphemeral = null;
       threadHasSuccessfulTurn = false;
       lastContext = null;
       pendingPersonaThreadId = null;
@@ -1074,7 +1093,9 @@ export function createCodexSession(options = {}) {
 
   /** @param {{ prefetchServiceTiers?: boolean }} [ensureOptions] */
   const ensureThread = async (ensureOptions = {}) => {
-    if (connection && threadId) return { connection, threadId, generation: connectionGeneration };
+    if (connection && threadId) {
+      return { connection, threadId, generation: connectionGeneration, model: threadModel, ephemeral: threadEphemeral };
+    }
     const ready = await ensureConnection();
     // 段の一覧は thread/start の準備（config/read）と並べて読み始める（最初の ask で待ちを重ねない）。
     if (ensureOptions.prefetchServiceTiers) void serviceTiersFor(ready.connection);
@@ -1095,19 +1116,21 @@ export function createCodexSession(options = {}) {
       const id = result?.thread?.id;
       if (typeof id !== "string" || id.length === 0) throw protocolError("thread/start response is missing thread.id");
       threadId = id;
+      threadModel = typeof result?.model === "string" ? result.model : model;
+      threadEphemeral = typeof result?.thread?.ephemeral === "boolean" ? result.thread.ephemeral : null;
       threadHasSuccessfulTurn = false;
       lastContext = null;
       pendingPersonaThreadId = null;
       if (!threadIds.includes(id)) {
         threadIds.push(id);
         // 使い捨て（応答の thread も ephemeral）なら記録ファイルは無い。台帳に載せず、掃除の対象にもしない。
-        if (!(ephemeral && result?.thread?.ephemeral === true)) {
+        if (!(ephemeral && threadEphemeral === true)) {
           persistedThreadIds.push(id);
           liveThreadIds.add(id);
           appendLedger(ledgerPath, id);
         }
       }
-      return { connection: ready.connection, threadId: id, generation: ready.generation };
+      return { connection: ready.connection, threadId: id, generation: ready.generation, model: threadModel, ephemeral: threadEphemeral };
     } catch (error) { throw error; }
   };
 
@@ -1136,11 +1159,16 @@ export function createCodexSession(options = {}) {
      * Existing one-argument callers remain valid. Wave 2 can opt into the
      * ordered append-only stream through the additive second argument.
      * @param {string | Array<any>} content
-     * @param {{onTextDelta?: (delta: string, meta: {itemId:string;threadId:string;turnId:string;elapsedMs:number}) => void; onTextDone?: (meta: {itemId:string;phase:string|null;threadId:string;turnId:string;elapsedMs:number}) => void; serviceTier?: "default" | "priority" | null; onTurnStarted?: (meta: {threadId:string;turnId:string;serviceTier:string|null}) => void}} [askOptions]
+     * @param {{onTextDelta?: (delta: string, meta: {itemId:string;threadId:string;turnId:string;elapsedMs:number}) => void; onTextDone?: (meta: {itemId:string;phase:string|null;threadId:string;turnId:string;elapsedMs:number}) => void; serviceTier?: "default" | "priority" | null; onTurnStarted?: (meta: {threadId:string;turnId:string;serviceTier:string|null;audioInput?:DirectAudioInput;audioInputs?:DirectAudioSourceInput[]}) => void; audioSources?: readonly DirectAudioSource[]; audioClips?: readonly DirectAudioClip[]; isAudioInputCurrent?: () => boolean; visionInput?: VisionInputGuard}} [askOptions]
      *   onTextDone: commentary でない agentMessage の本文が揃った（item/completed）ときに呼ぶ（本文は渡さない）。
      *   serviceTier: turn/start の serviceTier（この turn 以降の速さの段）。"priority" はモデルが持つときだけ送り、
      *   持たなければ "default" を送る。省略（null）なら送らない（今までどおり）。
      *   onTurnStarted: turn/start の応答の直後に、実際に送った段（送っていなければ null）を渡す。
+     *   audioSources: 音源ごとに検査・準備し、audioInputs で音源別の受理結果を返す。
+     *   audioClips: テキスト・画像に続けて各ラベルと PCM16 WAV を配列順で渡す。
+     *   App Server が thread.ephemeral === true と応答したスレッドだけに音声を送る。
+     *   空でないときは audioInput を通知と成功結果に付ける。sent は turn/start の受理を示す。
+     *   isAudioInputCurrent: turn/start の直前に呼ぶ。true 以外または例外で音声を省く。
      */
     async ask(content, askOptions = {}) {
       if (disposed) throw new Error("codex-session already disposed.");
@@ -1154,9 +1182,11 @@ export function createCodexSession(options = {}) {
       const onTextDone = typeof askOptions?.onTextDone === "function" ? askOptions.onTextDone : null;
       const onTurnStarted = typeof askOptions?.onTurnStarted === "function" ? askOptions.onTurnStarted : null;
       const tempFiles = [];
+      let audioDelivery;
       try {
         const snapshotted = snapshotInput(content, workingDirectory, tempFiles);
         const startedAt = performance.now();
+        audioDelivery = createCodexAudioDelivery(askOptions ?? {}, supportsDirectAudioForCodexModel(model), workingDirectory);
         // 圧縮の処理中なら終わるまで待つ（上限 compactionWaitMs。超えたら待つのをやめて turn を始める）。
         if (compactionProcess) {
           let waitTimer;
@@ -1183,11 +1213,20 @@ export function createCodexSession(options = {}) {
             }
           }
         }
+        if (disposed) throw new Error("codex-session disposed before turn.");
         const prompt = threadHasSuccessfulTurn ? null : systemPrompt;
-        const input = prompt === null ? snapshotted.map((item) => ({ ...item })) : withSystemPrompt(snapshotted, prompt);
+        const preparedAudio = audioDelivery.stage(supportsDirectAudioForCodexModel(ready.model), ready.ephemeral);
+        const vision = askOptions.visionInput;
+        const includeScreen = vision?.isCurrent() !== false;
+        const currentInput = vision && !includeScreen ? omitStaleScreen(snapshotted, vision) : snapshotted;
+        const input = prompt === null ? currentInput : withSystemPrompt(currentInput, prompt);
+        input.push(...preparedAudio);
+        if (disposed) throw new Error("codex-session disposed before turn.");
         let terminalResolve;
         let terminalReject;
         const terminal = new Promise((resolve, reject) => { terminalResolve = resolve; terminalReject = reject; });
+        // A disconnect or dispose can reject the turn while the start RPC is still pending.
+        terminal.catch(() => {});
         const active = {
           generation: ready.generation, threadId: ready.threadId, turnId: null, queued: [], items: new Map(), itemOrder: [],
           deltaText: "", usage: null, tokenUsage: null, ttftMs: null, startedAt, onTextDelta, onTextDone, settled: false,
@@ -1196,11 +1235,13 @@ export function createCodexSession(options = {}) {
         activeAsk = active;
         let startResult;
         try {
-          startResult = await ready.connection.request("turn/start", {
+          const starting = ready.connection.request("turn/start", {
             threadId: ready.threadId, input, model, effort, cwd: threadCwd, approvalPolicy: "never",
             sandboxPolicy: turnSandboxPolicy(sandbox, exclusiveWorkdir),
             ...(serviceTier ? { serviceTier } : {})
           });
+          try { vision?.onDispatch(includeScreen); } catch {}
+          startResult = await starting;
         } catch (error) {
           failTurn(error instanceof Error ? error : turnError("turn/start failed"));
         }
@@ -1210,7 +1251,10 @@ export function createCodexSession(options = {}) {
           else {
             active.turnId = startedTurnId;
             if (onTurnStarted) {
-              try { onTurnStarted({ threadId: ready.threadId, turnId: startedTurnId, serviceTier }); } catch {}
+              try {
+                onTurnStarted({ threadId: ready.threadId, turnId: startedTurnId, serviceTier,
+                  ...audioDelivery.report() });
+              } catch {}
             }
             for (const message of active.queued.splice(0)) {
               dispatchNotification(ready.generation, message);
@@ -1221,7 +1265,7 @@ export function createCodexSession(options = {}) {
         const result = await terminal;
         threadHasSuccessfulTurn = true;
         if (result.tokenUsage && threadId === ready.threadId) lastContext = { threadId: ready.threadId, tokenUsage: result.tokenUsage };
-        return { ...result, elapsedMs: performance.now() - startedAt, serviceTier };
+        return { ...result, elapsedMs: performance.now() - startedAt, serviceTier, ...audioDelivery.report() };
       } catch (error) {
         await resetPromise;
         throw error;
@@ -1229,9 +1273,8 @@ export function createCodexSession(options = {}) {
         activeAsk = null;
         askInProgress = false;
         askTurnActive = false;
-        for (const filePath of tempFiles) {
-          try { unlinkSync(filePath); } catch {}
-        }
+        audioDelivery?.cleanup();
+        removeTempFiles(tempFiles);
       }
     },
 
@@ -1387,6 +1430,7 @@ export function createCodexSession(options = {}) {
       }
       connection = null;
       threadId = null;
+      threadEphemeral = null;
       let disposeError = null;
       try {
         if (live) await live.close(new Error("codex-session disposed."));

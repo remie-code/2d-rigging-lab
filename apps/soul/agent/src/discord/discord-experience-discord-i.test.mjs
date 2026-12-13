@@ -142,6 +142,7 @@ function makeVenue(p = {}) {
     earStarted: () => {},
     earFailed: () => {},
     hushVoice: () => calls.push("hushVoice"),
+    voiceLinkDetached: () => {},
     vcEvent: (/** @type {any} */ event) => events.push(event),
     changed: () => {},
     roles: p.outletFactory === false ? [] : roles
@@ -183,6 +184,157 @@ async function openWithSpeaker(extra = {}) {
   return { fake, ...v, ...x };
 }
 
+test("Discord direct audio: shared times for overlapping speakers, expiry across VC scopes and late receiver callbacks", async () => {
+  let time = 1000;
+  const fake = makeFake();
+  const { venue, ears } = makeVenue();
+  const { discord } = makeExperience(fake, { directAudioNow: () => time });
+  const direct = discord.directAudio;
+  direct.configure({ enabled: true, maxDurationMs: 1000 });
+  assert.equal(direct.snapshot(), null);
+  assert.equal((await discord.openEntrance(plan, venue)).ok, true);
+  try {
+    const receiver = fake.connection().receiver;
+    fake.voiceState({ userId: USER_A, guildId: GUILD, from: null, to: CHANNEL });
+    fake.speak("bot-fake-1");
+    assert.equal(receiver.subscriptions.has("bot-fake-1"), false);
+    time = 1020;
+    fake.speak(USER_A);
+    fake.send(USER_A, FAKE_SPEECH_PACKET);
+    const streamA = receiver.subscriptions.get(USER_A);
+    const lateA = streamA.listeners("data")[0];
+    const aOnly = direct.snapshot();
+    assert.equal(aOnly.segments[0].speakerId, USER_A);
+
+    fake.voiceState({ userId: USER_B, guildId: GUILD, from: CHANNEL_2, to: CHANNEL });
+    time = 1030;
+    fake.speak(USER_B);
+    fake.send(USER_B, FAKE_SPEECH_PACKET);
+    const streamB = receiver.subscriptions.get(USER_B);
+    const lateB = streamB.listeners("data")[0];
+    await tick();
+    assert.deepEqual(direct.snapshot().segments.map(({ speakerId, speakerName, startMs, endMs }) =>
+      [speakerId, speakerName, startMs, endMs]), [[USER_A, NAME_A, 1000, 1020], [USER_B, NAME_B, 1010, 1030]]);
+    assert.equal(direct.isCurrent(aOnly), true);
+    assert.equal(direct.acknowledge(aOnly), true);
+    assert.deepEqual(direct.snapshot().segments.map(({ speakerId }) => speakerId), [USER_B]);
+
+    const beforeOff = direct.snapshot();
+    direct.configure({ enabled: false });
+    fake.send(USER_A, FAKE_SPEECH_PACKET);
+    assert.equal(direct.snapshot(), null);
+    direct.configure({ enabled: true });
+    assert.equal(direct.isCurrent(beforeOff), false);
+    assert.equal(direct.snapshot().segments.length, 0);
+    time = 1080;
+    fake.send(USER_A, FAKE_SPEECH_PACKET); // Existing STT subscription continues across the toggle.
+    assert.equal(direct.snapshot().segments[0].pcm.length, 640);
+
+    const beforeMove = direct.snapshot();
+    fake.moveBot(CHANNEL_2, { channelName: VC_2 });
+    assert.equal(fake.connection().receiver, receiver);
+    lateA(FAKE_SPEECH_PACKET);
+    lateB(FAKE_SPEECH_PACKET);
+    assert.equal(direct.isCurrent(beforeMove), false);
+    assert.equal(direct.acknowledge(beforeMove), false);
+    assert.equal(direct.snapshot().segments.length, 0);
+
+    // A delayed speaking event in the reused receiver has no VC membership yet.
+    const unknown = "user-unknown-in-cache";
+    fake.speak(unknown);
+    let sttBytes = 0;
+    ears.at(-1).spec.captureFactory({ onPcm: (/** @type {Buffer} */ pcm) => { sttBytes += pcm.length; } });
+    fake.send(unknown, FAKE_SPEECH_PACKET);
+    assert.equal(sttBytes, 640);
+    assert.equal(direct.snapshot().segments.length, 0);
+    fake.voiceState({ userId: unknown, guildId: GUILD, from: null, to: CHANNEL_2 });
+    time = 1100;
+    fake.send(unknown, FAKE_SPEECH_PACKET);
+    const confirmed = direct.snapshot();
+    assert.deepEqual(confirmed.segments.map(({ speakerId, pcm }) => [speakerId, pcm.length]), [[unknown, 640]]);
+    assert.equal(direct.acknowledge(confirmed), true);
+
+    // Rejoining speaker A uses a new subscription in the same receiver.
+    await tick();
+    fake.voiceState({ userId: USER_A, guildId: GUILD, from: CHANNEL, to: CHANNEL_2 });
+    time = 1100;
+    fake.speak(USER_A);
+    fake.send(USER_A, FAKE_SPEECH_PACKET);
+    lateA(FAKE_SPEECH_PACKET);
+    const beforeLeave = direct.snapshot();
+    assert.equal(beforeLeave.segments[0].pcm.length, 640);
+    assert.equal((await discord.vc.leave()).ok, true);
+    assert.equal(direct.snapshot(), null);
+    assert.equal(direct.isCurrent(beforeLeave), false);
+    assert.equal((await discord.vc.join(CHANNEL_2)).ok, true);
+    lateA(FAKE_SPEECH_PACKET);
+    assert.equal(direct.snapshot().segments.length, 0);
+  } finally {
+    await discord.closeEntrance({}, venue);
+  }
+  assert.equal(direct.snapshot(), null);
+});
+
+test("Discord direct audio: received PCM survives STT failure and excludes the STT tail", async () => {
+  let time = 2000;
+  const fake = makeFake();
+  const { venue } = makeVenue();
+  venue.createEar = () => { throw new Error("isolated STT startup failure"); };
+  const { discord } = makeExperience(fake, { directAudioNow: () => time });
+  discord.directAudio.configure({ enabled: true });
+  assert.equal((await discord.openEntrance(plan, venue)).ok, true);
+  try {
+    fake.voiceState({ userId: USER_A, guildId: GUILD, from: null, to: CHANNEL });
+    fake.speak(USER_A);
+    time += 20;
+    fake.send(USER_A, FAKE_SPEECH_PACKET);
+    fake.endSpeech(USER_A);
+    await tick();
+    const received = discord.directAudio.snapshot();
+    assert.equal(received.segments[0].pcm.length, 640);
+  } finally {
+    await discord.closeEntrance({}, venue);
+  }
+});
+
+test("Discord direct audio: preserves estimated gaps and splits around discarded packets within one subscription", async () => {
+  let time = 1000;
+  const fake = makeFake();
+  const { venue } = makeVenue();
+  const { discord } = makeExperience(fake, { directAudioNow: () => time });
+  discord.directAudio.configure({ enabled: true });
+  assert.equal((await discord.openEntrance(plan, venue)).ok, true);
+  try {
+    fake.voiceState({ userId: USER_A, guildId: GUILD, from: null, to: CHANNEL });
+    fake.speak(USER_A);
+    time = 1020;
+    fake.send(USER_A, FAKE_SPEECH_PACKET);
+    time = 1052;
+    fake.send(USER_A, FAKE_SPEECH_PACKET);
+    assert.deepEqual(discord.directAudio.snapshot().segments.map(({ startMs, endMs }) => [startMs, endMs]),
+      [[1000, 1040]]);
+
+    time = 1106;
+    fake.send(USER_A, FAKE_SPEECH_PACKET);
+    fake.send(USER_A, FAKE_SPEECH_PACKET);
+    const burst = discord.directAudio.snapshot();
+    assert.equal(burst.endMs, 1126);
+    assert.deepEqual(burst.segments.map(({ startMs, endMs }) => [startMs, endMs]),
+      [[1000, 1040], [1086, 1126]]);
+
+    fake.send(USER_A, Buffer.from([0xf8, 0xff, 0xfe]));
+    fake.send(USER_A, FAKE_SPEECH_PACKET);
+    fake.send(USER_A, Buffer.from([0xee, 0, 0]));
+    fake.send(USER_A, FAKE_SPEECH_PACKET);
+    const split = discord.directAudio.snapshot();
+    assert.equal(split.endMs, 1166);
+    assert.deepEqual(split.segments.map(({ startMs, endMs, pcm }) => [startMs, endMs, pcm.length]),
+      [[1000, 1040, 1280], [1086, 1126, 1280], [1126, 1146, 640], [1146, 1166, 640]]);
+  } finally {
+    await discord.closeEntrance({}, venue);
+  }
+});
+
 /** @param {string} text @param {string} label */
 function assertNoIds(text, label) {
   for (const word of ID_WORDS) assert.equal(text.includes(word), false, `${label} に ${word} が出ている`);
@@ -198,6 +350,8 @@ test("Domain I 語彙: 接続の状態に「VC の外で待っている」（out
 
 test("Domain I 抜ける: 接続の分だけ畳む（人の耳を drop・出口を hold・connection を destroy）・耳の束と client は残す・聞いていない・切れたと出ない", async () => {
   const h = await openWithSpeaker();
+  let releaseOutlet;
+  let restoreOutlet;
   try {
     const first = /** @type {any} */ (h.fake.connection());
     assert.equal(h.discord.connectionStatus(), "joined");
@@ -209,8 +363,25 @@ test("Domain I 抜ける: 接続の分だけ畳む（人の耳を drop・出口�
       statuses.push(String(h.discord.connectionStatus()));
       changed();
     };
+    const detachments = [];
+    h.venue.voiceLinkDetached = () => detachments.push({ connection: h.discord.connectionStatus(), channel: h.discord.voiceChannelKey() });
+    const outlet = h.outlets[0];
+    const dispose = outlet.dispose;
+    restoreOutlet = () => { outlet.dispose = dispose; };
+    const outletWaiting = new Promise((resolve) => {
+      outlet.dispose = async (options) => {
+        dispose(options);
+        await new Promise((done) => { releaseOutlet = done; resolve(true); });
+      };
+    });
     h.calls.length = 0;
-    const r = await h.discord.vc.leave();
+    const leaving = h.discord.vc.leave();
+    await outletWaiting;
+    assert.deepEqual(detachments, [{ connection: "joined", channel: null }]);
+    assert.equal(h.discord.connectionStatus(), "joined");
+    restoreOutlet();
+    releaseOutlet();
+    const r = await leaving;
     assert.deepEqual(r, { ok: true });
     assert.equal(h.discord.connectionStatus(), "outside");
     assert.equal(h.discord.voiceChannelName(), null);
@@ -229,6 +400,8 @@ test("Domain I 抜ける: 接続の分だけ畳む（人の耳を drop・出口�
     assert.deepEqual(await h.discord.vc.leave(), { ok: false, code: "not-in-vc", reason: DISCORD_VC_REFUSALS.notInVc });
     assert.deepEqual(await h.discord.vc.move(CHANNEL_2), { ok: false, code: "not-in-vc", reason: DISCORD_VC_REFUSALS.notInVc });
   } finally {
+    restoreOutlet?.();
+    releaseOutlet?.();
     await h.discord.closeEntrance({}, h.venue);
   }
 });

@@ -5,9 +5,10 @@ import { acquireDiscordGuildLease } from "../../discord/discord-guild-lease.mjs"
 import { remoteVenueLedgerPath, reserveRemoteVenuePort, writeRemoteVenueReceipt } from "../remote-discord-venue.mjs";
 import { createCockpitServer, DEFAULT_COCKPIT_PORT } from "../cockpit-server.mjs";
 import { createFileSettingsStore, DEFAULT_SETTINGS_PATH } from "../cockpit-settings-store.mjs";
+import { resolveDirectAudioMaxSeconds } from "../cockpit-direct-audio-settings.mjs";
 import { cockpitHtmlPath } from "../cockpit-page.mjs";
 import { assertSubscriptionAuthEnv } from "../../mind/env-guard.mjs";
-import { BRAINS, isCodexBrainId } from "../../mind/brains.mjs";
+import { BRAINS, isCodexBrainId, supportsDirectAudioForBrain } from "../../mind/brains.mjs";
 import { createFireOrchestrator } from "../../mind/fire-orchestrator.mjs";
 import {
   DEFAULT_ROLES_DIR,
@@ -56,6 +57,8 @@ import {
 import { createSessionProxy } from "../../mind/conversation-session-proxy.mjs";
 import { createLazyChannel, resolveFireChannel } from "../../channel/cockpit-channel.mjs";
 import { createVisionHistory } from "../../eyes/vision-history.mjs";
+import { captureWindow } from "../../eyes/window-capture.mjs";
+import { createVenueWindowAudio } from "../venue/window-audio.mjs";
 import { createVisionTargetHooks, createVenueVisionTarget } from "../../eyes/cockpit-vision-target.mjs";
 import {
   createSelfFireHooks,
@@ -97,6 +100,7 @@ import {
   formatReplyLatencyLine
 } from "./cockpit-diagnostics.mjs";
 import { createCockpitShutdown } from "./shutdown.mjs";
+import { createConversationAudioMode } from "./conversation-audio-mode.mjs";
 
 export async function runCockpit(args, remoteVenueId) {
   const reservedServer = remoteVenueId ? await reserveRemoteVenuePort(args.port ?? DEFAULT_COCKPIT_PORT) : undefined;
@@ -184,6 +188,9 @@ export async function runCockpit(args, remoteVenueId) {
   let sessionInstructionRevision = null;
   let sessionContextRevision = 0;
   let sessionAcceptedContextRevision = null;
+  const conversationAudioMode = createConversationAudioMode(() => server?.directAudioSessionRequired() ?? false);
+  /** @type {ReturnType<typeof conversationAudioMode.capture> | null} */
+  let sessionAudioMode = null;
   // 今のセッションを作ったときのロールの体の有無（①に表情の教えを足したか）。今のロールの体と違えば次の Fire の境目で
   // 作り直す（配信の組み直し Domain C）。
   /** @type {boolean | null} */
@@ -308,7 +315,8 @@ export async function runCockpit(args, remoteVenueId) {
       if (!isCodexBrainId(effectiveBrain()) || session == null) return null;
       const stale =
         sessionInstructionRevision !== instructionRevision.getRevision() ||
-        sessionAcceptedContextRevision !== sessionContextRevision;
+        sessionAcceptedContextRevision !== sessionContextRevision ||
+        conversationAudioMode.isStale(sessionAudioMode);
       return stale ? null : /** @type {any} */ (session);
     },
     getQuietGap: () => (server ? server.getQuietGap() : null),
@@ -340,7 +348,9 @@ export async function runCockpit(args, remoteVenueId) {
   const residentCapture = createResidentCapture({
     onEvent: (event) => process.stdout.write(formatCaptureEventLine(event))
   });
-  const visionHistory = createVisionHistory({ captureImpl: residentCapture.capture });
+  const directAudioMaxDurationMs = resolveDirectAudioMaxSeconds(process.env.CHAPPY_DIRECT_AUDIO_MAX_SECONDS) * 1000;
+  const windowAudio = createVenueWindowAudio({ maxDurationMs: directAudioMaxDurationMs });
+  const visionHistory = createVisionHistory({ captureImpl: windowAudio.guardCapture(residentCapture.capture) });
   const lazyChannel = createLazyChannel(initialUrl, {
     onTrace: (event, fields) => fireDiagnostics.record(event, fields)
   });
@@ -378,6 +388,7 @@ export async function runCockpit(args, remoteVenueId) {
       // 多頭化 Domain B: 頭の生成は registry 経由（brains.mjs の BRAINS）。未知値は防御的に Claude へ。
       const sessionBrain = effectiveBrain();
       const brainDef = BRAINS[sessionBrain] ?? BRAINS.claude;
+      const audioMode = conversationAudioMode.capture();
       // Resolve once for this newly-created session. A later role selection
       // disposes this session; the next Fire resolves the new identity again.
       const sessionIdentity = getCurrentRoleIdentity();
@@ -405,6 +416,7 @@ export async function runCockpit(args, remoteVenueId) {
       // onInit は createCodexSession では余剰プロパティとして単に無視される（JS の余剰プロパティ・
       // Domain A 確認済み）。createLlmSession は従来どおり onInit/onWarning を使う。
       session = brainDef.create({
+        ...(audioMode.ephemeral ? { ephemeral: true } : {}),
         ...(remoteVenueId && isCodexBrainId(sessionBrain) ? { ledgerPath: remoteVenueLedgerPath } : {}),
         // 人格の指示は「名前 + 会話指示」+ 魂の教え（`<recall>` の使い方・skills/）。起動時の記憶の搭載は撤去
         // （記憶の作り直し Wave 2）。教えは会話指示とは別の固定の部分で、会話指示を書き換えても消えない（Wave 3）。
@@ -435,6 +447,7 @@ export async function runCockpit(args, remoteVenueId) {
       });
       sessionInstructionRevision = instructionRevision.getRevision();
       sessionAcceptedContextRevision = sessionContextRevision;
+      sessionAudioMode = audioMode;
       sessionBody = sessionHasBody;
     }
   };
@@ -449,6 +462,7 @@ export async function runCockpit(args, remoteVenueId) {
     session = null;
     sessionInstructionRevision = null;
     sessionAcceptedContextRevision = null;
+    sessionAudioMode = null;
     sessionBody = null;
     server?.resetContextCompaction();
     try {
@@ -525,6 +539,7 @@ export async function runCockpit(args, remoteVenueId) {
       session != null &&
       (sessionInstructionRevision !== instructionRevision.getRevision() ||
         sessionAcceptedContextRevision !== sessionContextRevision ||
+        conversationAudioMode.isStale(sessionAudioMode) ||
         sessionBody !== currentBody());
     if (sessionStale) {
       const stale = session;
@@ -540,6 +555,7 @@ export async function runCockpit(args, remoteVenueId) {
         session = null;
         sessionInstructionRevision = null;
         sessionAcceptedContextRevision = null;
+        sessionAudioMode = null;
         sessionBody = null;
       }
     }
@@ -930,6 +946,7 @@ export async function runCockpit(args, remoteVenueId) {
         if (trace && typeof trace.event === "string") {
           const { event, ...fields } = trace;
           fireDiagnostics.record(event, fields);
+          if (event === "llm.audio.input" || event === "llm.audio.outcome") hooks.onTrace?.(trace);
         }
       },
       session: /** @type {any} */ (sessionProxy),
@@ -1018,6 +1035,12 @@ export async function runCockpit(args, remoteVenueId) {
     reservedServer,
     indexHtmlPath: cockpitHtmlPath,
     settingsStore: settings,
+    directAudio: {
+      isSupported: () => supportsDirectAudioForBrain(effectiveBrain()),
+      maxDurationMs: directAudioMaxDurationMs,
+      onSessionRequiredChange: conversationAudioMode.onSessionRequiredChange
+    },
+    windowAudio,
     // Discord モード Domain B: 場に入るロールの一覧（最初の的では今のロールの束 1 つ・§createVenueRoleBundle）。名前（whisper・
     // 呼びかけの照合・判定・snapshot）・場の口・声の engine と再生器・④はこの束から引く。束の口は呼んだ時点の今のロールを読む
     // （ロールの切り替えで耳や予定を作り直さない）。
@@ -1046,6 +1069,7 @@ export async function runCockpit(args, remoteVenueId) {
     visionHistory,
     gameDialogueOcr: {
       intervalMs: resolveStreamGameOcrInterval(process.env.STREAM_GAME_OCR_INTERVAL_MS),
+      captureImpl: windowAudio.guardCapture(captureWindow),
       getTarget: visionTargetHooks.getVisionTarget
     },
     // S6「会話が続く」: 出力デバイス設定の口（GET /api/audio-devices は既定 listAudioDevicesImpl=

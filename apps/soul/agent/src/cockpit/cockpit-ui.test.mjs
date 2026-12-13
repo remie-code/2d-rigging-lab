@@ -23,6 +23,7 @@ const UI_DIR = path.join(COCKPIT_DIR, "ui");
 import { SSE_EVENT_NAMES, App, mount, initialHealth, settingsFromSnapshot, mergeStreamPrepSnapshot, StartupNotices } from "./ui/app.mjs";
 import { TopBar, HealthLine, HealthStat, identityDisplayName, cockpitDocumentTitle, NEUTRAL_COCKPIT_TITLE } from "./ui/header.mjs";
 import { Feed, FeedRow, isStuckToBottom, STICK_THRESHOLD_PX } from "./ui/feed.mjs";
+import { fireAudioDiagnostic } from "./view-logic/fire-audio-log.mjs";
 import {
   emptyFeed,
   feedWithTranscript,
@@ -317,11 +318,57 @@ test("feedAfterSseEvent: fire は accepted:true のみマーカー行（false �
   assert.equal(feedAfterSseEvent(base, "fire", { accepted: false, reason: "busy" }, T0), base);
 });
 
+test("ログは音声の送信結果と送信後の失敗を該当する発話の行に表示する", () => {
+  let feed = feedAfterSseEvent(emptyFeed(), "fire", { accepted: true, fireId: 10 }, T0);
+  feed = feedAfterSseEvent(feed, "fire", { accepted: true, fireId: 11 }, T0);
+  feed = feedAfterSseEvent(feed, "diagnostic", {
+    type: "fireAudioInput", fireId: 11, status: "unsupported-model"
+  }, T0);
+  feed = feedAfterSseEvent(feed, "diagnostic", {
+    type: "fireAudioInput", fireId: 10, status: "sent", seconds: 1.24, speakerCount: 2, retentionLimited: true
+  }, T0);
+  feed = feedAfterSseEvent(feed, "diagnostic", {
+    type: "fireAudioOutcome", fireId: 10, status: "inference-failed"
+  }, T0);
+  assert.equal(feed.rows.length, 2);
+  assert.match(feed.rows[0].text, /音声を送信（合計1\.2秒、2人、保持上限で一部省略） · 送信後に推論が失敗$/);
+  assert.match(feed.rows[1].text, /音声未送信（モデルが音声入力に未対応）$/);
+  feed = feedAfterSseEvent(feed, "diagnostic", {
+    type: "fireAudioInput", fireId: 12, status: "unreported"
+  }, T0);
+  assert.equal(feed.rows[2].text, "発話 #12 — 音声の送信未確認（送信状況の通知がなかった）");
+  assert.equal(feedAfterSseEvent(feed, "diagnostic", {
+    type: "fireAudioInput", fireId: 12, status: "unknown"
+  }, T0), feed);
+});
+
 test("feedAfterSseEvent: selfFire は fired:true でマーカー行・fired:false でゴースト行", () => {
   let feed = feedAfterSseEvent(emptyFeed(), "selfFire", { kind: "comment-call", fired: true }, T0);
   assert.deepEqual([feed.rows[0].kind, feed.rows[0].text], ["self-fire-marker", "self-fire (comment-call)"]);
   feed = feedAfterSseEvent(emptyFeed(), "selfFire", { kind: "silence", fired: false, reason: "busy" }, T0);
   assert.deepEqual([feed.rows[0].kind, feed.rows[0].text], ["ghost", "(self-fire: silence not fired — busy)"]);
+});
+
+test("同じ発話の人と窓の音を個別に表示し、窓の取得失敗を区別する", () => {
+  const fireId = 21;
+  const event = "llm.audio.input";
+  const feed = feedAfterSseEvent(emptyFeed(), "fire", { accepted: true, fireId }, T0);
+  const people = fireAudioDiagnostic({ event, fireId, source: "people", status: "sent", seconds: 1.24, speakerCount: 2 });
+  const window = fireAudioDiagnostic({ event, fireId, source: "window", status: "sent", seconds: 4.56, retentionLimited: true });
+  assert.deepEqual(window, {
+    type: "fireAudioInput", fireId, source: "window", status: "sent", seconds: 4.56, retentionLimited: true
+  });
+  const withPeople = feedAfterSseEvent(feed, "diagnostic", people, T0);
+  const withBoth = feedAfterSseEvent(withPeople, "diagnostic", window, T0);
+  assert.equal(withBoth.rows.length, 1);
+  assert.match(withBoth.rows[0].text, /音声を送信（合計1\.2秒、2人） · 窓の音を送信（合計4\.6秒、保持上限で一部省略）$/);
+  const outcome = fireAudioDiagnostic({ event: "llm.audio.outcome", fireId, source: "window", status: "invalidated" });
+  assert.match(feedAfterSseEvent(withBoth, "diagnostic", outcome, T0).rows[0].text, /窓の音：送信後に受音履歴が無効になった$/);
+  const missing = fireAudioDiagnostic({ event, fireId, source: "window", status: "target-missing" });
+  assert.match(feedAfterSseEvent(withPeople, "diagnostic", missing, T0).rows[0].text, /窓の音未送信（対象の窓が見つからなかった）$/);
+  const failed = fireAudioDiagnostic({ event, fireId, source: "window", status: "capture-failed" });
+  assert.match(feedAfterSseEvent(withPeople, "diagnostic", failed, T0).rows[0].text, /窓の音未送信（対象の窓の音を取得できなかった）$/);
+  assert.equal(fireAudioDiagnostic({ event, fireId, source: "people", status: "capture-failed" }), null);
 });
 
 test("feedAfterSseEvent: discard/chatDiagnostic はゴースト行・観測補助 kind は行を作らない", () => {
@@ -383,6 +430,7 @@ test("settingsFromSnapshot: 設定系現況の取り出し（欠落は null・ap
     compaction: null, // 圧縮の目安: memory と同型の null 許容（contextCompactionStatus 未注入なら null）。
     streamPrep: null,
     streamPrepRevision: null,
+    directAudioSupported: null,
     codexFast: null, // ①の Codex の頭の fast: compaction と同型の null 許容（codexFastStatus 未注入なら null）。
     stream: null // 配信の組み直し Domain D: 場の状態（無い古いサーバは null）。
   });
@@ -405,6 +453,7 @@ test("settingsFromSnapshot: 設定系現況の取り出し（欠落は null・ap
     compaction: { thresholdTokens: 200_000 },
     streamPrep: { sttEngine: "haas", ocrEnabled: false },
     streamPrepRevision: 2,
+    directAudioSupported: true,
     codexFast: { enabled: true, applicable: true, supported: true },
     stream: { phase: "open", error: null, openedAtMs: 1721234560000 }
   };

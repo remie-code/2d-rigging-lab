@@ -39,6 +39,7 @@
 import { performance } from "node:perf_hooks";
 import { query as defaultQuery } from "@anthropic-ai/claude-agent-sdk";
 import { assertSubscriptionAuthEnv } from "./env-guard.mjs";
+import { omitStaleScreen } from "./vision-input.mjs";
 
 /** 会話相手としての最小 systemPrompt（短い日本語・一文即答）。設定で差し替え可能。 */
 export const DEFAULT_SYSTEM_PROMPT =
@@ -206,7 +207,7 @@ export function createLlmSession(options = {}) {
      * 一文（または content ブロック配列）を投げ、応答全文を得る。usage・TTFT・往復所要も返す。
      * @param {string | Array<any>} content  非空文字列、または非空の content ブロック配列
      *   （S5: 視覚発火が `[{type:'image',...}, {type:'text',...}]` を渡す）。
-     * @param {{redactProviderErrors?:boolean}} [askOptions]
+     * @param {{redactProviderErrors?:boolean; visionInput?: import("./vision-input.mjs").VisionInputGuard}} [askOptions]
      * @returns {Promise<{ replyText: string; usage: any; ttftMs: number | null; elapsedMs: number }>}
      */
     async ask(content, askOptions) {
@@ -222,11 +223,15 @@ export function createLlmSession(options = {}) {
       }
 
       const askStart = performance.now();
+      const vision = askOptions?.visionInput;
+      const includeScreen = vision?.isCurrent() !== false;
+      if (vision && !includeScreen && Array.isArray(content)) content = omitStaleScreen(content, vision);
       input.push({
         type: "user",
         message: { role: "user", content },
         parent_tool_use_id: null
       });
+      try { vision?.onDispatch(includeScreen); } catch {}
 
       let replyText = "";
       /** @type {any} */

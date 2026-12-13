@@ -114,7 +114,8 @@
  * 同期実装（`node:fs` の *Sync）。Domain A サーバは get/set を await するため同期でも Promise でも動く。
  */
 
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -164,6 +165,10 @@ export const CONVERSATION_INSTRUCTIONS_SETTINGS_KEY = "conversationInstructions"
  *   setSttEngine: (engine: string | null, options?: { strict?: boolean }) => void;
  *   getStreamOcrEnabled: () => boolean;
  *   setStreamOcrEnabled: (enabled: boolean) => void;
+ *   getDirectAudioSettings: () => { stream: boolean; discord: boolean };
+ *   setDirectAudioEnabled: (experience: "stream" | "discord", enabled: boolean) => boolean;
+ *   getWindowAudioSettings: () => { stream: boolean; discord: boolean };
+ *   setWindowAudioEnabled: (experience: "stream" | "discord", enabled: boolean) => boolean;
  *   getTtsEngine: () => string | null;
  *   setTtsEngine: (engine: string | null) => void;
  *   getSpeakStartMode: () => string | null;
@@ -222,6 +227,37 @@ export function createFileSettingsStore(options = {}) {
     const merged = { ...readAll(), ...patch };
     mkdirSync(dirname(filePath), { recursive: true });
     writeFileSync(filePath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
+    return true;
+  }
+
+  /** @param {Record<string, boolean>} patch */
+  function writeAudioPreference(patch) {
+    let existing = {};
+    try {
+      existing = JSON.parse(readFileSync(filePath, "utf8"));
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT") throw error;
+    }
+    if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
+      throw new TypeError("cockpit settings must be a JSON object");
+    }
+
+    const directory = dirname(filePath);
+    const temporaryPath = join(directory, `.cockpit-settings-${randomUUID()}.tmp`);
+    const json = `${JSON.stringify({ ...existing, ...patch }, null, 2)}\n`;
+    mkdirSync(directory, { recursive: true });
+    const fd = openSync(temporaryPath, "wx", 0o600);
+    try {
+      try {
+        writeFileSync(fd, json, "utf8");
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(temporaryPath, filePath);
+    } catch (error) {
+      rmSync(temporaryPath, { force: true });
+      throw error;
+    }
     return true;
   }
 
@@ -363,6 +399,28 @@ export function createFileSettingsStore(options = {}) {
 
     setStreamOcrEnabled(enabled) {
       writeMergedStrict({ streamOcrEnabled: enabled });
+    },
+    getDirectAudioSettings() {
+      const all = readAll();
+      return { stream: all.streamDirectAudioEnabled === true, discord: all.discordDirectAudioEnabled === true };
+    },
+    setDirectAudioEnabled(experience, enabled) {
+      if ((experience !== "stream" && experience !== "discord") || typeof enabled !== "boolean") {
+        throw new TypeError("invalid direct audio preference");
+      }
+      const key = experience === "stream" ? "streamDirectAudioEnabled" : "discordDirectAudioEnabled";
+      return writeAudioPreference({ [key]: enabled });
+    },
+    getWindowAudioSettings() {
+      const all = readAll();
+      return { stream: all.streamWindowAudioEnabled === true, discord: all.discordWindowAudioEnabled === true };
+    },
+    setWindowAudioEnabled(experience, enabled) {
+      if ((experience !== "stream" && experience !== "discord") || typeof enabled !== "boolean") {
+        throw new TypeError("invalid window audio preference");
+      }
+      const key = experience === "stream" ? "streamWindowAudioEnabled" : "discordWindowAudioEnabled";
+      return writeAudioPreference({ [key]: enabled });
     },
     getTtsEngine() {
       return asStringOrNull(readAll().ttsEngine);

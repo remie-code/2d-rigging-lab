@@ -23,6 +23,7 @@
  *  各 kind は 1 行目のマーカー + 2 行目の kind 文字列から一意に判定できる。
  */
 
+import { FIND_WINDOW_BY_TITLE, isWindowTarget, PINNED_WINDOW_FUNCTION, WINDOW_IDENTITY_PINVOKES } from "./window-target.mjs";
 import { runPowerShellScript } from "./powershell-exec.mjs";
 
 /** 縮小後の長辺（px）。v0 はツマミなし固定値（棚卸し §3-3 の帯: 1024 で JPEG base64 100〜160KB程度）。 */
@@ -61,6 +62,7 @@ export function escapePsSingleQuoted(s) {
  * @param {object} [opts]
  * @param {number} [opts.maxSide]
  * @param {number} [opts.jpegQuality]
+ * @param {{pid:number, hwnd:string, processStartedAt:string}} [opts.target]
  * @param {boolean} [opts.includeWindowIdentity]
  * @param {boolean} [opts.includeCaptureTimestamp]
  * @returns {string}
@@ -69,6 +71,8 @@ export function buildCaptureScriptText(title, opts = {}) {
   const maxSide = opts.maxSide ?? DEFAULT_MAX_SIDE;
   const jpegQuality = opts.jpegQuality ?? DEFAULT_JPEG_QUALITY;
   const escapedTitle = escapePsSingleQuoted(title);
+  const target = opts.target;
+  if (target && !isWindowTarget(target)) throw new TypeError("Invalid pinned window target");
 
   return [
     "$ErrorActionPreference = 'Stop'",
@@ -80,19 +84,27 @@ export function buildCaptureScriptText(title, opts = {}) {
     '  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);',
     '  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);',
     '  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);',
+    ...WINDOW_IDENTITY_PINVOKES,
     "  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }",
     "}",
     "'@",
     "Add-Type -TypeDefinition $sig -ErrorAction Stop",
     `$title = '${escapedTitle}'`,
-    "$proc = Get-Process | Where-Object { $_.MainWindowTitle -eq $title } | Select-Object -First 1",
+    ...(target ? [
+      ...PINNED_WINDOW_FUNCTION,
+      `$hwnd = [IntPtr][long]'${target.hwnd}'`,
+      `$proc = Confirm-EyesWindow ${target.pid} ${target.hwnd} ${target.processStartedAt}`,
+    ] : [
+      FIND_WINDOW_BY_TITLE,
+      "$proc = $matchesByTitle | Select-Object -First 1",
+      "$hwnd = $proc.MainWindowHandle",
+    ]),
     "if (-not $proc) {",
     "  Write-Output 'CAPTURE_FAIL'",
     "  Write-Output 'notFound'",
     '  Write-Output "window not found: $title"',
     "  exit 0",
     "}",
-    "$hwnd = $proc.MainWindowHandle",
     "if ([EyesNative]::IsIconic($hwnd)) {",
     "  Write-Output 'CAPTURE_FAIL'",
     "  Write-Output 'minimized'",
@@ -133,11 +145,21 @@ export function buildCaptureScriptText(title, opts = {}) {
     "  $resized.Dispose()",
     "  $bytes = $ms.ToArray()",
     "  $b64 = [Convert]::ToBase64String($bytes)",
+    ...(target ? [
+      `  if (-not (Confirm-EyesWindow ${target.pid} ${target.hwnd} ${target.processStartedAt})) {`,
+      "    Write-Output 'CAPTURE_FAIL'",
+      "    Write-Output 'notFound'",
+      "    Write-Output 'selected window closed during capture'",
+      "    exit 0",
+      "  }",
+    ] : []),
     "  Write-Output 'CAPTURE_OK'",
     "  Write-Output $outW",
     "  Write-Output $outH",
     "  Write-Output $b64",
-    ...(opts.includeWindowIdentity || opts.includeCaptureTimestamp ? ['  Write-Output "$($proc.Id):$($hwnd.ToInt64())"'] : []),
+    ...(opts.includeWindowIdentity || opts.includeCaptureTimestamp ? [target
+      ? `  Write-Output "$($proc.Id):$($hwnd.ToInt64()):${target.processStartedAt}"`
+      : '  Write-Output "$($proc.Id):$($hwnd.ToInt64())"'] : []),
     ...(opts.includeCaptureTimestamp ? ["  Write-Output $capturedAtMs"] : []),
     "} catch {",
     "  Write-Output 'CAPTURE_FAIL'",
@@ -183,7 +205,7 @@ export function parseCaptureStdout(stdout) {
       jpegBase64,
       width,
       height,
-      ...(/^\d+:-?\d+$/.test(windowIdentity ?? "") ? { windowIdentity } : {}),
+      ...(/^\d+:-?\d+(?::\d+)?$/.test(windowIdentity ?? "") ? { windowIdentity } : {}),
       ...(Number.isSafeInteger(capturedAtMs) && capturedAtMs > 0 ? { capturedAtMs } : {})
     };
   }
@@ -214,6 +236,7 @@ export function parseCaptureStdout(stdout) {
  * @param {*} [options.setTimeoutImpl]
  * @param {*} [options.clearTimeoutImpl]
  * @param {AbortSignal} [options.signal]
+ * @param {{pid:number, hwnd:string, processStartedAt:string}} [options.target]
  * @param {boolean} [options.includeWindowIdentity]
  * @param {boolean} [options.includeCaptureTimestamp]
  * @returns {Promise<
@@ -228,6 +251,7 @@ export async function captureWindow(title, options = {}) {
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_CAPTURE_TIMEOUT_MS;
   const scriptText = buildCaptureScriptText(title, {
+    target: options.target,
     maxSide: options.maxSide,
     jpegQuality: options.jpegQuality,
     includeWindowIdentity: options.includeWindowIdentity,
