@@ -1,224 +1,67 @@
 // @ts-check
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseExpressionTags } from "./expression-parser.mjs";
-import { createIncrementalSentenceTagBuffer } from "./incremental-sentence-tag-buffer.mjs";
+import { createIncrementalSentenceTagBuffer, parseConversationReply } from "./incremental-sentence-tag-buffer.mjs";
 
-test("intent markers preserve ordered multi-sentence groups across every delta split", () => {
-  const reply = "前置き<intent 自由な間を作る>一文。<smile>二文。<intent>地の文<recall 続きを探す>\n<intent 終わりを示す>おしまい";
-  const expected = [
-    { text: "前置き" }, { intent: "自由な間を作る", rawIntentTag: "<intent 自由な間を作る>" },
-    { text: "一文。" }, { text: "二文。" }, { intent: null, rawIntentTag: "<intent>" },
-    { text: "地の文" }, { text: "\n" },
-    { intent: "終わりを示す", rawIntentTag: "<intent 終わりを示す>" }, { text: "おしまい" }
-  ];
-  for (let split = 0; split <= reply.length; split += 1) {
-    const buffer = createIncrementalSentenceTagBuffer({ includeIntents: true });
-    const outputs = [buffer.append(reply.slice(0, split)), buffer.append(reply.slice(split)), buffer.flush()];
-    assert.deepEqual(outputs.flatMap(({ ordered }) => ordered), expected, `split=${split}`);
-    assert.equal(outputs.flatMap(({ sentences }) => sentences).join(""), parseExpressionTags(reply).speechText);
-    assert.deepEqual(outputs.flatMap(({ tags }) => tags.flatMap(({ events }) => events.map(({ word }) => word))), ["smile"]);
+function stream(chunks) {
+  const buffer = createIncrementalSentenceTagBuffer();
+  const results = chunks.map((chunk) => buffer.append(chunk));
+  results.push(buffer.flush());
+  assert.deepEqual(buffer.flush(), { sentences: [], requests: [] });
+  return { sentences: results.flatMap((o) => o.sentences), requests: results.flatMap((o) => o.requests) };
+}
+
+test("普通の本文、比較、旧語、未知語、壊れた山括弧に制御や補正を加えない", () => {
+  for (const text of [
+    "日本語。これは 3 > 2、a<b！", "<smile><troubled><surprised><nod><look-away><look-camera>",
+    "<intent 何かしたい>一文目。二文目。<intent>", "< intent>< సintent なにか><i\u200bntent>",
+    "<s\u200bmile><\ufeffnod><unknown arg><未知語>。", "a<>b>c< これは >ですよ",
+    "途中まで<smile", "<intent 未完", "<int", "<rec", "<local_", "<recallx><recall-x><local_tasks>"
+  ]) {
+    assert.deepEqual(parseConversationReply(text), { speechText: text, requests: [] });
+    assert.equal(stream(text.split("")).sentences.join(""), text);
   }
+  for (const value of [null, undefined, 7, {}]) assert.deepEqual(parseConversationReply(value), { speechText: "", requests: [] });
 });
 
-test("a recognized unfinished intent never reaches progressive or final speech", () => {
-  for (const tag of ["<int", "<intent", "<intent 途中までの意図"]) {
-    const reply = "ここだけ。" + tag;
-    const buffer = createIncrementalSentenceTagBuffer({ includeIntents: true });
-    assert.deepEqual(buffer.append(reply).ordered, [{ text: "ここだけ。" }]);
-    assert.deepEqual(buffer.flush().ordered, []);
-    assert.equal(parseExpressionTags(reply).speechText, "ここだけ。");
-  }
+test("句読点・依頼の開始で先行する文を渡す。依頼以外の山括弧では文を分けない", () => {
+  const b = createIncrementalSentenceTagBuffer();
+  assert.deepEqual(b.append("はい。次").sentences, ["はい。"]);
+  assert.deepEqual(b.append("です！うん<nod><intent>ね<recal").sentences, ["次です！"]);
+  assert.deepEqual(b.append("l").sentences, []);
+  assert.deepEqual(b.append(" まだ。未完").sentences, ["うん<nod><intent>ね"]);
+  assert.deepEqual(b.append(">それで？<local_task 資料").sentences, ["それで？"]);
+  assert.deepEqual(b.flush(), { sentences: [], requests: [] });
+  assert.deepEqual(stream(["先<recall", "x>後"]).sentences, ["先<recallx>後"]);
+  assert.deepEqual(stream(["😀<recall 用件>後"]).sentences, ["😀後"]);
+  assert.deepEqual(stream(["先<local_task 調査>後"]).sentences, ["先", "後"]);
 });
 
-test("an intent with a stray prefix is suppressed even across split deltas", () => {
-  for (const tag of ["< intent>", "< సintent 小さな芽を一緒に喜ぶように少し身を寄せる>"]) {
-    const reply = tag + "もう芽が出たんだ。<smile>";
-    for (let split = 0; split <= reply.length; split += 1) {
-      const buffer = createIncrementalSentenceTagBuffer({ includeIntents: true });
-      const outputs = [buffer.append(reply.slice(0, split)), buffer.append(reply.slice(split)), buffer.flush()];
-      assert.deepEqual(outputs.flatMap(({ ordered }) => ordered), [{ text: "もう芽が出たんだ。" }], `split=${split}`);
-      assert.equal(parseExpressionTags(reply).speechText, "もう芽が出たんだ。");
+test("どの2分割、1文字ずつ、分割なしでも本文、文の区切り、依頼と位置が一致する", () => {
+  for (const text of [
+    "最初です。次です！最後", "前置き<intent 自由な間>一文。<smile>二文。<intent>地の文<recall 続き>\n<unknown>",
+    "前<recall 3>2 の話>3 > 2だ。<local_task a<b の話><recall 次>またね！",
+    "😀<local_task A>ok<smile><recall B><local_task C>末尾<",
+    "<recall A><recall B>間<local_task 資料 x >= 3>後ろ。<local_task 次>",
+    "前<local_task 調査。まだ秘密\r\n後。<recall>終わり<local_task",
+    "<recall 未閉じ<local_task 次>本文<recall A<recallx>>",
+    "<recallx><recall-x><recall:秘密><local_task!秘密>後", "見てくる<recall 未完<smile>",
+    "前<recall A>3>2 の話。<intent>後<local_task 資料>比較 1 < 2 > 0"
+  ]) {
+    const expected = stream([text]);
+    assert.deepEqual({ speechText: expected.sentences.join(""), requests: expected.requests }, parseConversationReply(text), text);
+    assert.deepEqual(stream(text.split("")), expected, text);
+    for (let i = 0; i <= text.length; i += 1) {
+      assert.deepEqual(stream([text.slice(0, i), text.slice(i)]), expected, text + " / " + i);
     }
   }
 });
 
-test("任意の delta 分割でも完結文は一度ずつ、flush は未終端 remainder を一度だけ出す", () => {
-  const source = "最初です。次です！最後";
-  const expected = ["最初です。", "次です！", "最後"];
-  for (let split = 0; split <= source.length; split += 1) {
-    const buffer = createIncrementalSentenceTagBuffer();
-    const first = buffer.append(source.slice(0, split));
-    const second = buffer.append(source.slice(split));
-    const final = buffer.flush();
-    assert.deepEqual([...first.sentences, ...second.sentences, ...final.sentences], expected, `split=${split}`);
-    assert.deepEqual(buffer.flush().sentences, [], `flush is idempotent at split=${split}`);
-  }
-});
-
-test("文末を受けた時点で発行し、最小文字数を合流しない", () => {
-  const buffer = createIncrementalSentenceTagBuffer();
-  assert.deepEqual(buffer.append("はい。次").sentences, ["はい。"]);
-  assert.deepEqual(buffer.append("です。").sentences, ["次です。"]);
-});
-
-test("delta を跨ぐ未完成 tag も完成 tag も speech に出ず、完成順を保つ", () => {
-  const buffer = createIncrementalSentenceTagBuffer();
-  const one = buffer.append("<smi");
-  assert.deepEqual(one.sentences, []);
-  assert.deepEqual(one.tags, []);
-
-  const two = buffer.append("le>こんにちは。<look-");
-  assert.deepEqual(two.sentences, ["こんにちは。"]);
-  assert.deepEqual(two.tags.map((tag) => tag.raw), ["<smile>"]);
-  assert.deepEqual(two.tags[0].events.map((event) => event.word), ["smile"]);
-
-  const three = buffer.append("away>またね！<unknown>");
-  assert.deepEqual(three.sentences, ["またね！"]);
-  assert.deepEqual(three.tags.map((tag) => tag.raw), ["<look-away>", "<unknown>"]);
-  assert.deepEqual(three.tags[0].events.map((event) => event.word), ["look-away"]);
-  assert.deepEqual(three.tags[1].events, []);
-  assert.deepEqual(three.tags[1].diagnostics, [{ type: "unknownTag", tag: "unknown" }]);
-});
-
-test("flush は未完成 tag を読み上げず、既に安全な remainder だけを一度返す", () => {
-  const buffer = createIncrementalSentenceTagBuffer();
-  assert.deepEqual(buffer.append("途中まで<smile").sentences, []);
-  const final = buffer.flush();
-  assert.deepEqual(final.sentences, ["途中まで"]);
-  assert.deepEqual(final.tags, []);
-  assert.equal(final.sentences.join("").includes("smile"), false);
-});
-
-test("tag の stream 位置と event の位置は元 delta 連結位置を保つ", () => {
-  const buffer = createIncrementalSentenceTagBuffer();
-  buffer.append("ab<sm");
-  const out = buffer.append("ile>cd<nod>");
-  assert.deepEqual(out.tags.map((tag) => tag.position), [2, 11]);
-  assert.deepEqual(out.tags.flatMap((tag) => tag.events.map((event) => event.position)), [2, 11]);
-});
-
-test("壊れた angle bracket は本文を保ち、fragmentation 後も bracket を speech に漏らさない", () => {
-  const source = "😀<smile>短い。前< これは >後。応答>です。終わり";
-  const expectedSentences = ["😀短い。", "前 これは 後。", "応答です。", "終わり"];
-  for (const chunks of [
-    [source],
-    ["😀<s", "mile>短", "い。前< ", "これは >後。応", "答>です。終", "わり"],
-    source.split("") // deliberately splits the surrogate pair into JS code units
-  ]) {
-    const buffer = createIncrementalSentenceTagBuffer();
-    const output = chunks.flatMap((chunk) => buffer.append(chunk).sentences);
-    output.push(...buffer.flush().sentences);
-    assert.deepEqual(output, expectedSentences);
-    assert.ok(!output.join("").includes("<"));
-    assert.ok(!output.join("").includes(">"));
-  }
-});
-
-test("valid tag prefix は flush まで control syntax として保持し、malformed/non-tag body は保持する", () => {
-  const validPrefix = createIncrementalSentenceTagBuffer();
-  validPrefix.append("前<smile");
-  assert.deepEqual(validPrefix.flush().sentences, ["前"]);
-
-  const malformed = createIncrementalSentenceTagBuffer();
-  malformed.append("前<未閉じ");
-  assert.deepEqual(malformed.flush().sentences, ["前未閉じ"]);
-});
-
-// ── 応答の遅れの直し（latency-fix-plan.md §2-3）: 文の後ろの完結したタグも文の区切り ──────────
-
-/**
- * 1 文字ずつの偽物の delta 列を流し、最初の文が出た delta の番号（出なければ "flush"）と、出た文の全部を返す
- * （調査の buf-repro と同じ形）。
- * @param {string} text
- */
-function streamByChar(text) {
-  const buffer = createIncrementalSentenceTagBuffer();
-  /** @type {number | "flush" | null} */
-  let firstAt = null;
-  /** @type {string[]} */
-  const sentences = [];
-  /** @type {string[]} */
-  const tags = [];
-  const chunks = [...text];
-  chunks.forEach((ch, i) => {
-    const out = buffer.append(ch);
-    if (out.sentences.length > 0 && firstAt === null) firstAt = i + 1;
-    sentences.push(...out.sentences);
-    tags.push(...out.tags.map((tag) => tag.raw));
-  });
-  const final = buffer.flush();
-  if (final.sentences.length > 0 && firstAt === null) firstAt = "flush";
-  sentences.push(...final.sentences);
-  tags.push(...final.tags.map((tag) => tag.raw));
-  return { firstAt, sentences, tags, total: chunks.length };
-}
-
-test("句点の無い文の後ろの表情タグで、タグを読んだ時点で文を出す（タグは文に含めない）", () => {
-  const r = streamByChar("ほんとにそれは大事なところだね<nod>");
-  assert.equal(r.firstAt, r.total, "タグの閉じの delta で出る（返事の締めを待たない）");
-  assert.deepEqual(r.sentences, ["ほんとにそれは大事なところだね"]);
-  assert.deepEqual(r.tags, ["<nod>"]);
-});
-
-test("句点の後ろのタグ・先頭のタグは今までどおり（空の文を出さない）", () => {
-  const withPeriod = streamByChar("そうだね。<nod>");
-  assert.equal(withPeriod.firstAt, 5, "句点で出る");
-  assert.deepEqual(withPeriod.sentences, ["そうだね。"]);
-  assert.deepEqual(withPeriod.tags, ["<nod>"]);
-
-  const leading = streamByChar("<smile>ほんとにそうだね");
-  assert.equal(leading.firstAt, "flush", "先頭のタグの前には文が無い");
-  assert.deepEqual(leading.sentences, ["ほんとにそうだね"]);
-});
-
-test("文の間のタグも区切り: タグの前と後ろを別の文にする（つなげた本文は変わらない）", () => {
-  const r = streamByChar("えっ<surprised>ほんとに？");
-  assert.equal(r.firstAt, "えっ<surprised>".length);
-  assert.deepEqual(r.sentences, ["えっ", "ほんとに？"]);
-  assert.equal(r.sentences.join(""), "えっほんとに？");
-
-  const r2 = streamByChar("そうだね<nod>でもさ、それって大事だよ。");
-  assert.deepEqual(r2.sentences, ["そうだね", "でもさ、それって大事だよ。"]);
-});
-
-test("6 語すべてのタグが区切りになり、events は今までどおり出る", () => {
-  for (const word of ["smile", "troubled", "surprised", "nod", "look-away", "look-camera"]) {
-    const buffer = createIncrementalSentenceTagBuffer();
-    const out = buffer.append(`うん<${word}>`);
-    assert.deepEqual(out.sentences, ["うん"], word);
-    assert.deepEqual(out.tags.map((tag) => tag.events.map((event) => event.word)), [[word]], word);
-  }
-});
-
-test("知らない語のタグ・壊れた山括弧・絵文字だけの前置きは区切りにしない", () => {
-  assert.deepEqual(streamByChar("そうだね<unknown>ほんと").sentences, ["そうだねほんと"]);
-  assert.deepEqual(streamByChar("そうだね< これは >ほんと").sentences, ["そうだね これは ほんと"]);
-  assert.deepEqual(streamByChar("😀<smile>短い。").sentences, ["😀短い。"]);
-});
-
-test("思い出しの目印: <recall の後ろが決まった時点で、その前の句点の無い文を出す（目印の終わりを待たない）", () => {
-  const text = "ちょっと記録見てくるね<recall 前回>";
-  const r = streamByChar(text);
-  assert.equal(r.firstAt, "ちょっと記録見てくるね<recall ".length, "目印だと決まった delta で出る");
-  assert.deepEqual(r.sentences, ["ちょっと記録見てくるね"]);
-  assert.deepEqual(r.tags, ["<recall 前回>"]);
-
-  const buffer = createIncrementalSentenceTagBuffer();
-  assert.deepEqual(buffer.append("見てくるね<recal").sentences, [], "<recall と決まるまでは区切らない");
-  assert.deepEqual(buffer.append("l").sentences, [], "<recallx の可能性が残る間は区切らない");
-  assert.deepEqual(buffer.append(" 前回>").sentences, ["見てくるね"]);
-  const final = buffer.flush();
-  assert.deepEqual(final.sentences, []);
-  assert.deepEqual(final.tags.flatMap((tag) => tag.recalls.map((recall) => recall.request)), ["前回"]);
-});
-
-test("任意の delta 分割でも、タグの区切りで出た文はつなげると元の声の本文になる", () => {
-  const source = "そうだね<nod>次も行こう。<smile>うん";
-  const expected = ["そうだね", "次も行こう。", "うん"];
-  for (let split = 0; split <= source.length; split += 1) {
-    const buffer = createIncrementalSentenceTagBuffer();
-    const out = [...buffer.append(source.slice(0, split)).sentences, ...buffer.append(source.slice(split)).sentences, ...buffer.flush().sentences];
-    assert.deepEqual(out, expected, `split=${split}`);
-  }
+test("確定した文と依頼は再度 flush しても、次のメッセージを受けても重複しない", () => {
+  const b = createIncrementalSentenceTagBuffer();
+  const first = b.append("一言<recall 前回>");
+  assert.deepEqual([...first.requests, ...b.flush().requests], [{ word: "recall", request: "前回", position: 2 }]);
+  assert.deepEqual(b.flush(), { sentences: [], requests: [] });
+  assert.deepEqual(b.append("次。").sentences, ["次。"]);
+  assert.deepEqual(b.flush(), { sentences: [], requests: [] });
 });

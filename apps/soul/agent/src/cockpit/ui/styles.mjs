@@ -13,11 +13,11 @@
  * トークン（§7 配色・モック承認値）:
  *  - 基調: ダーク・こーでぃーの teal(#56d4b0 系) をアイデンティティ色に。
  *  - 話者: you=青 #7fb3ff / soul=teal #56d4b0 / viewer=紫 #c99be8。
- *  - 行種: 自発マーカー=淡 teal / barge-in=赤 #e0928f / 演出行=緑 / ゴースト行=グレー斜体。
+ *  - 行種: 自発マーカー=淡 teal / barge-in=赤 #e0928f / ゴースト行=グレー斜体。
  *  - §7 に指定のない色（speaking 行の黄・発火マーカーの黄・視覚マーカーの淡青・死活の赤緑）は
  *    現 cockpit.html の意味論（cockpit.html:19 --speaking / :123 fire-marker / :130 vision-marker /
  *    :17-18 --down/--up）を引き継ぐ。
- *  - 角丸 14px のパネル・時刻は mono 小・演出はサブ行インデント（§7）。
+ *  - 角丸 14px のパネル・時刻は mono 小（§7）。
  *
  * このモジュールはトップレベル副作用ゼロ（文字列定義のみ）。document へ触るのは
  * injectStyles(doc) が呼ばれた時だけ（Node からの import が安全に通る＝スモークテスト対象）。
@@ -49,7 +49,6 @@ export const COCKPIT_CSS = `
   /* ── 行種色（§7 承認値 + 現 cockpit.html 継承）── */
   --marker-self: #9fe3cd;     /* 自発マーカー = 淡 teal（§7） */
   --marker-barge: #e0928f;    /* barge-in = 赤（§7） */
-  --marker-expr: #86d98b;     /* 演出行 = 緑（§7） */
   --ghost: #7d8695;           /* ゴースト行 = グレー斜体（§7） */
   --marker-fire: #f0c14b;     /* 発火マーカー（現 cockpit.html:123 の黄を継承） */
   --marker-vision: #8fb7ff;   /* 視覚マーカー（現 cockpit.html:130 の淡青を継承） */
@@ -620,10 +619,6 @@ html, body { overflow: hidden; }
 .row.ghost .text { color: var(--ghost); font-style: italic; }
 /* 発火マーカー行 */
 .row.fire-marker, .row.fire-marker .who, .row.fire-marker .text { color: var(--marker-fire); }
-/* 演出行（§7: 緑・サブ行 = インデント + arrow-back-up） */
-.row.expression { padding-left: 1.5em; }
-.row.expression .sub-arrow { color: var(--marker-expr); flex: 0 0 auto; }
-.row.expression, .row.expression .who, .row.expression .text { color: var(--marker-expr); }
 /* 視覚マーカー行（§7: 小サムネ枠 + "saw title (WxH)"） */
 .row.vision-marker, .row.vision-marker .who, .row.vision-marker .text { color: var(--marker-vision); }
 .vision-thumb {

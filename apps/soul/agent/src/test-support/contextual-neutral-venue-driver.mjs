@@ -6,7 +6,7 @@ import { createStreamVenueHooks } from "../cockpit/venue/role-hooks.mjs";
 import { createCommentGuard } from "../mind/comment-guard.mjs";
 import { createFireOrchestrator } from "../mind/fire-orchestrator.mjs";
 import { createNeutralJudge } from "../mind/neutral-judge.mjs";
-import { createSpeechIntentMotion } from "../mind/speech-intent-motion.mjs";
+import { createSpeechSentencePlayback } from "../mind/speech-sentence-playback.mjs";
 
 const [url, epoch, mode] = process.argv.slice(2);
 const body = url !== "bodyless";
@@ -19,7 +19,7 @@ const channel = createLazyChannel(body ? url : null, {
   onTrace(event, fields) {
     if (event === "channel.request.reply") replies.push({ kind: fields.kind, result: fields.result });
   },
-  createMotion: options => createSpeechIntentMotion({
+  createMotion: options => createSpeechSentencePlayback({
     ...options,
     recordSection: async section => { sections.push(section.motionPlayback?.result); },
     judge: async ({ questions }) => ({
@@ -112,7 +112,7 @@ const server = createCockpitServer({
       return {
         ...resolveFireChannel({ body, channel }), session, engine, player,
         ...(body && {
-          speechIntentMotion: channel.speechIntentMotion(), speechIntentScene: scene,
+          speechSentencePlayback: channel.speechSentencePlayback(), speechMotionScene: scene,
           isSpeechMotionVenueActive: () => server.venueGeneration() === scene && server.streamStatus().phase === "open"
         })
       };

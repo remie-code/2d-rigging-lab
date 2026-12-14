@@ -25,8 +25,6 @@ test("diagnosticGhostLabel: 表示する型のラベル（cockpit.html:831-849�
   assert.equal(diagnosticGhostLabel({ type: "fireEmptyReply" }), "(fire: empty reply)");
   assert.equal(diagnosticGhostLabel({ type: "fireError", message: "boom" }), "(fire error: boom)");
   assert.equal(diagnosticGhostLabel({ type: "fireError" }), "(fire error: unknown)"); // message 欠落。
-  assert.equal(diagnosticGhostLabel({ type: "expressionUnknownTag", tag: "wink" }), "(unknown tag: wink)");
-  assert.equal(diagnosticGhostLabel({ type: "expressionUnknownTag" }), "(unknown tag: ?)");
   // fireVisionError: kind 必須・message は任意（あれば — で続ける）。
   assert.equal(
     diagnosticGhostLabel({ type: "fireVisionError", kind: "vision-no-target" }),
@@ -54,11 +52,7 @@ test("diagnosticGhostLabel: 表示する型のラベル（cockpit.html:831-849�
   );
 });
 
-test("diagnosticGhostLabel: 意図的非表示リストは null（page test:244-246 が根拠）", () => {
-  // 演出診断の非表示 3 種（演出行の ✗N が伝える・壊れ括弧の除去痕はノイズ）。
-  assert.equal(diagnosticGhostLabel({ type: "expressionBrokenTag" }), null);
-  assert.equal(diagnosticGhostLabel({ type: "expressionRejected" }), null);
-  assert.equal(diagnosticGhostLabel({ type: "expressionSendError" }), null);
+test("diagnosticGhostLabel: 専用マーカー行と未知の型は null", () => {
   // bargeIn（type=="bargeIn"）は専用マーカー行へ回るのでゴーストとしては null。
   assert.equal(diagnosticGhostLabel({ type: "bargeIn" }), null);
   // 未知型・型欠落も拡張予約で非表示。

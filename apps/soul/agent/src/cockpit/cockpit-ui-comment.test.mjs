@@ -89,8 +89,8 @@ test("feedAfterSseEvent: 弾いた行（chatDiagnostic）・反応の判定行 /
   assert.equal(feed.rows[4].text, "判定: 応答 0.80");
 });
 
-test("SSE はコメント判定のために増やさない（selfFire / chatDiagnostic に相乗り・作り直しの 4 本を足して 17 本）・settingsFromSnapshot は commentBusy を取り出す", () => {
-  assert.equal(SSE_EVENT_NAMES.length, 17);
+test("SSE はコメント判定のために増やさない（selfFire / chatDiagnostic に相乗り）・settingsFromSnapshot は commentBusy を取り出す", () => {
+  assert.equal(SSE_EVENT_NAMES.length, 16);
   assert.ok(SSE_EVENT_NAMES.includes("selfFire") && SSE_EVENT_NAMES.includes("chatDiagnostic"));
   assert.equal(settingsFromSnapshot({ commentBusy: "drop" }).commentBusy, "drop");
   assert.equal(settingsFromSnapshot({}).commentBusy, null);

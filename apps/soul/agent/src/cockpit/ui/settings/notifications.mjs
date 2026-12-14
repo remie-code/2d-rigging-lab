@@ -25,7 +25,7 @@ const fireCauses = {
   "ears-not-running": "聞き取りが動作していません", killed: "停止中です",
   disposed: "処理は終了しています", "killed-inflight": "返事の途中で停止しました",
   error: "返事の処理でエラーが発生しました", "empty-reply": "返事が空です",
-  "expression-only": "表情のみの返事です", "ng-blocked": "NG 判定で返事を止めました"
+  "ng-blocked": "NG 判定で返事を止めました"
 };
 const causes = {
   ...chatCauses, request: "リクエスト失敗", timeout: "タイムアウト", unavailable: "利用できません",

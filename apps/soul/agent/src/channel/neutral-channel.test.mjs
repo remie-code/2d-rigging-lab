@@ -77,12 +77,12 @@ for (const [name, options, result, code] of [
   test(`${name} leaves concurrent speech and speech motion usable on the same socket`, async () => {
     const { channel, sockets } = harness(options);
     await channel.connect();
-    const motion = channel.speechIntentMotion();
+    const motion = channel.speechSentencePlayback();
     const pending = channel.sendNeutral(request);
     assert.equal((await channel.openSpeech("u1")).result, "accepted");
     assert.deepEqual(await pending, { result, code, connectionGeneration: 1 });
     assert.equal(channel.connectionStatus(), "connected");
-    assert.equal(channel.speechIntentMotion(), motion);
+    assert.equal(channel.speechSentencePlayback(), motion);
     assert.equal((await channel.endSpeech("u1")).result, "accepted");
     assert.equal(sockets.length, 1);
     assert.equal(sockets[0].sent.filter((message) => message.kind === "intent.neutral").length,

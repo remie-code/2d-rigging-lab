@@ -1,4 +1,4 @@
-import { createSpeechIntentMotion } from "../mind/speech-intent-motion.mjs";
+import { createSpeechSentencePlayback } from "../mind/speech-sentence-playback.mjs";
 import { connectChannel } from "./channel-client.mjs";
 import { createNeutralObservers, undelivered } from "./neutral-channel.mjs";
 
@@ -14,7 +14,7 @@ import { createNeutralObservers, undelivered } from "./neutral-channel.mjs";
  *   未設定（null/undefined/空）なら操縦席から setUrl されるまで sendSpeech はエラー。
  * @param {object} [options]
  * @param {typeof connectChannel} [options.connectImpl]  接続実装（テスト注入・既定 connectChannel）。
- * @param {typeof createSpeechIntentMotion} [options.createMotion]  発話モーション判定のテスト差し替え口。
+ * @param {typeof createSpeechSentencePlayback} [options.createMotion]  発話モーション判定のテスト差し替え口。
  * @param {(event: string, fields?: Record<string, unknown>) => void} [options.onTrace] passive diagnostics hook.
  * @returns {{
  *   sendNeutral: (request: import("./neutral-channel.mjs").NeutralRequest, expectedConnectionGeneration?: number) => Promise<import("./neutral-channel.mjs").NeutralOutcome>;
@@ -31,14 +31,14 @@ import { createNeutralObservers, undelivered } from "./neutral-channel.mjs";
  *   connectionStatus: () => string;
  *   connectionGeneration: () => number;
  *   acceptedConnectionGeneration: () => number;
- *   speechIntentMotion: () => ReturnType<typeof createSpeechIntentMotion>;
+ *   speechSentencePlayback: () => ReturnType<typeof createSpeechSentencePlayback>;
  *   connect: () => Promise<void>;
  *   close: () => Promise<void>;
  * }}
  */
 export function createLazyChannel(url, options = {}) {
   const connectImpl = options.connectImpl ?? connectChannel;
-  const createMotion = options.createMotion ?? createSpeechIntentMotion;
+  const createMotion = options.createMotion ?? createSpeechSentencePlayback;
   const onTrace = options.onTrace;
   let currentUrl = typeof url === "string" && url.length > 0 ? url : null;
   const neutralObservers = createNeutralObservers();
@@ -165,8 +165,7 @@ export function createLazyChannel(url, options = {}) {
       return delegate("endSpeech", utteranceId);
     },
     /**
-     * intent.envelope を送る（S4 表情演出）。sendSpeech と同型に ensure()→接続へ委譲。
-     * orchestrator が channel.sendEnvelope をスロット毎に呼ぶ。
+     * 指定スロットの intent.envelope を sendSpeech と同じ接続で送る。
      * @param {unknown} intent
      */
     async sendEnvelope(intent) {
@@ -219,7 +218,7 @@ export function createLazyChannel(url, options = {}) {
     acceptedConnectionGeneration() {
       return channelPromise == null ? connectionGeneration + 1 : connectionGeneration;
     },
-    speechIntentMotion() {
+    speechSentencePlayback() {
       if (!speechMotion) {
         const motion = createMotion({
           async getCatalog() {

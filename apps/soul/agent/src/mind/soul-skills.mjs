@@ -28,23 +28,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 /** 教えのファイルの置き場（apps/soul/agent/skills/）。 */
 export const SOUL_SKILLS_DIR = join(here, "..", "..", "skills");
 
-/**
- * ①に足す教え（並び順に足す）。expression（表情タグ 6 語の使い方）と screen（画面が渡されること）は、もとは会話指示の
- * 既定に入っていた仕組みの教え（応答の遅れの直し・latency-fix-plan.md §2-4 で切り分け）。並びはもとの指示の順
- * （表情 → 画面 → 思い出す）に合わせる。
- */
-export const SOUL_SKILL_NAMES = Object.freeze(["expression", "screen", "recall"]);
-
-/**
- * ロールの体の有無に合わせて①に足す教えの名前（配信の組み直し Domain C・stream-restructure.md §4）。体が無い
- * ロールには表情タグの教え（expression）を渡さない（器が無く、タグは剥がして捨てるため）。体があれば今どおり全部。
- * 教えの本文は変えない（渡すかどうかだけ）。
- * @param {unknown} body  ロールの `body`（false だけを「体なし」と読む）。
- * @returns {ReadonlyArray<string>}
- */
-export function soulSkillNamesForBody(body) {
-  return body === false ? SOUL_SKILL_NAMES.filter((name) => name !== "expression") : SOUL_SKILL_NAMES;
-}
+/** 身体の有無にかかわらず、会話の固定の指示と編集画面に同じ教えを載せる。 */
+export const SOUL_SKILL_NAMES = Object.freeze(["screen", "recall"]);
 
 /** 体験ごとの教えのファイル名の頭（`skills/venue-<体験の種類>.md`）。 */
 export const VENUE_TEACHING_PREFIX = "venue-";
@@ -74,14 +59,12 @@ export function isVenueTeachingName(name) {
 }
 
 /**
- * ロールの体の有無と場の体験の教えに合わせて①に足す教えの名前（Discord モード Domain C）。体の有無で選ぶ名前
- * （soulSkillNamesForBody）の最後（思い出すの教えのあと）に、体験の教えを 1 つ足す。teaching が無い（配信・場が閉じている）
- * ときは soulSkillNamesForBody と同じもの（同じ配列）を返す＝配信では何も足さない。
- * @param {{ body?: unknown; teaching?: unknown }} [p]
+ * 思い出す教えの後に、場の教えがあれば足す。
+ * @param {{ teaching?: unknown }} [p]
  * @returns {ReadonlyArray<string>}
  */
-export function soulSkillNamesForVenue({ body, teaching } = {}) {
-  const base = soulSkillNamesForBody(body);
+export function soulSkillNamesForVenue({ teaching } = {}) {
+  const base = SOUL_SKILL_NAMES;
   if (teaching == null) return base;
   if (!isVenueTeachingName(teaching)) {
     throw new TypeError(`soulSkillNamesForVenue: teaching must be a venue teaching name (venue-<experience>); got ${String(teaching)}.`);

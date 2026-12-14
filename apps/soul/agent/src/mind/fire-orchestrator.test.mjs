@@ -23,7 +23,7 @@ import { createSpeechStreamer } from "../voice/speech-streamer.mjs";
 import { createFakeStreamPlayer } from "../test-support/fake-stream-player.mjs";
 import { createFakeVoiceEngine, defaultFakeChunks } from "../test-support/fake-voice-engine.mjs";
 import { formatTranscriptForDigest } from "./memory.mjs";
-import { createSpeechIntentMotion } from "./speech-intent-motion.mjs";
+import { createSpeechSentencePlayback } from "./speech-sentence-playback.mjs";
 import { createLlmSession } from "./llm-session.mjs";
 import { loadDistributionSpeechMotionCatalog } from "../test-support/distribution-speech-motion-catalog.mjs";
 const speechMotions = await loadDistributionSpeechMotionCatalog();
@@ -126,7 +126,7 @@ function progressiveStreamer(prepare) {
     createSpeechStreamer({ ...options, engine: makeProgressiveEngine(prepare), channel: streamChannel(options.channel) });
 }
 
-test("full-result ElevenLabs replies use the same sentence lifecycle and retain the existing smile", { timeout: 5000 }, async () => {
+test("full-result ElevenLabs decides motion from the entire spoken sentence including angle brackets", { timeout: 5000 }, async () => {
   const buffer = bufferWithYou();
   const capturedAt = Date.now();
   buffer.addGameScreen({
@@ -144,12 +144,12 @@ test("full-result ElevenLabs replies use the same sentence lifecycle and retain 
   const allowRecord = Promise.withResolvers();
   const recordCompleted = Promise.withResolvers();
   const spoken = [];
-  const expressions = [];
+  const envelopes = [];
   const motionOps = [];
   const decisionInputs = [];
   const channel = streamChannel({
     async sendEnvelope(envelope) {
-      expressions.push(envelope);
+      envelopes.push(envelope);
       return { result: "accepted" };
     },
     async sendMotion(request) {
@@ -158,7 +158,7 @@ test("full-result ElevenLabs replies use the same sentence lifecycle and retain 
     }
   });
   const engine = { ...makeProgressiveEngine((text) => spoken.push(text)), kind: "elevenlabs" };
-  const motion = createSpeechIntentMotion({
+  const motion = createSpeechSentencePlayback({
     channel,
     getCatalog: () => speechMotions,
     async recordSection(section) {
@@ -185,7 +185,7 @@ test("full-result ElevenLabs replies use the same sentence lifecycle and retain 
     getBuffer: () => buffer,
     session, player, channel,
     progressivePlayback: true,
-    acquireFireResources: () => ({ engine, speechIntentMotion: motion, configuration: { brain: "claude" } }),
+    acquireFireResources: () => ({ engine, speechSentencePlayback: motion, configuration: { brain: "claude" } }),
     speakImpl: () => assert.fail("a full-result reply must use the sentence queue"),
     onTrace({ event, kind, jobId, reason }) {
       if (event === "speech.playback.input_completed") ready[jobId.endsWith("-1") ? 0 : 1].resolve();
@@ -197,18 +197,18 @@ test("full-result ElevenLabs replies use the same sentence lifecycle and retain 
   await ready[0].promise;
   emitProgressiveOwned(player, "STARTED", 0);
   assert.equal(await motionPlayed.promise, "accepted");
-  assert.ok(expressions.some(({ slotId }) => slotId === "mouth-smile"));
+  assert.deepEqual(envelopes, []);
   emitProgressiveOwned(player, "ENDED", 0);
   await ready[1].promise;
   emitProgressiveOwned(player, "STARTED", 1);
   emitProgressiveOwned(player, "ENDED", 1);
-  assert.equal((await firing).replyText, "一文目。二文目。\n");
+  assert.equal((await firing).replyText, "<smile>一文目。二文目。\n");
   assert.equal((await recordStarted.promise).decision.kind, "selected");
   allowRecord.resolve();
   assert.deepEqual(await recordCompleted.promise, { kind: "failure", reason: "EACCES" });
-  assert.deepEqual(spoken, ["一文目。", "二文目。"]);
+  assert.deepEqual(spoken, ["<smile>一文目。", "二文目。"]);
   assert.deepEqual(decisionInputs.map(({ sentence, precedingSentences }) => [sentence, precedingSentences]),
-    [["一文目。", []], ["二文目。", ["一文目。"]]]);
+    [["<smile>一文目。", []], ["二文目。", ["<smile>一文目。"]]]);
   assert.match(decisionInputs[0].recentConversation, /ねえ、今日の予定は？/);
   assert.doesNotMatch(decisionInputs[0].recentConversation, /ゲーム固有の文章/);
   assert.deepEqual(motionOps, ["begin", "play", "end"]);
@@ -235,7 +235,7 @@ test("the real session adapter omits speech motion instructions across manual, a
     speakImpl: makeFakeSpeak().speakImpl,
     channel: fakeChannel,
     player: fakePlayer,
-    acquireFireResources: () => ({ session, body: true, engine: { kind: "elevenlabs" }, speechIntentMotion: motion }),
+    acquireFireResources: () => ({ session, body: true, engine: { kind: "elevenlabs" }, speechSentencePlayback: motion }),
     getVisionTarget: () => "ゲーム",
     captureImpl: async () => ({ jpegBase64: "AAAA", width: 1, height: 1, elapsedMs: 1 })
   });
@@ -264,7 +264,7 @@ for (const configuration of [
   { label: "non-ElevenLabs", body: true, engine: "aivis" },
   { label: "bodyless ElevenLabs", body: false, engine: "elevenlabs" }
 ]) {
-  test(`${configuration.label} one-shot replies keep the same voice path and strip residual intent markers`, async () => {
+  test(`${configuration.label} one-shot replies keep the same voice path and preserve angle brackets`, async () => {
     const fakeSpeak = makeFakeSpeak();
     const orch = createFireOrchestrator({
       getBuffer: () => bufferWithYou(),
@@ -279,18 +279,18 @@ for (const configuration of [
       acquireFireResources: () => ({
         body: configuration.body,
         engine: { kind: configuration.engine },
-        speechIntentMotion: { prepare() { assert.fail("ineligible Fire must not prepare motion"); } }
+        speechSentencePlayback: { prepare() { assert.fail("ineligible Fire must not prepare motion"); } }
       }),
       speakImpl: fakeSpeak.speakImpl
     });
-    assert.equal((await orch.fire()).replyText, "一文目。二文目。");
-    assert.deepEqual(fakeSpeak.spoken.map(({ text }) => text), ["一文目。二文目。"]);
+    assert.equal((await orch.fire()).replyText, "<intent 相手の答えを待ちたい>一文目。二文目。");
+    assert.deepEqual(fakeSpeak.spoken.map(({ text }) => text), ["<intent 相手の答えを待ちたい>一文目。二文目。"]);
     orch.dispose();
   });
 }
 
 for (const awaiting of ["resource acquisition", "visual capture"]) {
-  test(`kill/revive while awaiting ${awaiting} cannot restart an old Fire's intent or audio`, { timeout: 5000 }, async () => {
+  test(`kill/revive while awaiting ${awaiting} cannot restart an old Fire's motion or audio`, { timeout: 5000 }, async () => {
     const waiting = Promise.withResolvers();
     const resume = Promise.withResolvers();
     const player = makeProgressivePlayer();
@@ -298,7 +298,7 @@ for (const awaiting of ["resource acquisition", "visual capture"]) {
     const engine = { ...makeProgressiveEngine(), kind: "elevenlabs" };
     let asked = 0;
     let judged = 0;
-    const motion = createSpeechIntentMotion({
+    const motion = createSpeechSentencePlayback({
       channel,
       getCatalog: () => speechMotions,
       async judge() { judged += 1; return { answers: {} }; }
@@ -320,7 +320,7 @@ for (const awaiting of ["resource acquisition", "visual capture"]) {
           waiting.resolve();
           await resume.promise;
         }
-        return { engine, speechIntentMotion: motion };
+        return { engine, speechSentencePlayback: motion };
       },
       getVisionTarget: () => "Fixture",
       async captureImpl() {
@@ -349,10 +349,8 @@ test("FIRE_SYSTEM_PROMPT: 最小仮面が export される", () => {
   assert.match(FIRE_SYSTEM_PROMPT, /相方/);
 });
 
-test("FIRE_SYSTEM_PROMPT: S4 タグ 6 語の教示を含む", () => {
-  for (const tag of ["<smile>", "<troubled>", "<surprised>", "<nod>", "<look-away>", "<look-camera>"]) {
-    assert.ok(FIRE_SYSTEM_PROMPT.includes(tag), `教示に ${tag} が含まれる`);
-  }
+test("FIRE_SYSTEM_PROMPT: 会話から身体を操作する教えを含まない", () => {
+  assert.doesNotMatch(FIRE_SYSTEM_PROMPT, /表情タグ|<intent|<smile>|<troubled>|<surprised>|<nod>|<look-away>|<look-camera>/);
 });
 
 test("FIRE_SYSTEM_PROMPT: 自己名（コーディ）を含む（呼びかけ検出 NAME_VARIANTS_V0 と一致させる）", () => {
@@ -373,7 +371,7 @@ test("buildFireSystemPrompt: unknown/absent identity は Cody 既定へ戻る", 
   assert.equal(buildFireSystemPrompt(MODEL_IDENTITIES.cody), buildFireSystemPrompt());
 });
 
-test("指示の切り分け: 会話指示の既定は話し方だけ・表情タグと画面の教えは固定の部分（FIRE_SYSTEM_PROMPT には教えとして届く）", () => {
+test("指示の切り分け: 会話指示の既定は話し方だけ・思い出しと画面の教えは固定の部分（FIRE_SYSTEM_PROMPT には教えとして届く）", () => {
   assert.equal(
     DEFAULT_CONVERSATION_INSTRUCTION_BODY,
     "あなたは配信の相方です。直前の会話を踏まえ、短く自然な日本語で一言だけ返してください。箇条書き・記号・長い説明はしないでください。"
@@ -381,8 +379,7 @@ test("指示の切り分け: 会話指示の既定は話し方だけ・表情タ
   assert.doesNotMatch(DEFAULT_CONVERSATION_INSTRUCTION_BODY, /表情タグ|<nod>|画面/);
   assert.equal(buildFireSystemPrompt(), `あなたの名前はコーディ（Cody）です。${DEFAULT_CONVERSATION_INSTRUCTION_BODY}`);
   // Claude の頭（観測用のスクリプトの FIRE_SYSTEM_PROMPT 経由）にも同じ教えが届く。
-  assert.ok(FIRE_SYSTEM_PROMPT.includes("感情が動いたときだけ"));
-  assert.ok(FIRE_SYSTEM_PROMPT.includes("「そうだね。<nod>」"), "例は句点付き");
+  assert.doesNotMatch(FIRE_SYSTEM_PROMPT, /感情が動いたときだけ/);
   assert.ok(FIRE_SYSTEM_PROMPT.includes("画面（画像）が渡されることがあります。"));
   assert.ok(FIRE_SYSTEM_PROMPT.includes("<recall 頼みごと>"));
 });
@@ -411,63 +408,52 @@ test("conversation instruction profile: six technical brain ids resolve independ
   assert.ok(customPrompt.indexOf("チャッピー（Chappy）") < customPrompt.indexOf(override.body));
 });
 
-// ── S4 表情演出の縦検証（fake channel/session/speak）─────────────────────────────
-
-/** envelope を記録する fake channel。slot 毎に accepted/rejected/throw を切り替えられる。 */
-function makeExprChannel(options = {}) {
+function makeRecordingChannel() {
   const envelopes = [];
-  const rejectSlots = new Set(options.rejectSlots ?? []);
-  const throwSlots = new Set(options.throwSlots ?? []);
   return {
     envelopes,
     channel: {
-      sendSpeech: async () => ({ result: "accepted", error: null, rttMs: 0 }),
-      sendEnvelope: async (/** @type {any} */ intent) => {
-        envelopes.push(intent);
-        if (throwSlots.has(intent.slotId)) throw new Error(`boom:${intent.slotId}`);
-        if (rejectSlots.has(intent.slotId)) {
-          return { result: "rejected", error: { code: "slotValueOutOfRange" }, rttMs: 0 };
-        }
-        return { result: "accepted", error: null, rttMs: 0 };
+      ...fakeChannel,
+      async sendEnvelope(payload) {
+        envelopes.push(payload);
+        return { result: "accepted" };
       }
     }
   };
 }
 
-test("fire: タグ込み応答は speechText のみ speak+soul 記録・演出は envelope へ（タグは声に出さない）", { timeout: 5000 }, async () => {
-  const buffer = bufferWithYou("それでいい？");
-  const fakeSpeak = makeFakeSpeak();
-  const expr = makeExprChannel();
-  /** @type {any[]} */
-  const expressions = [];
-  const orch = createFireOrchestrator({
-    getBuffer: () => buffer,
-    session: { async ask() { return { replyText: "そうだね<nod>" }; } },
-    speakImpl: fakeSpeak.speakImpl,
-    channel: expr.channel,
-    player: fakePlayer,
-    onExpression: (e) => expressions.push(e)
+for (const body of [true, false]) {
+  test("fire: 依頼以外の山括弧はそのまま発話・記録する body=" + body, async () => {
+    for (const replyText of [
+      "そうだね<nod>。<smile><troubled><surprised><look-away><look-camera>",
+      "<intent 答えを待つ>3 > 2？<intent><旅><wink> <s\u200bmile>",
+      "<look-away>", "<unknown>"
+    ]) {
+      const buffer = bufferWithYou();
+      const fakeSpeak = makeFakeSpeak();
+      const { channel, envelopes } = makeRecordingChannel();
+      const diagnostics = [];
+      const orch = createFireOrchestrator({
+        getBuffer: () => buffer,
+        session: { ask: async () => ({ replyText }) },
+        speakImpl: fakeSpeak.speakImpl,
+        channel, body, player: fakePlayer,
+        onDiagnostic: (event) => diagnostics.push(event)
+      });
+      const result = await orch.fire();
+      assert.equal(result.fired, true);
+      assert.equal(result.replyText, replyText);
+      assert.deepEqual(fakeSpeak.spoken.map(({ text }) => text), [replyText]);
+      assert.equal(fakeSpeak.spoken[0].deps.channel, body ? channel : null);
+      assert.equal(buffer.all()[1].text, replyText);
+      assert.deepEqual(envelopes, []);
+      assert.deepEqual(diagnostics, []);
+      orch.dispose();
+    }
   });
+}
 
-  const result = await orch.fire();
-  assert.equal(result.fired, true);
-  // speak は speechText（タグ抜き）で呼ばれる。
-  assert.equal(fakeSpeak.spoken.length, 1);
-  assert.equal(fakeSpeak.spoken[0].text, "そうだね");
-  assert.equal(result.replyText, "そうだね");
-  // soul 記録も speechText のみ（タグ込み記録のバグ修正）。
-  const all = buffer.all();
-  assert.equal(all[1].text, "そうだね");
-  assert.ok(!all[1].text.includes("<"));
-  // envelope は nod のスロット束（head-vertical）へ送られる。
-  assert.equal(expr.envelopes.length, 1);
-  assert.equal(expr.envelopes[0].slotId, "head-vertical");
-  // onExpression は語ごとに applied/rejected を通知。
-  assert.deepEqual(expressions, [{ word: "nod", applied: 1, rejected: 0 }]);
-  orch.dispose();
-});
-
-test("Fire diagnostics: expression と speech の request events は kind で混同されず、失敗境界を残す", async () => {
+test("Fire diagnostics: 発話の処理とその失敗境界を残す", async () => {
   const traces = [];
   const orch = createFireOrchestrator({
     getBuffer: () => bufferWithYou(),
@@ -476,13 +462,13 @@ test("Fire diagnostics: expression と speech の request events は kind で混
       deps.onTrace("speech.timeline.built", { timelineCount: 3 });
       throw new Error("channel closed");
     },
-    channel: makeExprChannel().channel,
+    channel: makeRecordingChannel().channel,
     player: fakePlayer,
     onTrace: (trace) => traces.push(trace)
   });
   const result = await orch.fire();
   assert.equal(result.reason, "error");
-  assert.ok(traces.some((trace) => trace.event === "expression.request.started" && trace.kind === "intent.envelope"));
+  assert.ok(!traces.some((trace) => trace.event.startsWith("expression.")));
   assert.ok(traces.some((trace) => trace.event === "speech.timeline.built" && trace.timelineCount === 3));
   assert.ok(
     traces.some(
@@ -492,191 +478,6 @@ test("Fire diagnostics: expression と speech の request events は kind で混
         trace.failureCode === "fire_processing_unknown"
     )
   );
-  orch.dispose();
-});
-
-test("fire: 演出はスロット毎に envelope 送出（smile は 4 スロット）", { timeout: 5000 }, async () => {
-  const buffer = bufferWithYou();
-  const expr = makeExprChannel();
-  /** @type {any[]} */
-  const expressions = [];
-  const orch = createFireOrchestrator({
-    getBuffer: () => buffer,
-    session: { async ask() { return { replyText: "<smile>やあ" }; } },
-    speakImpl: makeFakeSpeak().speakImpl,
-    channel: expr.channel,
-    player: fakePlayer,
-    onExpression: (e) => expressions.push(e)
-  });
-
-  const result = await orch.fire();
-  assert.equal(result.fired, true);
-  assert.equal(result.replyText, "やあ");
-  // smile = mouth-smile + eye-blink-left + eye-blink-right + head-tilt = 4 スロット。
-  assert.equal(expr.envelopes.length, 4);
-  assert.deepEqual(
-    expr.envelopes.map((e) => e.slotId).sort(),
-    ["eye-blink-left", "eye-blink-right", "head-tilt", "mouth-smile"]
-  );
-  // 各 payload は器契約 5 フィールド。
-  for (const p of expr.envelopes) {
-    assert.deepEqual(Object.keys(p).sort(), ["attackMs", "decayMs", "peak", "slotId", "sustainMs"]);
-  }
-  assert.deepEqual(expressions, [{ word: "smile", applied: 4, rejected: 0 }]);
-  orch.dispose();
-});
-
-test("fire: envelope rejected は発話を止めない（診断へ握る・部分適用は正常系）", { timeout: 5000 }, async () => {
-  const buffer = bufferWithYou();
-  const fakeSpeak = makeFakeSpeak();
-  const expr = makeExprChannel({ rejectSlots: ["eye-blink-left"] });
-  /** @type {any[]} */
-  const diags = [];
-  /** @type {any[]} */
-  const expressions = [];
-  const orch = createFireOrchestrator({
-    getBuffer: () => buffer,
-    session: { async ask() { return { replyText: "<smile>ね" }; } },
-    speakImpl: fakeSpeak.speakImpl,
-    channel: expr.channel,
-    player: fakePlayer,
-    onDiagnostic: (d) => diags.push(d),
-    onExpression: (e) => expressions.push(e)
-  });
-
-  const result = await orch.fire();
-  // 発話は走る・soul 記録される（rejected でも止まらない）。
-  assert.equal(result.fired, true);
-  assert.equal(fakeSpeak.spoken.length, 1);
-  assert.equal(buffer.all()[1].text, "ね");
-  // 部分適用: 4 スロット中 1 rejected・3 applied。
-  assert.deepEqual(expressions, [{ word: "smile", applied: 3, rejected: 1 }]);
-  const rejDiag = diags.find((d) => d.type === "expressionRejected");
-  assert.ok(rejDiag);
-  assert.equal(rejDiag.slotId, "eye-blink-left");
-  orch.dispose();
-});
-
-test("fire: envelope 送出 throw も発話を止めない（診断へ握る）", { timeout: 5000 }, async () => {
-  const buffer = bufferWithYou();
-  const fakeSpeak = makeFakeSpeak();
-  const expr = makeExprChannel({ throwSlots: ["head-vertical"] });
-  /** @type {any[]} */
-  const diags = [];
-  const orch = createFireOrchestrator({
-    getBuffer: () => buffer,
-    session: { async ask() { return { replyText: "うん<nod>" }; } },
-    speakImpl: fakeSpeak.speakImpl,
-    channel: expr.channel,
-    player: fakePlayer,
-    onDiagnostic: (d) => diags.push(d)
-  });
-
-  const result = await orch.fire();
-  assert.equal(result.fired, true); // speak は走る。
-  assert.equal(fakeSpeak.spoken[0].text, "うん");
-  const errDiag = diags.find((d) => d.type === "expressionSendError");
-  assert.ok(errDiag);
-  assert.equal(errDiag.slotId, "head-vertical");
-  assert.match(errDiag.message, /boom/);
-  orch.dispose();
-});
-
-test("fire: タグのみ応答は発話せず演出のみ実行（expression-only・soul 追記なし）", { timeout: 5000 }, async () => {
-  const buffer = bufferWithYou();
-  const fakeSpeak = makeFakeSpeak();
-  const expr = makeExprChannel();
-  /** @type {any[]} */
-  const expressions = [];
-  const orch = createFireOrchestrator({
-    getBuffer: () => buffer,
-    session: { async ask() { return { replyText: "<look-away>" }; } },
-    speakImpl: fakeSpeak.speakImpl,
-    channel: expr.channel,
-    player: fakePlayer,
-    onExpression: (e) => expressions.push(e)
-  });
-
-  const result = await orch.fire();
-  assert.equal(result.fired, false);
-  assert.equal(result.reason, "expression-only");
-  assert.equal(result.expressed, true);
-  // 発話しない・soul 追記しない。
-  assert.equal(fakeSpeak.spoken.length, 0);
-  assert.equal(buffer.all().length, 1);
-  // 演出は実行される（look-away = gaze-horizontal + head-horizontal）。
-  assert.equal(expr.envelopes.length, 2);
-  assert.deepEqual(expressions, [{ word: "look-away", applied: 2, rejected: 0 }]);
-  assert.equal(orch.getState(), "idle");
-  orch.dispose();
-});
-
-test("fire: 未知タグは剥離 + expressionUnknownTag 診断・speechText は発話される", { timeout: 5000 }, async () => {
-  const buffer = bufferWithYou();
-  const fakeSpeak = makeFakeSpeak();
-  const expr = makeExprChannel();
-  /** @type {any[]} */
-  const diags = [];
-  const orch = createFireOrchestrator({
-    getBuffer: () => buffer,
-    session: { async ask() { return { replyText: "やあ<wink>げんき？" }; } },
-    speakImpl: fakeSpeak.speakImpl,
-    channel: expr.channel,
-    player: fakePlayer,
-    onDiagnostic: (d) => diags.push(d)
-  });
-
-  const result = await orch.fire();
-  assert.equal(result.fired, true);
-  assert.equal(fakeSpeak.spoken[0].text, "やあげんき？"); // 未知タグは声に出ない。
-  assert.equal(expr.envelopes.length, 0); // 未知タグは演出もしない。
-  assert.deepEqual(diags, [{ type: "expressionUnknownTag", tag: "wink" }]);
-  orch.dispose();
-});
-
-test("fire: 未知タグのみ応答は fireEmptyReply（発話も演出もしない）", { timeout: 5000 }, async () => {
-  const buffer = bufferWithYou();
-  const fakeSpeak = makeFakeSpeak();
-  const expr = makeExprChannel();
-  /** @type {any[]} */
-  const diags = [];
-  const orch = createFireOrchestrator({
-    getBuffer: () => buffer,
-    session: { async ask() { return { replyText: "<wink>" }; } },
-    speakImpl: fakeSpeak.speakImpl,
-    channel: expr.channel,
-    player: fakePlayer,
-    onDiagnostic: (d) => diags.push(d)
-  });
-
-  const result = await orch.fire();
-  assert.equal(result.fired, false);
-  assert.equal(result.reason, "empty-reply");
-  assert.equal(fakeSpeak.spoken.length, 0);
-  assert.equal(expr.envelopes.length, 0);
-  assert.equal(buffer.all().length, 1);
-  // 未知タグ診断 + fireEmptyReply 両方が出る。
-  assert.ok(diags.some((d) => d.type === "expressionUnknownTag" && d.tag === "wink"));
-  assert.ok(diags.some((d) => d.type === "fireEmptyReply"));
-  orch.dispose();
-});
-
-test("fire: 強さ係数で全 peak がスケールされて envelope へ乗る", { timeout: 5000 }, async () => {
-  const buffer = bufferWithYou();
-  const expr = makeExprChannel();
-  const orch = createFireOrchestrator({
-    getBuffer: () => buffer,
-    session: { async ask() { return { replyText: "うん<nod>" }; } },
-    speakImpl: makeFakeSpeak().speakImpl,
-    channel: expr.channel,
-    player: fakePlayer,
-    expressionIntensity: 0.5
-  });
-
-  await orch.fire();
-  assert.equal(expr.envelopes.length, 1);
-  // nod.head-vertical=-0.35 → ×0.5 = -0.175。
-  assert.ok(Math.abs(expr.envelopes[0].peak - -0.175) < 1e-9);
   orch.dispose();
 });
 
@@ -1005,7 +806,7 @@ test("fire(vision): 成功時は [image(先行), text] を session.ask へ渡し
   const result = await orch.fire({ vision: true });
   assert.equal(result.fired, true);
   assert.equal(result.vision, true);
-  assert.equal(result.replyText, "画面見えるよ");
+  assert.equal(result.replyText, "画面見えるよ<nod>");
 
   // captureImpl は解決されたタイトルで 1 回だけ呼ばれる。
   assert.deepEqual(capture.calls, ["テストゲーム"]);
@@ -1023,14 +824,14 @@ test("fire(vision): 成功時は [image(先行), text] を session.ask へ渡し
   assert.match(contentBlocks[1].text, /you: ねえ、これ見て/);
   assert.match(contentBlocks[1].text, /今の画面を見て/);
 
-  // speak は speechText のみ（タグ抜き）。
+  // speak は返事の本文をそのまま受け取る。
   assert.equal(fakeSpeak.spoken.length, 1);
-  assert.equal(fakeSpeak.spoken[0].text, "画面見えるよ");
+  assert.equal(fakeSpeak.spoken[0].text, "画面見えるよ<nod>");
 
   // 会話ログ正本は speechText のみ・画像 base64 は一切積まれない（ディスク非保存の流儀を会話ログにも適用）。
   const all = buffer.all();
   assert.equal(all.length, 2);
-  assert.equal(all[1].text, "画面見えるよ");
+  assert.equal(all[1].text, "画面見えるよ<nod>");
   assert.equal(all[1].speaker, "soul");
   assert.ok(!JSON.stringify(all).includes("ZmFrZQ=="));
 
@@ -1418,7 +1219,7 @@ test('fire(vision:"preferred"): 対象あり+キャプチャ成功は画像付�
   const result = await orch.fire({ vision: "preferred" });
   assert.equal(result.fired, true);
   assert.equal(result.vision, true); // 実際に画像を撃った → 正直に vision:true。
-  assert.equal(result.replyText, "見えるよ");
+  assert.equal(result.replyText, "見えるよ<nod>");
   // キャプチャ 1 回・content 配列（画像先行）で ask。
   assert.deepEqual(capture.calls, ["テストゲーム"]);
   const contentBlocks = askCalls[0];
@@ -1752,9 +1553,12 @@ test("interrupt: 再生中の barge-in で声を止め・口を閉じ・接頭�
   /** @type {any[]} */ const diags = [];
   /** @type {any[]} */ const souls = [];
   /** @type {string[]} */ const states = [];
+  const requests = [];
   const orch = createFireOrchestrator({
+    onRecallRequest: (info) => requests.push(info),
+    onLocalTaskRequest: (info) => requests.push(info),
     getBuffer: () => buffer,
-    session: { async ask() { return { replyText: "こんにちは" }; } },
+    session: { async ask() { return { replyText: "こんにちは<recall 前回><local_task 資料>" }; } },
     speakImpl: speak.speakImpl,
     channel: ch.channel,
     player: pl.player,
@@ -1779,6 +1583,7 @@ test("interrupt: 再生中の barge-in で声を止め・口を閉じ・接頭�
   assert.equal(info.prefix, "こんに");
 
   const result = await p;
+  assert.deepEqual(requests, []);
   assert.equal(result.fired, true);
   assert.equal(result.interrupted, true);
   assert.equal(result.replyText, "こんに");
@@ -2332,7 +2137,7 @@ test("kill/revive: 冪等・no-op（二度 kill しても安全・speaking で�
 
 // ── Codex Progressive Speech Wave 2 C1: incremental boundary integration ──────────
 
-test("C1: delta は pure buffer へ一度だけ入り、最初の短い safe sentence を ask 完了前に enqueue・tag を除外・remainder を一度だけ flush する", { timeout: 5000 }, async () => {
+test("C1: delta は pure buffer へ一度だけ入り、最初の短い safe sentence を ask 完了前に enqueue・山括弧を保持・remainder を一度だけ flush する", { timeout: 5000 }, async () => {
   const buffer = bufferWithYou("続けて");
   const fakeSpeak = makeFakeSpeak();
   const enqueued = [];
@@ -2369,17 +2174,17 @@ test("C1: delta は pure buffer へ一度だけ入り、最初の短い safe sen
   assert.equal(askCount, 1, "one Fire remains one LLM turn");
   assert.deepEqual(enqueued, [
     { text: "うん。", index: 0, final: false, askReturned: false },
-    { text: "次だ", index: 1, final: true, askReturned: true }
+    { text: "<smile>次だ", index: 1, final: true, askReturned: true }
   ]);
-  assert.ok(enqueued.every((entry) => !/[<>]/.test(entry.text)), "expression/control syntax never enters sentence delivery");
+  assert.equal(enqueued.map(({ text }) => text).join(""), replyText);
   assert.equal(traces.filter((event) => event.event === "progressive.boundary.flushed").length, 1);
   assert.equal(traces.filter((event) => event.event === "progressive.sentence.enqueued").length, 2);
   // C1 production default retains the existing one-shot playback until the C2
   // coordinator adapter owns the progressive consumer. The enqueue hook itself
   // is not playback, so the response is spoken exactly once, never per sentence.
-  assert.deepEqual(fakeSpeak.spoken.map((entry) => entry.text), ["うん。次だ"]);
+  assert.deepEqual(fakeSpeak.spoken.map((entry) => entry.text), ["うん。<smile>次だ"]);
   assert.equal(result.fired, true);
-  assert.equal(result.replyText, "うん。次だ");
+  assert.equal(result.replyText, "うん。<smile>次だ");
   orch.dispose();
 });
 
@@ -4606,7 +4411,7 @@ test("速さの段: configuration に段が無い（Claude の頭・acquire の�
 
 // ── 配信の組み直し Domain C: 体なしの声（stream-restructure.md §4）─────────────────────────────────
 //  体の無いロールの Fire（受理の資源の body: false）は器を使わない。運び手に channel を渡さず手元の再生器だけで
-//  鳴らす。表情タグは剥がして捨てる（器へ送らない・診断を出さない）。割り込み・キルの口閉じも送らない。
+//  鳴らす。割り込み・キルの口閉じも送らない。
 //  割り込みの切断点は器ではなく時間割と STARTED から求めるので、体ありと同じ結果になる。
 
 /** 体なしの受理の資源（器を渡しても使われないことを確かめるため、rig の器を一緒に渡す）。 */
@@ -4716,78 +4521,22 @@ test("体なし: 器を持たない speak の返り（stop なし）でも、割
   }
 });
 
-test("体なし: 表情タグは剥がして捨てる（器へ envelope を送らない・onExpression も診断も出さない）・声は剥がした本文", { timeout: 5000 }, async () => {
-  const buffer = bufferWithYou();
-  const fakeSpeak = makeFakeSpeak();
-  const expr = makeExprChannel();
-  const diags = [];
-  const expressions = [];
-  const orch = createFireOrchestrator({
-    getBuffer: () => buffer,
-    session: { async ask() { return { replyText: "やあ<look-away>げんき？" }; } },
-    speakImpl: fakeSpeak.speakImpl,
-    channel: expr.channel,
-    player: fakePlayer,
-    acquireFireResources: async () => ({ body: false, channel: expr.channel }),
-    onDiagnostic: (d) => diags.push(d),
-    onExpression: (e) => expressions.push(e)
-  });
-  const result = await orch.fire();
-  assert.equal(result.fired, true);
-  assert.equal(fakeSpeak.spoken[0].text, "やあげんき？");
-  assert.equal(fakeSpeak.spoken[0].deps.channel, null, "一括の読み上げに器を渡さない");
-  assert.deepEqual(result.expressions, [], "適用も拒否も数えない");
-  assert.equal(expr.envelopes.length, 0);
-  assert.deepEqual(expressions, []);
-  assert.deepEqual(diags, []);
-  assert.equal(buffer.all()[1].text, "やあげんき？");
-  orch.dispose();
-});
-
-test("体なし: 表情タグだけの返事は表情を出さない expression-only で静かに畳む（空の返事の診断も出さない）", { timeout: 5000 }, async () => {
-  const buffer = bufferWithYou();
-  const fakeSpeak = makeFakeSpeak();
-  const expr = makeExprChannel();
-  const diags = [];
-  const states = [];
-  const orch = createFireOrchestrator({
-    getBuffer: () => buffer,
-    session: { async ask() { return { replyText: "<look-away>" }; } },
-    speakImpl: fakeSpeak.speakImpl,
-    channel: expr.channel,
-    player: fakePlayer,
-    body: false,
-    onDiagnostic: (d) => diags.push(d),
-    onState: (s) => states.push(s)
-  });
-  const result = await orch.fire();
-  assert.deepEqual(
-    { fired: result.fired, reason: result.reason, expressed: result.expressed, expressions: result.expressions },
-    { fired: false, reason: "expression-only", expressed: false, expressions: [] }
-  );
-  assert.equal(fakeSpeak.spoken.length, 0);
-  assert.equal(expr.envelopes.length, 0);
-  assert.deepEqual(diags, []);
-  assert.deepEqual(states, ["thinking", "idle"], "speaking にしない");
-  assert.equal(buffer.all().length, 1);
-  orch.dispose();
-});
-
-test("体なし（文ごとの読み上げ）: 運び手に器を渡さず鳴らし、表情タグは捨て、割り込みの声に出た分は体ありと同じ", { timeout: 5000 }, async () => {
+test("体なし（文ごとの読み上げ）: 運び手に器を渡さず鳴らし、割り込みの声に出た分は体ありと同じ", { timeout: 5000 }, async () => {
   /** @param {boolean} body */
   const run = async (body) => {
     const buffer = bufferWithYou("progressive bodyless");
     const player = makeProgressivePlayer();
     const continueFirst = deferred();
-    const expr = makeExprChannel();
+    const expr = makeRecordingChannel();
     const channels = [];
     const diags = [];
+    const requests = [];
     const session = {
       async ask(/** @type {any} */ _input, /** @type {any} */ askOptions) {
-        askOptions.onTextDelta("先行。<look-away>");
+        askOptions.onTextDelta("先行。<recall 前回><local_task 資料><look-away>");
         await continueFirst.promise;
         askOptions.onTextDelta("後続。");
-        return { replyText: "先行。<look-away>後続。" };
+        return { replyText: "先行。<recall 前回><local_task 資料><look-away>後続。" };
       }
     };
     const orch = createFireOrchestrator({
@@ -4797,6 +4546,8 @@ test("体なし（文ごとの読み上げ）: 運び手に器を渡さず鳴ら
       player,
       body,
       progressivePlayback: true,
+      onRecallRequest: (info) => requests.push(info),
+      onLocalTaskRequest: (info) => requests.push(info),
       speechStreamerFactory: (/** @type {any} */ options) => {
         channels.push(options.channel);
         return createSpeechStreamer({
@@ -4815,6 +4566,7 @@ test("体なし（文ごとの読み上げ）: 運び手に器を渡さず鳴ら
     const interrupted = await orch.interrupt();
     continueFirst.resolve();
     const result = await fired;
+    assert.deepEqual(requests, []);
     orch.dispose();
     return { channels, interrupted, result, diags, envelopes: expr.envelopes, plays: player.plays.length, stops: player.stops };
   };
@@ -4859,7 +4611,7 @@ test("体なし: 遅延の通知に bodyless: true の印が付く（体あり�
 
 test("体の有無は受理のたびに読む: 同じ orchestrator でも、受理の資源が替われば次の Fire から体なし / 体ありになる", { timeout: 5000 }, async () => {
   const fakeSpeak = makeFakeSpeak();
-  const expr = makeExprChannel();
+  const expr = makeRecordingChannel();
   let body = true;
   const orch = createFireOrchestrator({
     getBuffer: () => bufferWithYou(),
@@ -4870,14 +4622,15 @@ test("体の有無は受理のたびに読む: 同じ orchestrator でも、受�
     acquireFireResources: async () => ({ body, channel: expr.channel })
   });
   await orch.fire();
-  assert.equal(expr.envelopes.length, 2, "体あり: 表情を送る");
+  assert.equal(expr.envelopes.length, 0);
   assert.equal(fakeSpeak.spoken[0].deps.channel, expr.channel);
   body = false;
   await orch.fire();
-  assert.equal(expr.envelopes.length, 2, "体なし: 送らない");
+  assert.equal(expr.envelopes.length, 0);
   assert.equal(fakeSpeak.spoken[1].deps.channel, null);
   body = true;
   await orch.fire();
-  assert.equal(expr.envelopes.length, 4, "体ありに戻せば今どおり");
+  assert.equal(expr.envelopes.length, 0);
+  assert.equal(fakeSpeak.spoken[2].deps.channel, expr.channel);
   orch.dispose();
 });

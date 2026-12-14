@@ -46,8 +46,8 @@ import {
 } from "./cockpit.mjs";
 import { createTranscriptBuffer } from "../src/ears/transcript-buffer.mjs";
 import { createFireOrchestrator, resolveConversationInstructionProfile } from "../src/mind/fire-orchestrator.mjs";
-import { createSpeechIntentMotion } from "../src/mind/speech-intent-motion.mjs";
-import { decideSpeechSentenceMotion } from "../src/mind/speech-sentence-motion.mjs";
+import { createSpeechSentencePlayback } from "../src/mind/speech-sentence-playback.mjs";
+import { createSpeechSentenceMotionInput } from "../src/mind/speech-sentence-motion.mjs";
 import { loadDistributionSpeechMotionCatalog } from "../src/test-support/distribution-speech-motion-catalog.mjs";
 const speechMotions = await loadDistributionSpeechMotionCatalog();
 import { MCP_CONFIG_READ_FAILED_WARNING } from "../src/mind/codex-session.mjs";
@@ -154,7 +154,7 @@ test("speech motion is pinned to the connection that owned the Fire", async () =
       };
     },
     createMotion({ channel, getCatalog }) {
-      return createSpeechIntentMotion({
+      return createSpeechSentencePlayback({
         channel,
         getCatalog,
         judge({ cachedPrefix }) {
@@ -174,17 +174,16 @@ test("speech motion is pinned to the connection that owned the Fire", async () =
     kind: "sentence", sceneId: "one", utteranceId: "one", sectionId: "one", generation: 0, sectionIndex: 0
   };
   const context = { recentConversation: [], gameScreenShared: false };
-  const parameters = { text: "なるほど。", context, input: { ...context, sentence: "なるほど。", precedingSentences: [] },
-    decide: decideSpeechSentenceMotion };
+  const parameters = createSpeechSentenceMotionInput(context)("なるほど。");
   await lazy.connect();
-  const old = lazy.speechIntentMotion();
+  const old = lazy.speechSentencePlayback();
   void old.prepare(section, parameters);
   const oldStart = old.start(section);
   await judgeStarted[0].promise;
   connections[0]("channel.close");
   assert.equal(old.isActive(), false);
   assert.deepEqual(await old.prepare({ ...section, sectionIndex: 1 }, parameters), { kind: "failure", reason: "stale" });
-  const fresh = lazy.speechIntentMotion();
+  const fresh = lazy.speechSentencePlayback();
   await lazy.connect();
   void fresh.prepare(section, parameters);
   const freshStart = fresh.start(section);
@@ -200,25 +199,55 @@ test("speech motion is pinned to the connection that owned the Fire", async () =
   assert.equal(fresh.isActive(), false);
 });
 
+test("a failed catalog connection retires the sentence without judging or sending a motion", async () => {
+  const records = [];
+  const lazy = createLazyChannel("ws://127.0.0.1:1/channel?token=fixture", {
+    async connectImpl() { throw new Error("fixture connection refused"); },
+    createMotion: options => createSpeechSentencePlayback({
+      ...options,
+      judge() { assert.fail("no catalog"); },
+      async recordSection(record) { records.push(record); return "fixture.json"; }
+    })
+  });
+  const section = {
+    kind: "sentence", sceneId: "one", utteranceId: "one", sectionId: "one", generation: 0, sectionIndex: 0
+  };
+  const motion = lazy.speechSentencePlayback();
+  const decision = motion.prepare(section, createSpeechSentenceMotionInput({ recentConversation: [] })("なるほど。"));
+  const started = motion.start(section);
+  assert.deepEqual(await decision, { kind: "skipped", reason: "interrupted-before-decision" });
+  assert.deepEqual(await started.playback, { kind: "skipped" });
+  assert.equal(motion.isActive(), false);
+  await motion.finalize(section);
+  assert.deepEqual(records[0].decision, { kind: "undecided", reason: "interrupted-before-decision" });
+  assert.deepEqual(records[0].motionPlayback.requests, []);
+});
+
 test("speech motion records a failed lazy connection as not sent", async () => {
   const records = [];
   const lazy = createLazyChannel("ws://127.0.0.1:1/channel?token=fixture", {
     async connectImpl() { throw new Error("fixture connection refused"); },
     createMotion(options) {
-      return createSpeechIntentMotion({
+      return createSpeechSentencePlayback({
         ...options,
+        // A cached catalog allows selection before a lazy begin opens the socket.
+        getCatalog: () => speechMotions,
+        judge: async () => ({ answers: {
+          speech_sentence_performance: { type: "choice", choice: "receive" },
+          speech_sentence_attention: { type: "choice", choice: "partner" }
+        } }),
         async recordSection(record) { records.push(record); return "fixture.json"; }
       });
     }
   });
   const section = {
     sceneId: "one", utteranceId: "one", sectionId: "one", generation: 0, sectionIndex: 0,
-    intent: "受け取る", text: "なるほど。", context: {}
+    kind: "sentence"
   };
-  const motion = lazy.speechIntentMotion();
-  void motion.prepare(section);
-  await motion.start(section)?.playback;
-  await motion.finalize(section, { text: section.text });
+  const motion = lazy.speechSentencePlayback();
+  await motion.prepare(section, createSpeechSentenceMotionInput({ recentConversation: [] })("なるほど。"));
+  await motion.start(section).playback;
+  await motion.finalize(section);
   assert.deepEqual(records[0].motionPlayback.requests[0],
     { op: "begin", status: "not-sent", reason: "channel_motion_connect_failed" });
 });
@@ -689,9 +718,9 @@ test("C1 production seam: Fire → lazy session proxy → Codex delta → safe s
   assert.equal(askCount, 1);
   assert.deepEqual(enqueued, [
     { text: "最初。", index: 0, final: false },
-    { text: "残り", index: 1, final: true }
+    { text: "<nod>残り", index: 1, final: true }
   ]);
-  assert.deepEqual(spoken, ["最初。残り"]);
+  assert.deepEqual(spoken, ["最初。<nod>残り"]);
   assert.equal(result.fired, true);
   orchestrator.dispose();
 });
@@ -1956,9 +1985,7 @@ test("createConversationInstructionHooks: getSoulSkills は①に足す教えと
   const hooks = createConversationInstructionHooks(settings, () => "claude");
   const skills = hooks.getSoulSkills();
   assert.deepEqual(skills, listSoulSkills());
-  // 応答の遅れの直し（latency-fix-plan.md §2-4）: 表情タグ・画面の教えも固定のファイルになり、同じ一覧に並ぶ。
   assert.deepEqual(skills.map((s) => [s.name, s.path]), [
-    ["expression", "skills/expression.md"],
     ["screen", "skills/screen.md"],
     ["recall", "skills/recall.md"]
   ]);
@@ -3256,34 +3283,21 @@ test("体なしの結線（main）: 体は使う時点で今のロールから�
   assert.match(source, /channel: fireChannel\.channel,\n\s+body: fireChannel\.body,/);
   assert.match(source, /channelUrl: fireChannel\.channelUrl,/);
   assert.match(source, /if \(currentBody\(\) && appliedChannelRevision !== channelRevision\) \{\n\s+lazyChannel\.setUrl\(desiredChannelUrl\);/, "器の URL の差し替えは体があるときだけ");
-  assert.match(source, /loadSoulSkills\(\{ names: soulSkillNamesForBody\(sessionHasBody\), onWarning: onBrainWarning \}\)/, "体なしは表情の教えを①に渡さない");
+  assert.ok(source.includes("loadSoulSkills({ onWarning: onBrainWarning })"));
   assert.match(source, /sessionBody !== currentBody\(\)\);/, "体の有無が替われば次の Fire の境目でセッションを作り直す");
-  assert.match(source, /\(\) => listSoulSkills\(\{ names: soulSkillNamesForBody\(currentBody\(\)\) \}\)/, "編集画面に見せる教えも体に合わせる");
+  assert.ok(source.includes("() => listSoulSkills()"));
   assert.match(source, /connection: lazyChannel\.connectionStatus\(\),\n\s+body: currentBody\(\)/, "器の状態に体の有無を載せる");
   assert.equal(/acquireAcceptedFireResources = async \(\) => \{\n\s+await applyDesiredFireSettings\(\);\n\s+if \(lazyChannel\.getUrl\(\) == null\)/.test(source), false, "受理で URL を無条件には確かめない");
 });
 
-test("buildRoleSessionSystemPrompt（体なし）: 体なしの教えで作った①には表情の教えが入らない・体ありは今どおり入る", async () => {
-  const { soulSkillNamesForBody } = await import("../src/mind/soul-skills.mjs");
-  const expression = listSoulSkills().find((skill) => skill.name === "expression");
-  assert.ok(expression);
-  const identity = MODEL_IDENTITIES.cody;
-  const bodyless = buildRoleSessionSystemPrompt(identity, "指示", loadSoulSkills({ names: soulSkillNamesForBody(false) }));
-  const withBody = buildRoleSessionSystemPrompt(identity, "指示", loadSoulSkills({ names: soulSkillNamesForBody(true) }));
-  assert.equal(bodyless.includes(expression.body), false);
-  assert.equal(withBody.includes(expression.body), true);
-  assert.equal(withBody, buildRoleSessionSystemPrompt(identity, "指示"), "体ありは今と同じ①");
-});
-
-test("createConversationInstructionHooks（体なし）: 編集画面に見せる教えに表情の教えが出ない", async () => {
-  const { soulSkillNamesForBody } = await import("../src/mind/soul-skills.mjs");
-  const hooks = createConversationInstructionHooks(
-    { getConversationInstructionProfile: () => ({}) },
-    () => "mio",
-    createInstructionRevisionController(),
-    () => listSoulSkills({ names: soulSkillNamesForBody(false) })
-  );
-  assert.deepEqual(hooks.getSoulSkills().map((s) => s.name), ["screen", "recall"]);
+test("会話指示の編集画面とロールの新しいセッションに同じ教えを使う", () => {
+  const hooks = createConversationInstructionHooks({ getConversationInstructionProfile: () => ({}) }, () => "mio");
+  const skills = hooks.getSoulSkills();
+  assert.deepEqual(skills.map((s) => s.name), ["screen", "recall"]);
+  const prompt = buildRoleSessionSystemPrompt(MODEL_IDENTITIES.cody, "本人の指示");
+  assert.ok(prompt.includes("本人の指示"));
+  assert.ok(prompt.endsWith(skills.map((s) => s.body).join("\n\n")));
+  assert.doesNotMatch(prompt, /表情タグ|<intent|<nod>|<smile>/);
 });
 
 test("formatReplyLatencyLine（体なし）: 体なしの返事は末尾に body=none（体ありは今と同じ行）", async () => {

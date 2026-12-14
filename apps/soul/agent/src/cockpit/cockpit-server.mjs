@@ -641,7 +641,7 @@ const MAX_PORT_REROLLS = 50;
  * @param {string} [options.indexHtmlPath]  配信する HTML のファイルパス（B が本体を渡す）。
  * @param {string} [options.uiRootPath]     操縦席 UI アセット（vendor/ui/view-logic の .mjs ツリー）の静的配信
  *   ルート。既定は本モジュールのディレクトリ（= 実 UI ツリー）。トラバーサル防止・許可拡張子 .mjs・
- *   許可サブツリー限定でこの配下だけを配る（既存 22 エンドポイント×13 SSE のワイヤ契約は不変・追加ルートのみ）。
+ *   許可サブツリー限定でこの配下だけを配る。
  * @param {string} [options.inputFormat]    ffmpeg 入力フォーマット（既定 win32→dshow）。
  * @param {number} [options.transcriptHistory=DEFAULT_TRANSCRIPT_HISTORY]  状態に載せる直近転写件数。
  * @param {{ getLastDevice: () => any; setLastDevice: (d: any) => any; getStreamOcrEnabled?: () => boolean; setStreamOcrEnabled?: (enabled: boolean) => void; getVisionHistory?: () => unknown; setVisionHistory?: (settings: unknown) => void;
@@ -699,7 +699,6 @@ const MAX_PORT_REROLLS = 50;
  *   onFire: (info: object) => void;
  *   onDiagnostic: (diag: object) => void;
  *   onSoulTranscript: (entry: object) => void;
- *   onExpression: (info: object) => void;
  *   onVisionCaptured: (info: object) => void;
  *   onUsage: (info: object) => void;
  *   onAsk: (info: object) => void;
@@ -717,9 +716,8 @@ const MAX_PORT_REROLLS = 50;
  *   発火オーケストレータのファクトリ（S3 Domain A の追加的結線・未注入時は POST /api/fire・/api/vision-fire
  *   が 503）。cockpit が握る getBuffer（= 場の会話の正本・場が閉じていれば null）と broadcast フックを渡し、
  *   返った orchestrator の fire()/fire({vision:true}) を POST /api/fire・POST /api/vision-fire で await
- *   する。onState/onFire/onDiagnostic/onSoulTranscript/onExpression は SSE（soul/fire/diagnostic/
- *   transcript/expression）へ broadcast される。onExpression は S4「表情が乗る」の演出適用通知
- *   （{word, args?, applied, rejected}・domain-a.md §7）。**S5**: onVisionCaptured/onUsage は SSE
+ *   する。onState/onFire/onDiagnostic/onSoulTranscript は SSE（soul/fire/diagnostic/transcript）
+ *   へ broadcast される。**S5**: onVisionCaptured/onUsage は SSE
  *   （visionCaptured/usage）へ broadcast される（domain-c.md §）。fireVisionError は既存 onDiagnostic
  *   経由（diagnostic イベントに kind フィールドが乗る）。**S8**: initialKilled はサーバのキル状態正本
  *   （born-killed・下の `killed` 変数）を生成時に渡す。orchestrator が kill/revive/getKilled を持てば
@@ -1981,7 +1979,6 @@ export function createCockpitServer(options = {}) {
     }
     // 診断そのものも流す（B が任意で表示できる。健康以外は状態を変えない）。
     // startMs/endMs はゴースト行の対象 span（asrFailure が持つ・S2.5 追撃 domain-f）。
-    // tag は演出の未知タグ（expressionUnknownTag が持つ・S4）。ページがゴースト行に語を出す。
     // kind は視覚発火の失敗種別（fireVisionError が持つ・S5「目が開く」・domain-c.md §）。
     // elapsedMs/charsSpoken/totalChars/prefix は barge-in の切断点情報（type:"bargeIn" が持つ・
     // S6「会話が続く」・domain-d.md §）。ページが barge-in マーカー行に切断点を出す。
@@ -1992,7 +1989,6 @@ export function createCockpitServer(options = {}) {
       reason: d?.reason ?? null,
       startMs: d?.startMs ?? null,
       endMs: d?.endMs ?? null,
-      tag: d?.tag ?? null,
       kind: d?.kind ?? null,
       elapsedMs: d?.elapsedMs ?? null,
       charsSpoken: d?.charsSpoken ?? null,
@@ -4580,11 +4576,6 @@ export function createCockpitServer(options = {}) {
       },
       // 遅延: 1 返事 1 レコード（SSE "latency"）。
       onLatency: (info) => broadcastReplyLatency(info),
-      // S4「表情が乗る」: 演出適用の語ごとの通知（{word, args?, applied, rejected}）を
-      // SSE "expression" として broadcast する（onFire→broadcast("fire") と同型）。ページは
-      // fire マーカーと同型の演出イベント行に描く。orchestrator の onExpression ワイヤ契約は
-      // waves/s4/domain-a.md §7。cockpit.mjs の factory は ...hooks を spread するため自動で届く。
-      onExpression: (info) => broadcast("expression", info),
       // S5「目が開く」: キャプチャ成功の「見た」事実（サムネ用 base64 込み）を SSE "visionCaptured" へ。
       // ディスクには一切書かない（notify-and-forget・domain-b.md §4-1 / domain-c.md §）。
       onVisionCaptured: (info) => broadcast("visionCaptured", boundVisionLogEvent(info)),
@@ -5250,7 +5241,6 @@ export function createCockpitServer(options = {}) {
         reason: info && typeof info.reason === "string" ? info.reason : null,
         startMs: null,
         endMs: null,
-        tag: null,
         kind: phase,
         elapsedMs: info && typeof info.durationMs === "number" ? info.durationMs : null,
         charsSpoken: null,

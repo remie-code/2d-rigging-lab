@@ -30,7 +30,6 @@ import {
   feedWithTranscript,
   feedWithGhost,
   feedWithFireMarker,
-  feedWithExpression,
   feedWithVisionMarker,
   feedWithBargeInMarker,
   feedWithSelfFireMarker,
@@ -65,7 +64,7 @@ import { BRAIN_LABELS } from "./view-logic/health.mjs";
 
 test("ui import スモーク: 全 ui/*.mjs が Node で import でき、主要 export が関数/文字列", () => {
   for (const fn of [App, mount, TopBar, HealthLine, HealthStat, Feed, FeedRow, injectStyles,
-    emptyFeed, feedWithTranscript, feedWithGhost, feedWithFireMarker, feedWithExpression,
+    emptyFeed, feedWithTranscript, feedWithGhost, feedWithFireMarker,
     feedWithVisionMarker, feedWithBargeInMarker, feedWithSelfFireMarker, feedWithSpeaking,
     feedFromHistory, feedAfterSseEvent, isStuckToBottom, settingsFromSnapshot, initialHealth]) {
     assert.equal(typeof fn, "function");
@@ -96,15 +95,15 @@ test("ui 構造: ui/*.mjs の import は ../vendor/・../view-logic/・./（ui �
   }
 });
 
-// ── (3) SSE 購読リスト = 既存 13 SSE + 操縦席の作り直し 1 回目の 4 本の写像（移植漏れゼロの機械的固定点）──
+// ── (3) SSE 購読リスト ──
 
-test("SSE_EVENT_NAMES: 既存 13 本 + fireAsk / latency / quota / warnings の 17 本と 1:1（名前・本数を固定）", () => {
+test("SSE_EVENT_NAMES: 購読するイベントの名前と順序を固定", () => {
   assert.deepEqual(SSE_EVENT_NAMES, [
-    "state", "vad", "transcript", "expression", "discard", "diagnostic", "soul",
+    "state", "vad", "transcript", "discard", "diagnostic", "soul",
     "fire", "visionCaptured", "usage", "selfFire", "chatStatus", "chatDiagnostic",
     "fireAsk", "latency", "quota", "warnings"
   ]);
-  assert.equal(SSE_EVENT_NAMES.length, 17);
+  assert.equal(SSE_EVENT_NAMES.length, 16);
 });
 
 // ── (4) rows fixture: 現 cockpit.html と機能同値の行レコード ──
@@ -184,7 +183,7 @@ test("feedWithGhost: label null は行を作らない（意図的非表示の機
   assert.equal(g.rows[0].text, "(asr failed)");
 });
 
-test("マーカー行: fire/expression/vision/barge-in/self-fire の文字列が現 HTML 同値", () => {
+test("マーカー行: fire/vision/barge-in/self-fire の文字列が現 HTML 同値", () => {
   // fire: atMs 優先の時刻（:452）+ fireMarkerText。
   let feed = feedWithFireMarker(emptyFeed(), { includedCount: 3, injectedChars: 42, atMs: T0 }, T1);
   assert.equal(feed.rows[0].timeText, "14:02:11");
@@ -192,9 +191,6 @@ test("マーカー行: fire/expression/vision/barge-in/self-fire の文字列が
     [feed.rows[0].whoText, feed.rows[0].markerText, feed.rows[0].text],
     ["fire", "*", "fired (3 lines, 42 chars injected)"]
   );
-  // expression: args あり形。
-  feed = feedWithExpression(emptyFeed(), { word: "troubled", args: "0.8", applied: 4, rejected: 1 }, T0);
-  assert.deepEqual([feed.rows[0].whoText, feed.rows[0].text], ["expr", "troubled 0.8 ✓4/✗1"]);
   // vision: サムネ data URI（非保存・<img> にだけ渡す）。
   feed = feedWithVisionMarker(emptyFeed(), {
     title: "FooGame", width: 1920, height: 1080, elapsedMs: 123, jpegBase64: "abc123"
@@ -246,11 +242,7 @@ test("feedAfterSseEvent: vad は speechStart で出現・speechEnd/speechCancel 
 });
 
 // ── ディスパッチ経路の固定（W4 回帰保護の穴埋め・Orch/test レーン指摘）──
-// transcript/expression/visionCaptured の 3 case は、行構築関数（feedWithTranscript 等）を**直接**呼ぶ
-// fixture（上の (4) 節）では踏まれるが、**feedAfterSseEvent のディスパッチ経路**（case ラベル → 行構築
-// 関数の対応）は通っていなかった。この 3 case を誤変更（case ラベル改名 → default に落ちて rows 空 /
-// 内部で別の行構築関数に取り違え → kind・表示フィールドが変わる）しても緑のままになる穴を、必ず
-// feedAfterSseEvent を入口にした行種 class + 表示フィールドの検証で塞ぐ。
+// 行構築関数だけでなく SSE からの振り分けを経て種類・表示を確認する。
 
 test("feedAfterSseEvent: transcript は転写行へディスパッチ（case→feedWithTranscript の対応を固定）", () => {
   const feed = feedAfterSseEvent(emptyFeed(), "transcript", {
@@ -259,21 +251,11 @@ test("feedAfterSseEvent: transcript は転写行へディスパッチ（case→f
   assert.equal(feed.rows.length, 1);
   const row = feed.rows[0];
   assert.equal(row.kind, "transcript"); //                改名なら default 落ち（rows 空）・取り違えなら別 kind で RED
-  assert.equal(row.rowClass, "row speaker-viewer"); //    speakerRowClass 由来（feedWithExpression 等には無いフィールド）
+  assert.equal(row.rowClass, "row speaker-viewer"); //    speakerRowClass 由来
   assert.equal(row.whoText, "viewer(taro)"); //           speakerLabel 由来
   assert.equal(row.text, "がんばれー");
   assert.equal(row.latText, "(1.5s)"); //                 latencyLabel 由来（live 行のみ）
   assert.equal(row.timeText, "14:02:11"); //              appendedAtMs 優先
-});
-
-test("feedAfterSseEvent: expression は演出行へディスパッチ（case→feedWithExpression の対応を固定）", () => {
-  const feed = feedAfterSseEvent(emptyFeed(), "expression",
-    { word: "troubled", args: "0.8", applied: 4, rejected: 1 }, T0);
-  assert.equal(feed.rows.length, 1);
-  const row = feed.rows[0];
-  assert.equal(row.kind, "expression"); //   transcript 等へ取り違えたら kind が変わって RED
-  assert.equal(row.whoText, "expr");
-  assert.equal(row.text, "troubled 0.8 ✓4/✗1"); // expressionRowText 由来（誤った関数だと文字列が変わる）
 });
 
 test("feedAfterSseEvent: visionCaptured は視覚マーカー行へディスパッチ（case→feedWithVisionMarker の対応を固定）", () => {
@@ -303,12 +285,8 @@ test("feedAfterSseEvent: diagnostic の表示型はゴースト行・意図的�
   feed = feedAfterSseEvent(emptyFeed(), "diagnostic",
     { type: "fireVisionError", kind: "no-target", message: "not configured" }, T0);
   assert.equal(feed.rows[0].text, "(vision fire: no-target — not configured)");
-  // 意図的非表示（expressionBrokenTag/expressionRejected/expressionSendError・page test :244-246 根拠）
-  // + 未知型 = view-logic が null → **行を作らない**。
   const base = emptyFeed();
-  for (const type of ["expressionBrokenTag", "expressionRejected", "expressionSendError", "futureUnknown"]) {
-    assert.equal(feedAfterSseEvent(base, "diagnostic", { type }, T0), base, `${type} は非表示`);
-  }
+  assert.equal(feedAfterSseEvent(base, "diagnostic", { type: "futureUnknown" }, T0), base);
 });
 
 test("feedAfterSseEvent: fire は accepted:true のみマーカー行（false はタイムライン無変化）", () => {
@@ -579,10 +557,6 @@ test("FeedRow vnode スモーク: 各行種が view-logic 導出済み文字列�
     "14:02:11youhi"
   );
   assert.equal(texts({ kind: "ghost", timeText: "14:02:11", text: "(discarded)" }), "14:02:11(discarded)");
-  assert.equal(
-    texts({ kind: "expression", timeText: "14:02:18", whoText: "expr", text: "troubled ✓4/✗0" }),
-    "14:02:18↳exprtroubled ✓4/✗0"
-  );
   assert.equal(
     texts({ kind: "fire-marker", timeText: "14:02:14", whoText: "fire", markerText: "*", text: "fired (3 lines, 42 chars injected)" }),
     "14:02:14fire*fired (3 lines, 42 chars injected)"

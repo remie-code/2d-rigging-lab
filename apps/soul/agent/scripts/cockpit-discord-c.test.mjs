@@ -19,7 +19,7 @@ import {
   venueSoulWords,
   listVenueSoulSkills
 } from "./cockpit.mjs";
-import { listSoulSkills, loadSoulSkills, soulSkillNamesForBody } from "../src/mind/soul-skills.mjs";
+import { listSoulSkills, loadSoulSkills } from "../src/mind/soul-skills.mjs";
 import { MODEL_IDENTITIES } from "../src/mind/model-identity.mjs";
 
 const FAKE_WORDING = Object.freeze({
@@ -125,11 +125,10 @@ test("venueSoulWords: 閉じている・配信（語の組も教えも null）�
   assert.deepEqual(venueSoulWords({ experience: "discord", wording: null, teaching: "venue-discord" }), { wording: null, teaching: "venue-discord" });
 });
 
-test("listVenueSoulSkills: 体の有無で選ぶ教えの最後に体験の教え・本文はその体験の語で差す", () => {
+test("listVenueSoulSkills: 共通の教えの最後に体験の教え・本文はその体験の語で差す", () => {
   /** @type {any[]} */
   const calls = [];
   listVenueSoulSkills({
-    body: false,
     venue: { wording: FAKE_WORDING, teaching: "venue-discord" },
     listImpl: (o) => {
       calls.push(o);
@@ -138,19 +137,19 @@ test("listVenueSoulSkills: 体の有無で選ぶ教えの最後に体験の教�
   });
   assert.deepEqual([...calls[0].names], ["screen", "recall", "venue-discord"]);
   assert.equal(calls[0].wording, FAKE_WORDING);
-  const real = listVenueSoulSkills({ body: true, venue: { wording: FAKE_WORDING, teaching: null } });
-  assert.deepEqual(real.map((s) => s.name), ["expression", "screen", "recall"]);
-  assert.ok(real[2].body.startsWith("〈仮の記録〉を思い出したいときは"));
+  const real = listVenueSoulSkills({ venue: { wording: FAKE_WORDING, teaching: null } });
+  assert.deepEqual(real.map((s) => s.name), ["screen", "recall"]);
+  assert.ok(real[1].body.startsWith("〈仮の記録〉を思い出したいときは"));
 });
 
 test("①（配信）: 場の言葉が無い道の①の固定の指示は今と同じ（体験の道に語の組も教えも無ければ同じ文字列）", () => {
   const identity = MODEL_IDENTITIES.chappy;
-  const streamPath = buildRoleSessionSystemPrompt(identity, "指示", loadSoulSkills({ names: soulSkillNamesForBody(true) }));
+  const streamPath = buildRoleSessionSystemPrompt(identity, "指示", loadSoulSkills());
   assert.equal(streamPath, buildRoleSessionSystemPrompt(identity, "指示"));
   const venuePath = buildRoleSessionSystemPrompt(
     identity,
     "指示",
-    listVenueSoulSkills({ body: true, venue: { wording: null, teaching: null } })
+    listVenueSoulSkills({ venue: { wording: null, teaching: null } })
       .map((s) => s.body)
       .join("\n\n")
   );
@@ -163,12 +162,12 @@ test("createConversationInstructionHooks: 場の言葉で見せる一覧があ�
     { getConversationInstructionProfile: () => ({}) },
     () => "chappy",
     createInstructionRevisionController(),
-    () => listSoulSkills({ names: soulSkillNamesForBody(true) }),
+    () => listSoulSkills(),
     () => venueList
   );
   assert.deepEqual(hooks.getSoulSkills(), listSoulSkills());
   assert.ok(hooks.getSoulSkills().find((s) => s.name === "recall")?.body.includes("過去の配信の記録"), "閉じていれば配信の語（印のままではない）");
-  venueList = listVenueSoulSkills({ body: true, venue: { wording: FAKE_WORDING, teaching: null } });
+  venueList = listVenueSoulSkills({ venue: { wording: FAKE_WORDING, teaching: null } });
   assert.ok(hooks.getSoulSkills().find((s) => s.name === "recall")?.body.startsWith("〈仮の記録〉"));
   const legacy = createConversationInstructionHooks({ getConversationInstructionProfile: () => ({}) }, () => "chappy");
   assert.deepEqual(legacy.getSoulSkills(), listSoulSkills(), "5 つ目を渡さなければ今まで通り");
@@ -208,12 +207,12 @@ test("場の言葉の結線（main）: ②は頼んだ時点の語の組・④�
   assert.match(main, /const sessionVenue = venueSoulWords\(server\?\.venueContext\(\) \?\? null\);/);
   assert.match(
     main,
-    /sessionVenue\n\s+\? listVenueSoulSkills\(\{ body: sessionHasBody, venue: sessionVenue, onWarning: onBrainWarning \}\)[\s\S]*?: loadSoulSkills\(\{ names: soulSkillNamesForBody\(sessionHasBody\), onWarning: onBrainWarning \}\)/,
+    /sessionVenue\n\s+\? listVenueSoulSkills\(\{ venue: sessionVenue, onWarning: onBrainWarning \}\)[\s\S]*?: loadSoulSkills\(\{ onWarning: onBrainWarning \}\)/,
     "配信・場の外は今の道"
   );
   assert.match(
     main,
-    /\(\) => listSoulSkills\(\{ names: soulSkillNamesForBody\(currentBody\(\)\) \}\),\n\s+\(\) => \{\n\s+const venue = venueSoulWords\(server\?\.venueContext\(\) \?\? null\);\n\s+return venue \? listVenueSoulSkills\(\{ body: currentBody\(\), venue \}\) : null;/,
+    /\(\) => listSoulSkills\(\),\n\s+\(\) => \{\n\s+const venue = venueSoulWords\(server\?\.venueContext\(\) \?\? null\);\n\s+return venue \? listVenueSoulSkills\(\{ venue \}\) : null;/,
     "編集画面はそのときの体験の語（閉じていれば配信の語）"
   );
 });

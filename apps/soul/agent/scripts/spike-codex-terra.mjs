@@ -44,7 +44,7 @@ const MODEL = "gpt-5.6-terra";
 const TURN_TIMEOUT_MS = 120000;
 
 /**
- * 発火用ペルソナ。fire-orchestrator.mjs:147 FIRE_SYSTEM_PROMPT の写し（正本はあちら）。
+ * 発火用ペルソナ。短文の応答を計測するための固定文。
  * 本スパイクでは「セッション生成時固定」に相当する注入として turn 1 の入力先頭へ埋め込む
  * （現行 Claude 契約も createLlmSession({systemPrompt}) で起動時固定＝brain-swap.md §4）。
  */
@@ -52,9 +52,6 @@ const FIRE_SYSTEM_PROMPT =
   "あなたの名前はコーディ（Cody）です。" +
   "あなたは配信の相方です。直前の会話を踏まえ、短く自然な日本語で一言だけ返してください。" +
   "箇条書き・記号・長い説明はしないでください。" +
-  "感情が動いたときだけ、返事にごく短い表情タグを添えてよいです（無理に付けなくてよい）。" +
-  "使えるタグは <smile> <troubled> <surprised> <nod> <look-away> <look-camera> の 6 つだけです。" +
-  "例: 「そうだね<nod>」「えっ<surprised>ほんとに？」。タグは半角の山括弧で書き、読み上げ文には含めません。" +
   "画面（画像）が渡されることがあります。その場合は画面を見て、自然に反応してください。";
 
 /** S-1/S-2 主計測の日本語短文 10 本（配信の相方への一言＝視聴者/ホストの発話想定）。 */
@@ -194,9 +191,8 @@ async function runTurn(thread, input, opts = {}) {
 function analyzeReply(/** @type string */ text, /** @type any[] */ items) {
   const toolItems = items.filter((it) => TOOL_ITEM_TYPES.includes(it?.type));
   const hasReasoning = items.some((it) => it?.type === "reasoning");
-  const stripped = text.replace(/<[a-z-]+>/g, ""); // 表情タグを除いて英字を数える
-  const asciiLetters = (stripped.match(/[A-Za-z]/g) || []).length;
-  const jpChars = (stripped.match(/[぀-ヿ一-鿿]/g) || []).length;
+  const asciiLetters = (text.match(/[A-Za-z]/g) || []).length;
+  const jpChars = (text.match(/[぀-ヿ一-鿿]/g) || []).length;
   return {
     charCount: [...text].length,
     jpChars,

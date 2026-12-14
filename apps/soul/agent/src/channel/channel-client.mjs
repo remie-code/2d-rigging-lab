@@ -15,12 +15,8 @@
  *   4. server.hello / replyTo を持つ応答 / それ以外＝未知イベントは黙殺（寛容規則 §3.5）。
  *   5. url の token はログ・レポートで redact する。
  *
- * ── S4: intent.envelope の追加（表情演出の送出路）─────────────────────────────
- *  sendEnvelope を参照ドライバ `reference-driver.mjs` の sendEnvelope から写経して足す
- *  （payload `{ slotId, peak, attackMs, sustainMs, decayMs }`・replyTo 相関は sendSpeech と同型）。
- *  併せて既定 requiredKinds に `intent.envelope` を加える（器は C5 から additively 広告済み＝
- *  常に intent.set/envelope/speech の 3 種を出す）。これで envelope 非対応の相手には**接続時に
- *  fail-fast**（表情が黙って無視される事故を封じる・裁定済みの意図変更／domain-a.md）。
+ *  intent.envelope は個別のスロットを時間指定で動かす汎用の操作。
+ *  payload は { slotId, peak, attackMs, sustainMs, decayMs }。既定の接続にはこの操作への対応が必要。
  *
  * ── S6: intent.set の追加（barge-in の口閉じ送出路）───────────────────────────
  *  sendSet を参照ドライバ `reference-driver.mjs` の sendIntent から写経して足す（payload
@@ -60,7 +56,7 @@ const SPEECH_ENVELOPE_UTF8_CAP = 64 * 1024;
  * @param {object} [options]
  * @param {typeof WebSocket} [options.WebSocketImpl]  WebSocket の差し替え（既定 globalThis.WebSocket）。
  * @param {string[]} [options.requiredKinds]  hello に必須の supportedKinds
- *   （既定 ["intent.speech", "intent.envelope", "intent.speechStream"]＝発話 + 表情演出 + 口の
+ *   （既定 ["intent.speech", "intent.envelope", "intent.speechStream"]＝発話 + スロット操作 + 口の
  *   時間割の流し込み。器は声の差し替え Wave 1 から 3 つとも広告する）。
  * @param {number} [options.helloTimeoutMs]  hello 待ち（既定 4000）。
  * @param {number} [options.replyTimeoutMs]  応答待ち（既定 4000）。
@@ -307,7 +303,7 @@ export async function connectChannel(url, options = {}) {
       });
     },
     /**
-     * intent.envelope を 1 本送り、replyTo 相関で accepted/rejected を受ける（S4 表情演出）。
+     * intent.envelope を 1 本送り、replyTo 相関で accepted/rejected を受ける。
      * 写経元 reference-driver.sendEnvelope。payload は器契約
      * `{ slotId, peak, attackMs, sustainMs, decayMs }`（ms・合計 > 0・peak は域内でクランプなし拒否）。
      * @param {{ slotId: string; peak: number; attackMs: number; sustainMs: number; decayMs: number }} intent

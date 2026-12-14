@@ -26,7 +26,7 @@ import { cockpitHtmlPath } from "./cockpit-page.mjs";
 // （cockpit-ui.test.mjs・Domain B/C の rows fixture + vnode 走査 + CSS 検査）へ移管済み。1 本ずつ:
 //   旧 1  GET / の必須リージョン           → 本ファイル (1)（エントリ構造）+ ヘッダ/計器/行の実体は
 //                                            cockpit-ui.test（Header vnode・FeedRow vnode・rows fixture）
-//   旧 2  ワイヤ契約の消費（SSE+API）      → cockpit-ui.test「SSE_EVENT_NAMES 13 本 deepEqual」+
+//   旧 2  ワイヤ契約の消費（SSE+API）      → cockpit-ui.test「SSE_EVENT_NAMES の deepEqual」+
 //                                            ui/{control-bar,settings-drawer}.mjs の fetch 結線（対応行コメント）+
 //                                            server test（ワイヤ契約 16+13+6 の背骨）
 //   旧 3  自己完結（CDN 禁止）             → 本ファイル (2)（外部ネットワーク非依存へ読み替え）
@@ -51,13 +51,6 @@ import { cockpitHtmlPath } from "./cockpit-page.mjs";
 //   旧 16 channel 状態の色クラス           → view-logic/status.test（channelStatusView fixture）
 //   旧 17 Set 後の入力欄クリア（token 秘匿）→ ui/settings-drawer.mjs onChannelSet（:766 対応）+ 人間ゲート手順書
 //                                            （hooks 内の実挙動は機械では固定不能＝linkedom 梯子は台帳）
-//   旧 18 SSE expression → 演出行          → markers.test（expressionRowText）+ cockpit-ui.test
-//                                            （feedAfterSseEvent expression ディスパッチ = W4 追加。旧記載は
-//                                            feedAfterSseEvent 経由を主張していたが実測ではディスパッチ経路が
-//                                            未固定＝前のめりだった・W4 で実体化して訂正）
-//   旧 19 演出行の word/counts+CSS         → view-logic/markers.test + rows fixture + CSS 検査
-//   旧 20 expressionUnknownTag のみ表示    → view-logic/ghost.test（意図的非表示 3 型 null）+
-//                                            cockpit-ui.test（非表示型は行を作らない fixture）
 //   旧 21 Live chat 入力/ボタン/状態       → ui/settings-drawer.mjs（結線）+ status.test（chatStatusView）
 //   旧 22 Connect/Disconnect の POST       → ui/settings-drawer.mjs onChatConnect/onChatDisconnect + server test
 //   旧 23 chat 状態クラス+source 復元      → view-logic/status.test（chatStatusView/shouldRestoreChatSource）

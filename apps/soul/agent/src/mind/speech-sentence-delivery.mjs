@@ -1,4 +1,4 @@
-import { createSpeechSentenceMotionInput, decideSpeechSentenceMotion } from "./speech-sentence-motion.mjs";
+import { createSpeechSentenceMotionInput } from "./speech-sentence-motion.mjs";
 
 /** Track the decision and actual Player events for each sentence job in a reply. */
 export function createSpeechSentenceDelivery({ motion, sceneId, utteranceId, generation, context, isVenueActive, trace }) {
@@ -12,7 +12,7 @@ export function createSpeechSentenceDelivery({ motion, sceneId, utteranceId, gen
       const section = { kind: "sentence", sceneId, utteranceId, generation,
         sectionId: `sentence-${index}`, sectionIndex: index };
       jobs.set(index, { section, text, started: null });
-      void motion.prepare(section, { text, input, decide: decideSpeechSentenceMotion }).then((decision) => {
+      void motion.prepare(section, input).then((decision) => {
         trace("intent.decision.completed", { generation, sectionIndex: index, textChars: text.length, ...decision });
       });
     },
@@ -35,7 +35,6 @@ export function createSpeechSentenceDelivery({ motion, sceneId, utteranceId, gen
         : observedStart ? "started-incomplete" : playerOpened ? "unknown" : "not-started";
       void motion.finish(job.section, { interrupted: aborted });
       void motion.finalize(job.section, {
-        text: job.text,
         audioPlayback: { ranges: [{ start: 0, end: job.text.length, playbackId, cause, state,
           ...(observedStart ? { startedAtMs: job.started.atMs } : {}) }] },
         interrupted: aborted

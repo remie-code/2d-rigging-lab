@@ -2,7 +2,7 @@
 /**
  * S5 視覚発火 観測「observe-vision」（Domain C 後半）— apps/soul/agent。**実 SDK を最小回数だけ叩く**。
  *
- * observe-expressions.mjs（S4）/ measure-fire.mjs（S3）の写経。**自分で起動したメモ帳窓**を
+ * **自分で起動したメモ帳窓**を
  * Domain A の実 `captureWindow`（実 PowerShell・PrintWindow）で 1 枚撮り、Domain B が組み立てる形と
  * 同じ content 配列 `[image(先行), text]` で Domain B の実 `createLlmSession`（サブスク OAuth・
  * claude-opus-4-8）に実射する。観測項目:
@@ -27,8 +27,7 @@
  *  キャプチャ直後に窓を閉じる（後始末を SDK 実射より先に済ませ、残留プロセスを残さない）。
  *
  * ── SDK 実消費の上限（鉄の規律・wave 計画 §4-4）───────────────────────────
- *  **実 ask は 5 回まで**（ハードガードで 6 回目は throw・リトライも 1 回の ask としてカウントする＝
- *  observe-expressions.mjs と同型）。env ガード（assertSubscriptionAuthEnv）が ANTHROPIC_API_KEY 等を
+ *  **実 ask は 5 回まで**（ハードガードで 6 回目は throw・リトライも 1 回の ask としてカウントする）。env ガード（assertSubscriptionAuthEnv）が ANTHROPIC_API_KEY 等を
  *  検出したら起動拒否される（その場合は未実測として experiments/s5-vision.md に正直に記録する＝
  *  数字を捏造しない・ガードをバイパスしない）。各 ask はタイムアウト付き（既定 90s）。タイムアウト /
  *  空応答は最大 3 回まで再試行してから正直停止。
@@ -243,7 +242,7 @@ async function main() {
     }
   };
 
-  /** ask を再試行付きで撃つ共通ヘルパ（observe-expressions.mjs と同型）。 */
+  /** ask を再試行付きで撃つ共通ヘルパ。 */
   async function askWithRetry(content, label) {
     let asked = null;
     let attempt = 0;

@@ -42,12 +42,6 @@ export function FeedRow({ row }) {
         <span class="time">${row.timeText}</span><span class="who" /><span class="marker" />
         <span class="text">${row.text}</span>
       </div>`;
-    case "expression":
-      // addExpressionRow :466-482 同値の文字列 + §7 の器（サブ行インデント + ↳）。
-      return html`<div class="row expression">
-        <span class="time">${row.timeText}</span><span class="sub-arrow">↳</span>
-        <span class="who">${row.whoText}</span><span class="text">${row.text}</span>
-      </div>`;
     case "vision-marker":
       // addVisionMarkerRow :487-507 同値（サムネは data URI を <img> にだけ渡す・非保存）。
       return html`<div class="row vision-marker" data-fire-id=${row.fireId}>

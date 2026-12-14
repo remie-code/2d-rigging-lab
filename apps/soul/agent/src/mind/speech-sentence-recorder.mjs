@@ -5,14 +5,14 @@ import { fileURLToPath } from "node:url";
 
 const defaultDirectory = fileURLToPath(new URL("../../tmp/speech-intent-motion/", import.meta.url));
 
-export function createSpeechIntentSectionRecorder({ directory = defaultDirectory } = {}) {
+export function createSpeechSentenceRecorder({ directory = defaultDirectory } = {}) {
   return async (section) => {
     const { sceneId, utteranceId, generation, sectionId, sectionIndex } = section;
     const key = JSON.stringify([sceneId, utteranceId, generation, sectionId, sectionIndex]);
     const id = createHash("sha256").update(key).digest("hex");
     const path = resolve(directory, id + ".json");
     const staging = resolve(directory, randomUUID() + ".tmp");
-    const record = { version: section.kind === "sentence" ? 2 : 1, recordedAt: new Date().toISOString(), ...section };
+    const record = { version: 2, recordedAt: new Date().toISOString(), ...section };
     await mkdir(directory, { recursive: true });
     await writeFile(staging, JSON.stringify(record, null, 2) + "\n", { encoding: "utf8", flag: "wx", mode: 0o600 })
       .catch(async (error) => {

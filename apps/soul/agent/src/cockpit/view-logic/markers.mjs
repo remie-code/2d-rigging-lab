@@ -7,7 +7,6 @@
  *
  * 対応（現 cockpit.html）:
  *  - fireMarkerText     → :456-457 `addFireMarkerRow` の text（"fired (N lines, M chars injected)"）
- *  - expressionRowText  → :474-478 `addExpressionRow` の text（"word args ✓A/✗R"）
  *  - visionMarkerText   → :495-496 `addVisionMarkerRow` の text（'saw "title" (WxH, Nms)'）
  *  - bargeInMarkerText  → :520-521 `addBargeInMarkerRow` の text（"interrupted (X/Y chars spoken, Nms)"）
  *  - selfFireMarkerText → :539     `addSelfFireMarkerRow` の text（"self-fire (kind)"）
@@ -28,19 +27,6 @@ export function fireMarkerText(d) {
   const lines = d && d.includedCount != null ? d.includedCount : "?";
   const chars = d && d.injectedChars != null ? d.injectedChars : "?";
   return "fired (" + lines + " lines, " + chars + " chars injected)";
-}
-
-/**
- * 演出イベント行の文字列（S4「表情が乗る」・SSE expression {word,args?,applied,rejected}）。
- * @param {{ word?: string | null; args?: string | null; applied?: number | null; rejected?: number | null }} d
- * @returns {string}
- */
-export function expressionRowText(d) {
-  const word = d && d.word != null ? d.word : "?";
-  const args = d && d.args ? " " + d.args : "";
-  const applied = d && d.applied != null ? d.applied : 0;
-  const rejected = d && d.rejected != null ? d.rejected : 0;
-  return word + args + " ✓" + applied + "/✗" + rejected;
 }
 
 /**

@@ -47,7 +47,7 @@ import { DEFAULT_MEMORY_DIR } from "../../memory/memory-store.mjs";
 import { sweepCodexRollouts } from "../../mind/codex-session.mjs";
 import { runRecall } from "../../mind/recall.mjs";
 import { runLocalTask } from "../../mind/local-task.mjs";
-import { listSoulSkills, loadSoulSkills, soulSkillNamesForBody } from "../../mind/soul-skills.mjs";
+import { listSoulSkills, loadSoulSkills } from "../../mind/soul-skills.mjs";
 import {
   buildRoleSessionSystemPrompt,
   createInstructionRevisionController,
@@ -192,7 +192,7 @@ export async function runCockpit(args, remoteVenueId) {
   const conversationAudioMode = createConversationAudioMode(() => server?.directAudioSessionRequired() ?? false);
   /** @type {ReturnType<typeof conversationAudioMode.capture> | null} */
   let sessionAudioMode = null;
-  // 今のセッションを作ったときのロールの体の有無（①に表情の教えを足したか）。今のロールの体と違えば次の Fire の境目で
+  // 今のセッションを作ったときのロールの体の有無。今のロールの体と違えば次の Fire の境目で
   // 作り直す（配信の組み直し Domain C）。
   /** @type {boolean | null} */
   let sessionBody = null;
@@ -234,17 +234,17 @@ export async function runCockpit(args, remoteVenueId) {
   // 読む（受理のたび・頭に聞くたび・セッションを作るとき）。耳が止まっている間にロールを替えても古い値が残らない。
   const currentBody = () => effectiveRole().body !== false;
   // 会話指示 = 今のロールの性格の指示（roles/<id>/instructions.md・§createRoleInstructionStore）。
-  // 編集画面に読むだけで見せる教えは、①に足すものと同じく今のロールの体に合わせる（体なしは expression を出さない）。
+  // 編集画面に読むだけで見せる教えは、会話セッションと同じ場のものを使う。
   // Discord モード Domain C: 場が開いていてその体験が語の組か教えを持つ（配信でない）ときは、その体験の語で差した本文と体験の
   // 教えを見せる（§venueSoulWords）。場が閉じている・配信なら今の道（配信の語）。
   const conversationInstructionHooks = createConversationInstructionHooks(
     createRoleInstructionStore({ dir: DEFAULT_ROLES_DIR, knownIds: () => roleHooks.knownIds() }),
     effectiveRoleId,
     instructionRevision,
-    () => listSoulSkills({ names: soulSkillNamesForBody(currentBody()) }),
+    () => listSoulSkills(),
     () => {
       const venue = venueSoulWords(server?.venueContext() ?? null);
-      return venue ? listVenueSoulSkills({ body: currentBody(), venue }) : null;
+      return venue ? listVenueSoulSkills({ venue }) : null;
     }
   );
   // One runtime authority for the current name. All identity seams (prompt, Whisper, scheduler, and public
@@ -394,7 +394,7 @@ export async function runCockpit(args, remoteVenueId) {
       // disposes this session; the next Fire resolves the new identity again.
       const sessionIdentity = getCurrentRoleIdentity();
       // このセッションの頭（fast の対応の有無をどの頭のものとして覚えるか）。
-      // このセッションのロールの体の有無（体なしは表情の教えを①に足さない・配信の組み直し Domain C）。
+      // このセッションのロールの体の有無。
       const sessionHasBody = currentBody();
       // このセッションの場の言葉（Discord モード Domain C・§venueSoulWords）。体験の教えと語の組を持つ場（配信でない）だけ
       // 体験の道で教えを読む。配信・場の外は null で、今の道（①の固定の指示は一字も変わらない）。
@@ -426,10 +426,10 @@ export async function runCockpit(args, remoteVenueId) {
           sessionIdentity,
           conversationInstructionHooks.getProfile(effectiveRoleId()).body,
           sessionVenue
-            ? listVenueSoulSkills({ body: sessionHasBody, venue: sessionVenue, onWarning: onBrainWarning })
+            ? listVenueSoulSkills({ venue: sessionVenue, onWarning: onBrainWarning })
                 .map((skill) => skill.body)
                 .join("\n\n")
-            : loadSoulSkills({ names: soulSkillNamesForBody(sessionHasBody), onWarning: onBrainWarning })
+            : loadSoulSkills({ onWarning: onBrainWarning })
         ),
         onWarning: onBrainWarning,
         // Codex の使用率の差分（account/rateLimits/updated）を残量にマージする。Claude のセッションは無視する。
@@ -626,8 +626,8 @@ export async function runCockpit(args, remoteVenueId) {
       player: acceptedPlayer,
       engine: acceptedEngine,
       ...(fireChannel.body && acceptedEngine?.kind === "elevenlabs" ? {
-        speechIntentMotion: lazyChannel.speechIntentMotion(),
-        speechIntentScene: acceptedVenue,
+        speechSentencePlayback: lazyChannel.speechSentencePlayback(),
+        speechMotionScene: acceptedVenue,
         isSpeechMotionVenueActive: () =>
           server?.venueGeneration() === acceptedVenue && server?.streamStatus().phase === "open",
         gameScreenShared: Boolean(venueVisionTarget())
@@ -1187,7 +1187,7 @@ export async function runCockpit(args, remoteVenueId) {
     // 配信の組み直し Domain C: 体の無いロールは器を使わない（URL の有無を案内しない）。
     process.stdout.write(
       `[cockpit] fire wired: ロール ${effectiveRoleId()} は体なし — 器（Channel）にはつながず、手元の再生器だけで声を出します` +
-        "（表情タグは使いません）。LLM セッションは「配信を始める」で作ります。\n"
+        "。LLM セッションは「配信を始める」で作ります。\n"
     );
   } else if (startupUrl) {
     process.stdout.write(

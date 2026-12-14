@@ -1,5 +1,7 @@
 # AI Cohost Map
 
+- 会話本文とチャッピー自身の頼みごと（2026-12-13）　[表情タグ・旧意図タグを廃止する理由と境界](architecture/conversation-requests-only.md)・[2 Wave の計画と進行](implementation/orchestration/conversation-requests-only-wave-plan.md)
+
 - チャッピーのニュートラルと演技の余韻（2026-12-13）　[体験・責務の合意](architecture/contextual-neutral-motion.md)・[方式③の比較](experiments/neutral-continuity.md)・[3 Wave の計画と進行](implementation/orchestration/contextual-neutral-motion-wave-plan.md)
 
 - Cockpit「準備・設定」の6タブとエラー調査（2026-12-13）　[合意](architecture/cockpit-settings-redesign.md)・[3 Wave の計画と進行](implementation/orchestration/cockpit-settings-redesign-wave-plan.md)
