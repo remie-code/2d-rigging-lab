@@ -3,7 +3,7 @@
  * ui: 観測フィードの行レコード構築（preact 非依存の純関数・nowMs 注入）。
  *
  * 現 cockpit.html の Timeline 系ハンドラ（addTranscriptRow/addGhostRow/addFireMarkerRow/
- * addExpressionRow/addVisionMarkerRow/addBargeInMarkerRow/addSelfFireMarkerRow/
+ * addVisionMarkerRow/addBargeInMarkerRow/addSelfFireMarkerRow/
  * showSpeakingRow/removeSpeakingRow/renderHistory・SSE 購読の分岐 :813-897）の移植先。
  * DOM append の代わりに **immutable な feed 状態 { rows, nextId } を返す**。表示文字列・状態導出は
  * すべて view-logic 経由（ここで再実装しない・L0 裁定）。feed.mjs は行レコードを機械的に描くだけ。
@@ -13,7 +13,6 @@
  *  - speaking:         { id, kind:"speaking" }（文言/クラスは固定・feed.mjs が定型で描く）
  *  - ghost:            { id, kind:"ghost", timeText, text }
  *  - fire-marker:      { id, kind:"fire-marker", timeText, whoText:"fire", markerText:"*", text }
- *  - expression:       { id, kind:"expression", timeText, whoText:"expr", text }（サブ行 ↳ は feed.mjs の器）
  *  - vision-marker:    { id, kind:"vision-marker", timeText, whoText:"vision", markerText:"*", text, thumbSrc: string|null }
  *  - barge-in-marker:  { id, kind:"barge-in-marker", timeText, whoText:"barge-in", markerText:"!!", text }
  *  - self-fire-marker: { id, kind:"self-fire-marker", timeText, whoText:"self", markerText:"~", text }
@@ -24,7 +23,7 @@
  *
  * speaking 行の規律（現 cockpit.html と機能同値）:
  *  - 発話の transcript / ghost の追加は speaking 行を**除去してから**積む。ゲーム画面の確定は speaking 行を残す。
- *  - マーカー行（fire/expression/vision/barge-in/self-fire）は除去**しない**（原実装も呼ばない＝
+ *  - マーカー行（fire/vision/barge-in/self-fire）は除去**しない**（原実装も呼ばない＝
  *    speaking 行がタイムライン途中に残る挙動まで保存）。
  */
 
@@ -36,7 +35,6 @@ import {
 } from "../view-logic/transcript.mjs";
 import {
   fireMarkerText,
-  expressionRowText,
   visionMarkerText,
   bargeInMarkerText,
   selfFireMarkerText,
@@ -65,7 +63,6 @@ function diagnosticFailure(d) {
     case "asrFailure": return "音声認識";
     case "fireEmptyReply":
     case "fireError": return "応答生成";
-    case "expressionUnknownTag": return "表情の指定";
     case "fireVisionError": return "画面を見て返事";
     case "bargeInStopError": return "再生停止";
     case "bargeInMouthCloseRejected":
@@ -157,19 +154,6 @@ function feedWithFireAudio(feed, d, nowMs) {
   const rows = [...feed.rows];
   rows[index] = { ...rows[index], ...failure, text: `${rows[index].text} · ${text}` };
   return { ...feed, rows };
-}
-
-/**
- * 演出イベント行を積む（addExpressionRow :466-482 同値・サブ行の器は feed.mjs）。
- * @param {FeedState} feed  @param {any} d  SSE expression ペイロード。  @param {number} nowMs
- */
-export function feedWithExpression(feed, d, nowMs) {
-  return appended(feed, {
-    kind: "expression",
-    atMs: nowMs, timeText: formatClock(nowMs),
-    whoText: "expr",
-    text: expressionRowText(d)
-  });
 }
 
 /**
@@ -315,7 +299,6 @@ export function feedFromHistory(transcripts, nowMs) {
  * 分岐の根拠:
  *  - vad（:817-821）: speechStart → speaking 出現 / speechEnd・speechCancel → 消滅。
  *  - transcript（:822）: 転写行。
- *  - expression（:824）: 演出行。
  *  - discard（:825-829）: ゴースト行 "(discarded)"・reason "cough" は "(咳として落とした)"（カウンタ更新と上の帯の札は app.mjs）。
  *  - diagnostic（:830-855）: **type=="bargeIn" を先に専用マーカー行へ分流**（L0 裁定・:842）。
  *    それ以外は diagnosticGhostLabel 経由（null = 意図的非表示 = 行を作らない）。
@@ -344,8 +327,6 @@ export function feedAfterSseEvent(feed, eventName, d, nowMs) {
     }
     case "transcript":
       return feedWithTranscript(feed, d, nowMs);
-    case "expression":
-      return feedWithExpression(feed, d, nowMs);
     case "discard":
       return feedWithGhost(feed, discardGhostLabel(d), nowMs);
     case "diagnostic":

@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createIncrementalSentenceTagBuffer } from "./incremental-sentence-tag-buffer.mjs";
-import { createSpeechIntentSectionRecorder } from "./speech-intent-section-recorder.mjs";
+import { createSpeechSentenceRecorder } from "./speech-sentence-recorder.mjs";
+import { createSpeechSentencePlayback } from "./speech-sentence-playback.mjs";
 import { createDecisionsQuestionsJudge } from "./speak-now-decisions.mjs";
 import {
   createSpeechSentenceMotionInput,
-  createSpeechSentenceMotionRecorder,
   decideSpeechSentenceMotion
 } from "./speech-sentence-motion.mjs";
 
@@ -129,16 +129,25 @@ test("sentence records retain the input, raw decision, chosen definition and pla
   t.after(() => rm(directory, { recursive: true, force: true }));
   const identity = { sceneId: "s", utteranceId: "u", generation: 1, sectionId: "u:0", sectionIndex: 0 };
   const oldSection = { ...identity, text: "旧記録。", intent: "納得" };
-  const oldPath = await createSpeechIntentSectionRecorder({ directory })(oldSection);
+  const oldPath = join(directory, "old.json");
+  await writeFile(oldPath, JSON.stringify({ version: 1, recordedAt: "2026-01-01T00:00:00Z", ...oldSection }));
   const oldBefore = await readFile(oldPath, "utf8");
 
   const decisionInput = createSpeechSentenceMotionInput({ recentConversation: [], gameScreenShared: true })("そうだね。");
-  const decision = await decideSpeechSentenceMotion(decisionInput, choose("receive", "unknown"), catalog);
-  const motionPlayback = { result: "accepted", visibility: "unobserved", requests: [{ op: "play", status: "accepted" }] };
+  const motion = createSpeechSentencePlayback({
+    channel: { speechMotions: catalog, async sendMotion() { return { result: "accepted" }; } },
+    judge: choose("receive", "unknown"), recordSection: createSpeechSentenceRecorder({ directory })
+  });
+  const section = { ...identity, kind: "sentence", sectionId: "u:1", sectionIndex: 1 };
+  const decision = await motion.prepare(section, decisionInput);
+  await motion.start(section).playback;
+  await motion.finish(section);
+  const motionPlayback = { result: "accepted", reason: null, visibility: "unobserved",
+    requests: ["begin", "play", "end"].map(op => ({ op, status: "accepted" })) };
   const audioPlayback = { result: "ended" };
-  const section = { ...identity, sectionId: "u:1", sectionIndex: 1, decisionInput, decision, catalog,
-    audioPlayback, motionPlayback };
-  const path = await createSpeechSentenceMotionRecorder({ directory })(section);
+  const saved = await motion.finalize(section, { audioPlayback });
+  assert.equal(saved.kind, "saved", saved.reason);
+  const { path } = saved;
   assert.equal(await readFile(oldPath, "utf8"), oldBefore);
   const { recordedAt: oldTime, ...oldRecord } = JSON.parse(oldBefore);
   assert.ok(oldTime);
@@ -147,7 +156,8 @@ test("sentence records retain the input, raw decision, chosen definition and pla
   assert.ok(recordedAt);
   assert.deepEqual(record, {
     ...identity, sectionId: "u:1", sectionIndex: 1, version: 2, kind: "sentence", text: "そうだね。",
-    decisionInput, decision, audioPlayback, motionPlayback,
+    decisionInput, decision, audioPlayback, motionPlayback, interrupted: false,
+    decisionPlaybackState: "pending", finalPlaybackState: "ended",
     definition: { sha256: "definition-hash", archiveDirectory: "archive", archiveStatus: "saved", clipId: "receive-game" }
   });
 });

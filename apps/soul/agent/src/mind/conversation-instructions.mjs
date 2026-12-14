@@ -54,14 +54,14 @@ export function venueSoulWords(context) {
 }
 
 /**
- * 場の体験の言葉で①に足す教えの一覧（Discord モード Domain C）。体の有無で選ぶ教えの最後に体験の教えを足し、本文の印をその
+ * 場の体験の言葉で①に足す教えの一覧（Discord モード Domain C）。共通の教えの最後に体験の教えを足し、本文の印をその
  * 体験の語の組で差す。venueSoulWords が null（配信・閉じている）のときは呼ばない（呼び出し側が今の道を通す）。
- * @param {{ body: boolean; venue: { wording: any; teaching: string | null }; onWarning?: (warning: string) => void; listImpl?: typeof listSoulSkills }} p
+ * @param {{ venue: { wording: any; teaching: string | null }; onWarning?: (warning: string) => void; listImpl?: typeof listSoulSkills }} p
  * @returns {Array<{ name: string; path: string; body: string }>}
  */
-export function listVenueSoulSkills({ body, venue, onWarning, listImpl = listSoulSkills }) {
+export function listVenueSoulSkills({ venue, onWarning, listImpl = listSoulSkills }) {
   return listImpl({
-    names: soulSkillNamesForVenue({ body, teaching: venue.teaching }),
+    names: soulSkillNamesForVenue({ teaching: venue.teaching }),
     wording: venue.wording,
     ...(typeof onWarning === "function" ? { onWarning } : {})
   });

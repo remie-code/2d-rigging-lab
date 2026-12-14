@@ -100,8 +100,8 @@ test("Fire diagnostics: async success/failure are incremental, bounded, and writ
   await nonfatal.flush();
 });
 
-test("Fire diagnostics keep a late intent storage failure attributed to its originating Fire", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "soul-intent-diagnostics-"));
+test("Fire diagnostics keep a late sentence motion storage failure attributed to its originating Fire", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "soul-motion-diagnostics-"));
   const diagnostics = createFireDiagnostics({ dir });
   const first = diagnostics.begin({ fireNo: 1 });
   diagnostics.finish({ fired: true });

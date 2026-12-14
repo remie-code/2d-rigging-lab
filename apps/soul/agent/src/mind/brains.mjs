@@ -2,8 +2,8 @@
 /**
  * 知性契約 typedef + 頭の表（フラット registry）— apps/soul/agent（多頭化 Domain A）。
  *
- * 「頭が替わっても魂は不変」の唯一の数値/宣言の在り処。expression-table.mjs（S4 Domain A）と
- * 同じ意匠——**唯一の宣言テーブルを `Object.freeze` で持ち、消費側（Domain B の配線）はここを
+ * 「頭が替わっても魂は不変」の唯一の数値/宣言の在り処。
+ * **唯一の宣言テーブルを `Object.freeze` で持ち、消費側（Domain B の配線）はここを
  * import するだけ**。頭を増やすときはこのオブジェクトへ 1 項目足すだけでよい形にする。
  *
  * ── 知性契約（現外形の凍結）──────────────────────────────────────────────
@@ -51,8 +51,7 @@ export function supportsDirectAudioForBrain(brainId) {
 /**
  * 頭の表（フラット registry・v0 裁定=brain-swap.md §2・2026-07-17 追撃で claude/codex の 2 項目から
  * Codex 側 2 頭を追加して 4 項目へ・以後 Astra 追加、2026-10-16 に GPT-5.5 削除と GPT-6.1 Sol / Claude Opus 5.5
- * 追加で 6 項目）。**この Object.freeze が唯一の宣言の在り処**
- * （expression-table.mjs 式）。llm-session.mjs（Claude 頭）は無変更のまま。
+ * 追加で 6 項目）。**この Object.freeze が唯一の宣言の在り処**。llm-session.mjs（Claude 頭）は無変更のまま。
  *
  * @type {Readonly<Record<string, Readonly<BrainEntry>>>}
  */

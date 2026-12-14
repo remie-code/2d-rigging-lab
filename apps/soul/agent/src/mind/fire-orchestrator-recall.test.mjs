@@ -8,7 +8,7 @@ import { createRecallDesk } from "./recall-desk.mjs";
 import { createTranscriptBuffer } from "../ears/transcript-buffer.mjs";
 import { createSpeechStreamer } from "../voice/speech-streamer.mjs";
 import { createFakeStreamPlayer } from "../test-support/fake-stream-player.mjs";
-import { createFakeVoiceEngine, defaultFakeChunks } from "../test-support/fake-voice-engine.mjs";
+import { createFakeVoiceEngine, createFakeSpeechChannel, defaultFakeChunks } from "../test-support/fake-voice-engine.mjs";
 import { NG_WORDS } from "./ng-words.mjs";
 
 // 発火オーケストレータの思い出しの目印と黙って渡す前置き（記憶の作り直し Wave 3 Domain D）。
@@ -159,7 +159,7 @@ test("recall 担当を待たず次の Fire が会話し、待機分は新規担�
   }
 });
 
-test("逐次: delta で読んだ tags から目印を拾う（最後の replyText に無くても逐次の部品が読んだものを使う）", { timeout: 5000 }, async () => {
+test("逐次: delta で読んだ依頼 から目印を拾う（最後の replyText に無くても逐次の部品が読んだものを使う）", { timeout: 5000 }, async () => {
   const { orch, recalls } = makeOrch(async (_input, askOptions) => {
     askOptions.onTextDelta("見てくる。<rec");
     askOptions.onTextDelta("all 前回の");
@@ -269,3 +269,174 @@ test("deferInstruction: この 1 発の指示（fire({instruction})）より前�
   assert.ok(!text.includes(PROGRESSIVE_CONTINUITY_INSTRUCTION));
   orch.dispose();
 });
+
+for (const streamed of [false, true]) {
+  test("両担当へ出現順に一度ずつ渡し、依頼以外を発話・記録する streamed=" + streamed, async () => {
+    const calls = [];
+    const replyText = "見るね<local_task A 3>2 の条件><recall 前回>3 > 2。<smile><local_task B><recall C><未知>";
+    const text = "見るね3 > 2。<smile><未知>";
+    const { orch, fakeSpeak, buffer } = makeOrch(async (_input, options) => {
+      if (streamed) {
+        for (const ch of replyText) options.onTextDelta(ch);
+        options.onTextDone();
+        options.onTextDone();
+      }
+      assert.deepEqual(calls, []);
+      return { replyText };
+    }, {
+      onRecallRequest: ({ request }) => calls.push(["recall", request]),
+      onLocalTaskRequest: ({ request }) => calls.push(["local", request])
+    });
+    try {
+      assert.equal((await orch.fire()).replyText, text);
+      assert.deepEqual(fakeSpeak.spoken, [text]);
+      assert.deepEqual(buffer.all().filter(({ speaker }) => speaker === "soul").map((e) => e.text), [text]);
+      assert.deepEqual(calls, [["local", "A 3>2 の条件"], ["recall", "前回"], ["local", "B"], ["recall", "C"]]);
+    } finally {
+      orch.dispose();
+    }
+  });
+}
+
+for (const mode of ["kill/revive", "dispose", "failed", "blocked"]) {
+  test("破棄した逐次生成の両依頼を実行しない " + mode, { timeout: 5000 }, async () => {
+    const tasks = [];
+    let first = true;
+    const { orch, recalls } = makeOrch(async (_input, options) => {
+      if (!first) return { replyText: "新しい返事<recall 新しい頼み>" };
+      first = false;
+      const replyText = "見るね<recall 古い><local_task 古い>\n" + (mode === "blocked" ? NG_WORDS[0] : "");
+      options.onTextDelta(replyText);
+      options.onTextDone();
+      if (mode === "failed") throw new Error("generation failed");
+      if (mode === "dispose") orch.dispose();
+      if (mode === "kill/revive") {
+        await orch.kill();
+        orch.revive();
+      }
+      return { replyText };
+    }, { onLocalTaskRequest: (info) => tasks.push(info) });
+    try {
+      assert.equal((await orch.fire()).fired, false);
+      assert.deepEqual(recalls, []);
+      assert.deepEqual(tasks, []);
+      if (mode !== "dispose") {
+        assert.equal((await orch.fire()).fired, true);
+        assert.deepEqual(recalls.map(({ request }) => request), ["新しい頼み"]);
+        assert.deepEqual(tasks, []);
+      }
+    } finally {
+      orch.dispose();
+    }
+  });
+}
+
+test("生成は完了し音声合成だけが失敗した場合は依頼を維持する", async () => {
+  const { orch, recalls } = makeOrch(async () => ({ replyText: "調べるね<recall 前回>" }), {
+    speakImpl: async () => { throw new Error("synthesis failed"); }
+  });
+  try {
+    assert.equal((await orch.fire()).reason, "error");
+    assert.deepEqual(recalls.map(({ request }) => request), ["前回"]);
+  } finally {
+    orch.dispose();
+  }
+});
+
+// 実際の運び手まで通し、通常の会話行・合成に渡した本文・両担当への依頼を別々に確認する。
+async function checkDelivery(replyText, speechText, requests, messages = null) {
+  const engine = createFakeVoiceEngine();
+  const calls = [];
+  const enqueued = [];
+  const { orch, fakeSpeak, buffer } = makeOrch(async (_input, options) => {
+    for (const message of messages ?? []) {
+      options.onTextDelta(message);
+      options.onTextDone();
+      options.onTextDone();
+      if (message.startsWith("先に<")) assert.equal(enqueued[0], "先に");
+      assert.deepEqual(calls, []);
+    }
+    return { replyText };
+  }, {
+    player: createFakeStreamPlayer({ autoStart: true, autoEnd: true }),
+    channel: createFakeSpeechChannel(),
+    engine,
+    progressivePlayback: !!messages,
+    onProgressiveSentence: ({ text }) => enqueued.push(text),
+    onRecallRequest: ({ request }) => calls.push(["recall", request]),
+    onLocalTaskRequest: ({ request }) => calls.push(["local_task", request])
+  });
+  try {
+    const result = await orch.fire();
+    assert.equal(result.replyText, speechText, result.message ?? replyText);
+    assert.equal(messages ? engine.requests.map(({ text }) => text).join("") : fakeSpeak.spoken.join(""), speechText, replyText);
+    assert.deepEqual(buffer.all().filter(({ speaker }) => speaker === "soul").map(({ text }) => text), [speechText]);
+    assert.deepEqual(calls, requests, replyText);
+  } finally {
+    orch.dispose();
+  }
+}
+
+for (const word of ["recall", "local_task"]) {
+  test(word + " の終端を後続本文の比較、未完に続く山括弧、依頼内の比較と区別する", async () => {
+    for (const [tail, after, request] of [
+      ["資料1>3 > 2 だし、4 > 3 だ。", "3 > 2 だし、4 > 3 だ。", "資料1"],
+      ["A>3>2>1だ。", "3>2>1だ。", "A"],
+      ["本命A<nod>またね", "<nod>またね", null],
+      ["表1<look-camera>次", "<look-camera>次", null],
+      ["本命A<custom>またね", "<custom>またね", null],
+      ["気温 > 30 の記録>後。", "後。", "気温 > 30 の記録"],
+      ["x>0 かつ y<1 の行>後。", "後。", "x>0 かつ y<1 の行"],
+      ["a<b の話>後。", "後。", "a<b の話"],
+      ["3>2 の話>後。", "後。", "3>2 の話"]
+    ]) {
+      const reply = "先に<" + word + " " + tail;
+      const expected = request ? [[word, request]] : [];
+      await checkDelivery(reply, "先に" + after, expected);
+      await checkDelivery(reply, "先に" + after, expected, reply.split(""));
+    }
+  });
+
+  test(word + " の後ろに数字と短い山括弧があっても、本文と次の依頼を保つ", async () => {
+    const next = word === "recall" ? "local_task" : "recall";
+    for (const after of ["3<a>", " 3<a>", "3 <1>", "3<s\u200bmile>", " 3 <b 備考>"]) {
+      const reply = "先に<" + word + " A>" + after + "後。<" + next + " B>";
+      const expected = [[word, "A"], [next, "B"]];
+      await checkDelivery(reply, "先に" + after + "後。", expected);
+      await checkDelivery(reply, "先に" + after + "後。", expected, reply.split(""));
+    }
+  });
+
+  test(word + " を複数の agentMessage に分け、各締めを重複通知しても依頼は漏れず一度だけ届く", async () => {
+    const reply = "先に<" + word + " 予定>またね。";
+    for (let i = 3; i <= reply.indexOf(">") + 1; i += 1) {
+      await checkDelivery(reply, "先にまたね。", [[word, "予定"]], [reply.slice(0, i), reply.slice(i)]);
+    }
+    await checkDelivery("先に<" + word + " 秘密", "先に", [], ["先に<", word, " 秘密"]);
+    await checkDelivery("先に<" + word + " A>", "先に", [[word, "A"]], ["先に<" + word, " A", ">"]);
+  });
+
+  test(word + " の前後で同じ合成文に含まれる NG 語は送出せず、依頼も破棄する", async () => {
+    const marker = "<" + word + " 用件>";
+    for (const replyText of [marker + NG_WORDS[0], NG_WORDS[0] + marker]) {
+      const tasks = [];
+      const engine = createFakeVoiceEngine();
+      const { orch, recalls } = makeOrch(async (_input, options) => {
+        for (const ch of replyText) options.onTextDelta(ch);
+        options.onTextDone();
+        return { replyText };
+      }, {
+        engine, player: createFakeStreamPlayer({ autoEnd: true }), channel: createFakeSpeechChannel(),
+        progressivePlayback: true, onLocalTaskRequest: (info) => tasks.push(info)
+      });
+      try {
+        assert.equal((await orch.fire()).reason, "ng-blocked");
+        assert.deepEqual(engine.requests, []);
+        assert.deepEqual(recalls, []);
+        assert.deepEqual(tasks, []);
+      } finally {
+        orch.dispose();
+      }
+    }
+  });
+}

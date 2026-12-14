@@ -3,7 +3,7 @@
 {"schema":"soul-fire-diagnostic-v1","fireId":"soul-1700000000000-1","event":"llm.ask.started","wallTimeMs":1700000000000,"monotonicMs":0,"vision":false,"injectedChars":12,"includedCount":1}
 {"schema":"soul-fire-diagnostic-v1","fireId":"soul-1700000000000-1","event":"progressive.boundary.flushed","wallTimeMs":1700000000120,"monotonicMs":120,"sentenceCount":0,"safeChars":0,"blocked":false}
 {"schema":"soul-fire-diagnostic-v1","fireId":"soul-1700000000000-1","event":"llm.ask.completed","wallTimeMs":1700000000120,"monotonicMs":120,"vision":false,"modelOutputChars":8,"elapsedMs":120,"durationMs":120,"streamed":false,"progressiveSentenceCount":0,"progressiveBlocked":false}
-{"schema":"soul-fire-diagnostic-v1","fireId":"soul-1700000000000-1","event":"llm.response.parsed","wallTimeMs":1700000000120,"monotonicMs":120,"modelOutputChars":8,"speechChars":8,"expressionCount":0}
+{"schema":"soul-fire-diagnostic-v1","fireId":"soul-1700000000000-1","event":"llm.response.parsed","wallTimeMs":1700000000120,"monotonicMs":120,"modelOutputChars":8,"speechChars":8}
 {"schema":"soul-fire-diagnostic-v1","fireId":"soul-1700000000000-1","event":"speech.job.enqueued","wallTimeMs":1700000000120,"monotonicMs":120,"generationId":"fire-1","jobId":"fire-1:sentence-1","index":0,"speechChars":8,"final":true}
 {"schema":"soul-fire-diagnostic-v1","fireId":"soul-1700000000000-1","event":"voice.synthesis.requested","wallTimeMs":1700000000120,"monotonicMs":120,"generationId":"fire-1","jobId":"fire-1:sentence-1","speechChars":8,"engine":"aivis"}
 {"schema":"soul-fire-diagnostic-v1","fireId":"soul-1700000000000-1","event":"tts.audio_query.started","wallTimeMs":1700000000120,"monotonicMs":120,"generationId":"fire-1","jobId":"fire-1:sentence-1","speechChars":8}

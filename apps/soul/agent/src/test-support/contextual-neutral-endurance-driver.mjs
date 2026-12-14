@@ -1,10 +1,10 @@
 // Child process for the Player endurance tests. Production Channel, sentence
-// delivery and expression bundles. No provider, audio device or session files.
+// delivery and concurrent external slot writes. No provider, audio device or session files.
 import assert from "node:assert/strict";
 import { createLazyChannel } from "../channel/cockpit-channel.mjs";
 import { MOUTH_CLOSE_SLOT_ID, MOUTH_CLOSE_TTL_MS } from "../mind/barge-in.mjs";
-import { EXPRESSION_TABLE } from "../mind/expression-table.mjs";
-import { createSpeechIntentMotion } from "../mind/speech-intent-motion.mjs";
+import { sendOverlappingEnvelopes } from "./channel-overlap-fixture.mjs";
+import { createSpeechSentencePlayback } from "../mind/speech-sentence-playback.mjs";
 import { createSpeechSentenceDelivery } from "../mind/speech-sentence-delivery.mjs";
 
 const gestures = [];
@@ -14,7 +14,7 @@ let generation = 0;
 let active;
 let recording;
 const channel = createLazyChannel(process.argv[2], {
-  createMotion: options => createSpeechIntentMotion({
+  createMotion: options => createSpeechSentencePlayback({
     ...options,
     judge: async () => ({
       latencyMs: 0,
@@ -36,7 +36,7 @@ async function start(command) {
   const playback = Promise.withResolvers();
   const finished = Promise.withResolvers();
   const delivery = createSpeechSentenceDelivery({
-    motion: channel.speechIntentMotion(), sceneId: "endurance", utteranceId, generation,
+    motion: channel.speechSentencePlayback(), sceneId: "endurance", utteranceId, generation,
     context: { recentConversation: [], gameScreenShared: true },
     isVenueActive: () => true,
     trace(event, fields) {
@@ -53,7 +53,7 @@ async function start(command) {
     channel.appendSpeech(utteranceId, ["a", "i", "u", "e", "o"].map((vowel, i) =>
       ({ timeMs: i * 200, vowel, s: 0.7 }))),
     channel.endSpeech(utteranceId),
-    ...EXPRESSION_TABLE.smile.map(intent => channel.sendEnvelope(intent))
+    ...sendOverlappingEnvelopes(channel)
   ]);
   for (const reply of responses) assert.equal(reply.result, "accepted");
   const result = await playback.promise;

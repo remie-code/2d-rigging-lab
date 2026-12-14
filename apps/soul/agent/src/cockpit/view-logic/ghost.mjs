@@ -18,10 +18,7 @@
  *                               コメント反応の合意 §1-4。chatDiagnosticGhostLabel から振る）
  *  - commentJudgmentErrorGhostLabel → コメント反応の判定失敗（SSE selfFire kind:"comment-judgment" + error）
  *
- * ★ 意図的非表示（cockpit.html:850-854 の裁定・page test:244-246 が根拠）:
- *   expressionBrokenTag / expressionRejected / expressionSendError は行を作らない（→ null）。
- *   演出行の ✗N（拒否スロット数）が既に伝えるため二重表示を避ける。壊れ括弧の除去痕もノイズ。
- * ★ chatDiagnostic の観測補助（connected/stopped/ignoredRenderers/listenerError）も非表示（→ null）。
+ * ★ chatDiagnostic の観測補助（connected/stopped/ignoredRenderers/listenerError）は非表示（→ null）。
  * ★ bargeIn（type=="bargeIn"）はゴーストではなく専用マーカー行（markers.bargeInMarkerText）へ回るため
  *   ここでは null を返す（診断ハンドラが type=="bargeIn" を先に分岐して marker に振る）。
  */
@@ -40,7 +37,7 @@ export function discardGhostLabel(d) {
 
 /**
  * diagnostic 型 → ゴースト行ラベル（表示しない型は null）。
- * @param {{ type?: string | null; message?: string | null; tag?: string | null; kind?: string | null }} d
+ * @param {{ type?: string | null; message?: string | null; kind?: string | null }} d
  * @returns {string | null}
  */
 export function diagnosticGhostLabel(d) {
@@ -52,8 +49,6 @@ export function diagnosticGhostLabel(d) {
       return "(fire: empty reply)";
     case "fireError":
       return "(fire error: " + ((d && d.message) || "unknown") + ")";
-    case "expressionUnknownTag":
-      return "(unknown tag: " + ((d && d.tag) || "?") + ")";
     case "fireVisionError":
       return "(vision fire: " + ((d && d.kind) || "?") + (d && d.message ? " — " + d.message : "") + ")";
     case "bargeInStopError":
@@ -67,7 +62,6 @@ export function diagnosticGhostLabel(d) {
       return "(chat: venue not open — comment did not merge)";
     case "contextCompaction":
       return contextCompactionGhostLabel(/** @type {any} */ (d));
-    // 意図的非表示（行を作らない）: expressionBrokenTag / expressionRejected / expressionSendError。
     // bargeIn は専用マーカー行へ（ここでは null）。他の未知型も拡張予約で非表示（null）。
     default:
       return null;

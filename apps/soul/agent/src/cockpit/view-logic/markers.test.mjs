@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 
 import {
   fireMarkerText,
-  expressionRowText,
   visionMarkerText,
   bargeInMarkerText,
   selfFireMarkerText
@@ -14,13 +13,6 @@ test("fireMarkerText: fired (N lines, M chars injected)・欠落は ?（cockpit.
   assert.equal(fireMarkerText({ includedCount: 3, injectedChars: 42 }), "fired (3 lines, 42 chars injected)");
   assert.equal(fireMarkerText({ includedCount: 0, injectedChars: 0 }), "fired (0 lines, 0 chars injected)");
   assert.equal(fireMarkerText({}), "fired (? lines, ? chars injected)");
-});
-
-test("expressionRowText: word args ✓A/✗R・欠落フォールバック（cockpit.html:474-478）", () => {
-  assert.equal(expressionRowText({ word: "smile", applied: 2, rejected: 0 }), "smile ✓2/✗0");
-  assert.equal(expressionRowText({ word: "troubled", args: "0.8", applied: 4, rejected: 1 }), "troubled 0.8 ✓4/✗1");
-  // word 欠落 → "?"・applied/rejected 欠落 → 0・args 欠落 → 付かない。
-  assert.equal(expressionRowText({}), "? ✓0/✗0");
 });
 
 test('visionMarkerText: saw "title" (WxH, Nms)・title/elapsed 欠落は ?（cockpit.html:495-496）', () => {

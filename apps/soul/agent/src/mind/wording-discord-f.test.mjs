@@ -56,7 +56,7 @@ import {
   appendSoulSkills,
   listSoulSkills,
   loadSoulSkills,
-  soulSkillNamesForBody,
+  SOUL_SKILL_NAMES,
   soulSkillNamesForVenue,
   stripSkillFrontmatter,
   venueTeachingName
@@ -404,20 +404,20 @@ test("Domain F ①の教え: skills/venue-discord.md があり、見出し欄の
 test("Domain F ①の教え: Discord の教えの名前で①の最後（思い出すの教えのあと）に足される・配信では足さない", () => {
   /** @type {string[]} */
   const warnings = [];
-  const names = soulSkillNamesForVenue({ body: true, teaching: venueTeachingName("discord") });
-  assert.deepEqual(names, [...soulSkillNamesForBody(true), "venue-discord"]);
+  const names = soulSkillNamesForVenue({ teaching: venueTeachingName("discord") });
+  assert.deepEqual(names, [...SOUL_SKILL_NAMES, "venue-discord"]);
   const skills = listSoulSkills({ names, wording: CALL_WORDING, onWarning: (w) => void warnings.push(w) });
   assert.deepEqual(warnings, [], "教えのファイルが読める（警告が出ない）");
   assert.deepEqual(
     skills.map((s) => s.name),
-    ["expression", "screen", "recall", "venue-discord"]
+    ["screen", "recall", "venue-discord"]
   );
-  assert.equal(skills[3].body, VENUE_DISCORD_BODY);
-  assert.equal(skills[3].path, "skills/venue-discord.md");
+  assert.equal(skills[2].body, VENUE_DISCORD_BODY);
+  assert.equal(skills[2].path, "skills/venue-discord.md");
   const prompt = appendSoulSkills("固定の指示", loadSoulSkills({ names, wording: CALL_WORDING }));
   assert.ok(prompt.endsWith(VENUE_DISCORD_BODY));
   // 配信（教え無し）は今の並び（venue-discord を足さない）。
-  assert.deepEqual(soulSkillNamesForVenue({ body: true, teaching: null }), soulSkillNamesForBody(true));
-  assert.equal(loadSoulSkills({ names: soulSkillNamesForVenue({ body: true, teaching: null }) }).includes("Discord"), false);
+  assert.deepEqual(soulSkillNamesForVenue({ teaching: null }), SOUL_SKILL_NAMES);
+  assert.equal(loadSoulSkills({ names: soulSkillNamesForVenue({ teaching: null }) }).includes("Discord"), false);
   assert.equal(venueTeachingName("stream"), null);
 });

@@ -1311,6 +1311,31 @@ test("codex-session: 人格は最初の成功 turn まで再送され、新し�
   });
 });
 
+test("codex-session: 配信と Discord の会話指示は作成時も圧縮後も同じ教えだけを含む", async () => {
+  const { buildRoleSessionSystemPrompt, listVenueSoulSkills } = await import("./conversation-instructions.mjs");
+  const { CALL_WORDING } = await import("./venue-wording.mjs");
+  for (const discord of [false, true]) {
+    const skills = discord ? listVenueSoulSkills({ venue: { wording: CALL_WORDING, teaching: "venue-discord" } }) : undefined;
+    const systemPrompt = buildRoleSessionSystemPrompt(undefined, "会話の指示", skills?.map(({ body }) => body).join("\n\n"));
+    assert.doesNotMatch(systemPrompt, /表情タグ|<intent|<smile>|<nod>|<look-|<troubled>|<surprised>/);
+    assert.match(systemPrompt, /<recall 頼みごと>/);
+    assert.equal(systemPrompt.includes("<local_task "), discord);
+    await withScratch(async (scratch) => {
+      const harness = makeSpawnHarness(() => ({ onCompact: (request, api) => successfulCompaction(api, request) }));
+      const session = createTestSession(harness, scratch, { systemPrompt });
+      try {
+        await session.ask("最初");
+        assert.equal(harness.turnRequests[0].params.input[0].text, systemPrompt + "\n\n最初");
+        assert.equal((await session.compact()).personaInjected, true);
+        const injected = harness.children[0].messages.filter((m) => m.method === "thread/inject_items");
+        assert.deepEqual(injected.map((m) => m.params.items[0].content[0].text), [systemPrompt]);
+      } finally {
+        await session.dispose();
+      }
+    });
+  }
+});
+
 test("codex-session: compact は thread/compact/start → 圧縮の turn の完了を待ち → 最初と同じ人格の指示を 1 回だけ inject_items", async () => {
   await withScratch(async (scratch) => {
     const warnings = [];

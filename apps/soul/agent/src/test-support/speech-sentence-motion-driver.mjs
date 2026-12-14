@@ -1,14 +1,13 @@
-import { join } from "node:path";
 import { connectChannel } from "../channel/channel-client.mjs";
-import { EXPRESSION_TABLE } from "../mind/expression-table.mjs";
-import { createSpeechIntentMotion } from "../mind/speech-intent-motion.mjs";
-import { createSpeechIntentNoneRecorder } from "../mind/speech-intent-none-recorder.mjs";
-import { createSpeechIntentSectionRecorder } from "../mind/speech-intent-section-recorder.mjs";
+import { sendOverlappingEnvelopes } from "./channel-overlap-fixture.mjs";
+import { createSpeechSentencePlayback } from "../mind/speech-sentence-playback.mjs";
+import { createSpeechSentenceMotionInput } from "../mind/speech-sentence-motion.mjs";
+import { createSpeechSentenceRecorder } from "../mind/speech-sentence-recorder.mjs";
 import { createFireOrchestrator } from "../mind/fire-orchestrator.mjs";
 import { createTranscriptBuffer } from "../ears/transcript-buffer.mjs";
 import { createVenueVisionTarget } from "../eyes/cockpit-vision-target.mjs";
 
-const [url, directory, sectionDirectory = join(directory, "all-sections")] = process.argv.slice(2);
+const [url, directory] = process.argv.slice(2);
 let motion;
 const channel = await connectChannel(url, {
   onTrace(event) {
@@ -19,14 +18,13 @@ const decisions = new Map();
 const decisionInputs = new Map();
 const sections = new Map();
 const active = new Map();
-motion = createSpeechIntentMotion({
+motion = createSpeechSentencePlayback({
   channel,
-  recordUnsupported: directory === "-" ? undefined : createSpeechIntentNoneRecorder({ directory }),
-  recordSection: createSpeechIntentSectionRecorder({ directory: sectionDirectory }),
+  recordSection: createSpeechSentenceRecorder({ directory }),
   judge: ({ input, questions }) => {
     const { promise, resolve, reject } = Promise.withResolvers();
     const parsed = JSON.parse(input);
-    const key = parsed.sentence ?? parsed.intent;
+    const key = parsed.sentence;
     decisionInputs.set(key, { ...parsed, questions });
     decisions.set(key, (performance, attention) => {
       if (performance === "network") {
@@ -107,7 +105,7 @@ const fire = createFireOrchestrator({
   player,
   progressivePlayback: true,
   acquireFireResources: () => ({
-    session, channel, player, engine, speechIntentMotion: motion, speechIntentScene: "fixture",
+    session, channel, player, engine, speechSentencePlayback: motion, speechMotionScene: "fixture",
     configuration: { brain }, gameScreenShared: Boolean(venueVisionTarget()),
     isSpeechMotionVenueActive: () => venueOpen
   }),
@@ -169,25 +167,26 @@ const commands = {
     return true;
   },
   async prepare({ section }) {
-    const decision = motion.prepare(section);
+    const input = createSpeechSentenceMotionInput({ recentConversation: [{ speaker: "partner", text: "直前の文脈" }] })(section.text);
+    const decision = motion.prepare(section, input);
     sections.set(section.sectionId, { section, decision });
     return true;
   },
   async start({ id }) {
     const started = motion.start(sections.get(id).section);
     active.set(id, started);
-    return started?.begin;
+    return Boolean(started);
   },
   async result({ id }) {
     return active.get(id)?.playback;
   },
   async decide({ id, choice, attention = "partner" }) {
     const { section, decision } = sections.get(id);
-    decisions.get(section.intent)(choice, attention);
+    decisions.get(section.text)(choice, attention);
     return decision;
   },
-  async finalize({ id, text }) {
-    return motion.finalize(sections.get(id).section, { text });
+  async finalize({ id }) {
+    return motion.finalize(sections.get(id).section);
   },
   async finish({ id, interrupted }) {
     return motion.finish(sections.get(id).section, { interrupted });
@@ -195,8 +194,10 @@ const commands = {
   async send({ request }) {
     return channel.sendMotion(request);
   },
-  async expression() {
-    return Promise.all(EXPRESSION_TABLE.smile.map((intent) => channel.sendEnvelope(intent)));
+  async envelopes() {
+    const replies = await Promise.all(sendOverlappingEnvelopes(channel));
+    if (replies.some(reply => reply.result !== "accepted")) throw new Error("Channel rejected a fixture envelope");
+    return true;
   },
   async mouth() {
     const utterance = "fixture-mouth";

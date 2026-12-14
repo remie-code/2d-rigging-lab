@@ -251,40 +251,23 @@ GPT-6.3 Astra を選び、「配信の準備」または「Discord の準備」�
 - 人と窓それぞれに `CHAPPY_DIRECT_AUDIO_MAX_SECONDS` の同じ上限が適用される。ログでは「窓の音」の秒数と未送信の理由を確認できる。
   窓の取得に失敗したときも、文字起こしと利用できる人の音や画像で会話を続ける。
 
-#### S4: 表情が乗る（演出語彙 + インラインタグ）
+#### 返事の本文と頼みごと
 
-「AI は全部聞くが、全部では考えない」の**返事に、内容に応じた表情がついてくる**。LLM の応答に
-ごく短い**表情タグ**（半角山括弧の語）が混ざると、魂がそれを剥がして読み上げ文と分け、器の
-`intent.envelope`（ADS カーブ束）へ翻訳して**発話開始と同時に**目・視線・頭・体を動かす。
+配信と Discord の返事から、思い出しの `<recall 頼みごと>` と、Discord で資料などを調べる
+`<local_task 頼みごと>` を分ける。依頼内容は読み上げず、通常の会話行にも載せない。
+一言を先に話し、依頼先から結果が届くまでの間も会話を続けられる。
+それ以外の山括弧や比較式は本文に残す。発音は音声エンジンによって異なる。
 
-- **タグ語彙 6 語**: `<smile>` / `<troubled>` / `<surprised>` / `<nod>` / `<look-away>` / `<look-camera>`。
-  最小仮面 `FIRE_SYSTEM_PROMPT` に「感情が動いたときだけ添える」教示を足しただけ（人格の作り込みは
-  persona の領分・引き続き貧しく）。**実 SDK 観測で 5/5 の応答にタグが乗った**（未知タグ 0・記録は
-  `discussion/ai-cohost/experiments/s4-expressions.md`）。
-- **パイプライン**（`src/mind/`・Domain A）: `expression-parser.mjs`（タグ剥離・純関数・`<` `>` が
-  読み上げ文に残らない性質テストで固定）→ `expression-table.mjs`（**6 語 → スロット演出束・唯一の
-  数値の在り処**）→ `expression-translator.mjs`（語 → envelope payload 列・**強さ係数**適用 + 域クランプ）
-  → `fire-orchestrator.mjs`（発話開始時に `channel.sendEnvelope` をスロット毎に送出・器拒否/送出失敗は
-  診断へ握って**発話を止めない**＝部分適用は正常系）。タグのみ応答は「発話せず演出のみ」。
-- **操縦席の可視化**（`src/cockpit/cockpit.html`）: 演出適用を**演出イベント行**（`expr` ラベル・
-  `語 ✓適用/✗拒否` スロット数）で Timeline に刻む。語彙外タグは**ゴースト行**（`(unknown tag: …)`・
-  淡色）で痕跡を残す（声にも演出にも出ないが「無言の消失」にしない）。
-- **調整の在り処**: 演出**強さ係数**（全 peak 一括スケール・既定 1.0）は
-  `createFireOrchestrator({ expressionIntensity })` のオプション。**操縦席には調整 UI を置かない**裁定
-  （運用面は CLI/設定限定）。符号（向き）と各語の数値を触りたいときは `expression-table.mjs` の該当行
-  だけを直す（数値はここ 1 箇所）。
-- **現素材の制約（正直な注記）**: `mouth-smile` は現素材で keyform 未設定＝**見えない**（標準語彙
-  としては書く）。**見える本命は目・視線・頭・体**。`nod` は v0 は ADS 単峰＝「下げて保持して戻す」
-  近似（多峰の頷きは将来）。head/gaze/body の符号（正がどちらの向きか）は**リグ依存で未確定**——
-  実機での見え方は人間ゲートで確定する。
-- **観測**（SDK 実消費・最大 5 ask）: `scripts/observe-expressions.mjs`——タグ教示入り
-  `FIRE_SYSTEM_PROMPT` で**タグの実出現率・出現位置・未知タグ率**を観測（発話・器・チャネルは使わず
-  ask の生応答だけ）。結果は `discussion/ai-cohost/experiments/s4-expressions.md`。
-- **preflight（SDK 不要・マイク不要）**: `scripts/preflight-fire.mjs` に演出縦貫通を追加——fake の
-  タグ込み応答が `sendEnvelope`（fake accepted）→ SSE `expression` まで通ることを実 HTTP/SSE で確認。
-- **全器官起動（人間ゲート）の手順**:
-  `discussion/ai-cohost/implementation/waves/s4/human-gate-procedure.md`（S3 の手順に「感情が動く話題を
-  振る → 返事に表情が乗るのを見る」を足したもの）。
+- 体があり、ElevenLabs で話す場では、文ごとに演技と注意の向け先を判定する。
+  声は判定を待たずに流す。結果はその文の再生中にだけ適用し、同じ返事で演技と注意先が
+  連続したときは動きを始め直さない。無言の間は Player が場と姿勢に応じた仕草を選ぶ。
+- Aivis では文ごとの判定は行わない。体のあるロールでは声に合わせて口を動かす。
+  体のないロールでは Player を使わずに話す。
+- 文ごとの記録は `apps/soul/agent/tmp/speech-intent-motion/` に残る。
+  `kind` が `sentence` の記録で、判定に渡した文と会話、選択結果、モーションの版、
+  音声再生の状態と Player の応答を確認できる。判定が間に合わなかった文も記録する。
+- `apps/soul/agent/` で `node scripts/preflight-fire.mjs` を実行すると、模擬応答を使い、
+  本文だけが声と会話行に届き、思い出しの係に依頼が一度届くことを確認できる。
 
 #### S5: 目が開く（視覚発火）
 
@@ -328,7 +311,7 @@ Windows の日本語 OCR を使用する。対象窓が見つからない間は�
   する第二発火種別。対象未設定/キャプチャ失敗は **`session.ask` を呼ばずに中止**（「見て」と言われて
   盲目のまま答えるのは嘘になる、という裁定）。成功時は `[image(先行), text]` の content 配列を
   組み（会話窓 + 視覚指示「今の画面を見て、直近の会話と合わせて自然に反応してください。」）、通常
-  Fire と完全共通のパーサ→speak→soul 記録→演出の経路へ渡す。画像は会話ログ（転写バッファ）へは
+  Fire と同じ本文・依頼の解釈、発話、会話記録の経路へ渡す。画像は会話ログ（転写バッファ）へは
   一切積まない（speechText のみ append・ディスク非保存の流儀を会話ログにも適用）。`llm-session.mjs`
   の `ask(content)` は文字列に加え content ブロック配列（画像込み）も受理するよう拡張済み。
 - **計器**（usage・裁定 2「計測できるようにして、早期検知」）: `session.ask` の戻り値 `usage`
@@ -342,8 +325,7 @@ Windows の日本語 OCR を使用する。対象窓が見つからない間は�
   （`fireVisionError` の kind 表示）・usage 表示。
 - **AHK 第二ホットキー**: `scripts/fire-hotkey.ahk` に `Ctrl+Alt+G`（`FireVision()`）を追加
   （既存 `Ctrl+Alt+F` は不変）。
-- **ツマミなし**: 縮小長辺（1024）・JPEG 品質（75）は固定値（v0 は操縦席に調整 UI を置かない裁定・
-  S4 のゲイン CLI 撤去の教訓を踏襲）。
+- **ツマミなし**: 縮小長辺（1024）・JPEG 品質（75）は固定値（v0 は操縦席に調整 UI を置かない）。
 - **実 SDK 観測**（最大 5 ask）: `scripts/observe-vision.mjs`——自分で起動したメモ帳窓（特徴的な
   マーカー本文入り）を実キャプチャし、実 `createLlmSession` へ画像込みで実射。返事が画面内容に
   言及するか・レイテンシ内訳・**画像を含む履歴が以後の ask でどう再送されるか（input_tokens 推移 +
@@ -464,11 +446,10 @@ IA に再設計した。UX の正は `discussion/ai-cohost/implementation/screen
   「単一自己完結 HTML」思想は操縦席については引退——引き継ぐ本当の制約はビルドなし・ソース=実行物・
   新規 npm 依存ゼロで、分割 .mjs の静的配信が全て満たす）。
 - **配信**: cockpit-server に UI アセット静的ルートを追加（`/vendor/*.mjs`・`/ui/*.mjs`・
-  `/view-logic/*.mjs` のみ・トラバーサル防止・`text/javascript`）。**既存 16 エンドポイント×13 SSE×
-  6 設定キーのワイヤ契約は不変**（無退行の背骨 = `cockpit-server.test.mjs` 74 本が全緑のまま）。
-- **機能は全て保存**（振る舞い保存 wave）: 行種 9 つ（転写 you/soul/viewer・speaking・ゴースト・
-  発火/演出/視覚/barge-in/自発マーカー）・usage/discarded/uptime・Fire/Fire+視覚（busy disable）・
-  自発トグル・Channel（token 秘匿）/YouTube/マイク/声の出力先/視界の全設定・タブ開き直し履歴復元。
+  `/view-logic/*.mjs` のみ・トラバーサル防止・`text/javascript`）。
+- **観測フィード**では、転写、会話中の状態、診断、発火・視覚・割り込み・自発発話のマーカーを確認できる。
+  タブを開き直すと履歴を復元する。使用量、破棄数、稼働時間の表示や、通常・視覚付きの手動発火も使える。
+  設定には自発発話、Channel、YouTube、マイク、声の出力先、見る窓の項目がある。
   改定で加わった導線: 観測フィードの自動スクロールは上へスクロールで停止 +「最新へ↓」・**初回
   （設定空）だけ設定引き出しが自動展開・二回目以降は観測フィードへ直行**。口数モードは**場所のみ**
   （選択しても挙動は変わらない・実配線は s6-followup §12 の将来課題）・KILL は **S8 予約の枠のみ**。
@@ -640,7 +621,7 @@ IA に再設計した。UX の正は `discussion/ai-cohost/implementation/screen
   前回の起動から欄に残っているだけの URL はつながない（つながらなくても場は開く）。終えるで畳み、記憶の最後の保存を
   待つ（画面に「記録中」）。Ctrl+C も場が開いていれば同じ道を通る。手動の発火と「今日を記録」は場が開いている間だけ。
   マイク・文字起こしは場が閉じている間だけ替えられる。
-- **体なしの口**: 体のないロールは器を使わず、手元の再生器だけで鳴らす（表情のタグは剥がして捨てる）。
+- **体なしの口**: 体のないロールは器を使わず、手元の再生器だけで鳴らす。
 - **記憶**: ロールごとの `apps/soul/agent/memories/<role-id>/`（git もロールごと・`src/memory/memory-store.mjs`）。
 - **起動時の引っ越し**（1 回だけ・`src/roles/role-migration.mjs`）: 前の設定からロール（`roles/`）を作り、`memories/` の
   直下の記憶を `memories/chappy/` へ移す。移す前の写しは `apps/soul/agent/tmp/restructure-backups/restructure-<日時>/`。

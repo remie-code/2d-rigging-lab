@@ -1,17 +1,18 @@
 import { connectChannel } from "../channel/channel-client.mjs";
-import { decideSpeechIntentMotion } from "../mind/speech-intent-motion.mjs";
+import { createSpeechSentenceMotionInput, decideSpeechSentenceMotion } from "../mind/speech-sentence-motion.mjs";
 
 const [url, performanceId] = process.argv.slice(2);
 const channel = await connectChannel(url);
 const key = { generation: 1, sectionIndex: 0 };
 let description;
-const decision = await decideSpeechIntentMotion({
-  intent: "任意の意図", text: "実際の発話", context: { transcript: "直前の会話" }
-}, async ({ questions }) => {
-  description = questions[0].choices.find(({ value }) => value === performanceId)?.description;
+const input = createSpeechSentenceMotionInput({ recentConversation: "直前の会話" })("実際の発話。");
+const decision = await decideSpeechSentenceMotion(input, async ({ cachedPrefix }) => {
+  const prefix = performanceId + "\t";
+  const line = cachedPrefix.split("\n").find(entry => entry.startsWith(prefix));
+  if (line) description = JSON.parse(line.slice(prefix.length));
   return { answers: {
-    speech_intent_performance: { type: "choice", choice: performanceId },
-    speech_intent_attention: { type: "choice", choice: "game" }
+    speech_sentence_performance: { type: "choice", choice: performanceId },
+    speech_sentence_attention: { type: "choice", choice: "game" }
   } };
 }, channel.speechMotions);
 await channel.sendMotion({ ...key, op: "begin" });

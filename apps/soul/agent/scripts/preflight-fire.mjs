@@ -4,14 +4,11 @@
  * **実 SDK / 実 TTS / 実器 / 実マイクを一切使わない**（人間ゲートの領分）。cockpit-server を
  * fake session/speak/channel/player で組んだ**実**発火オーケストレータで結線し、loopback に起動して:
  *
- *   POST /api/ears/start（fake pipeline）→ 会話ログに you 発話を 1 件積む
- *   POST /api/fire      → 実 orchestrator が窓収集 → fake ask（タグ込み応答）→ fake speak → soul 記録
- *                         ＋ 演出タグ → parseExpressionTags → translateExpression → channel.sendEnvelope
- *   SSE /api/events     → soul(thinking→speaking→idle) + soul transcript + expression が流れる
+ *   POST /api/stream/start（fake pipeline）→ 会話ログに you 発話を 1 件積む
+ *   POST /api/fire      → 実 orchestrator が窓収集 → fake ask → 本文だけを fake speak と会話行へ
+ *   SSE /api/events     → soul(thinking→speaking→idle) と soul transcript を確認
  *
- * を実 HTTP + 実 SSE で確認し、clean close（ハングなし）して終了コードで返す（preflight-cockpit の型）。
- * S4「表情が乗る」: fake ask が `<smile>` タグ込みで返し、演出が sendEnvelope（fake・accepted）まで
- * 縦貫通して SSE `expression` イベントに乗ることを fake で確認する（実チャネル/実 SDK は人間ゲート）。
+ * HTTP と SSE の往復で、依頼が一度だけ届くことと、比較文が読み上げ・会話行に残ることを確かめる。
  *
  * 使い方: node apps/soul/agent/scripts/preflight-fire.mjs
  *   exit 0 = PASS / exit 1 = 失敗。標準出力に RESULT: PASS / EXIT=0 を出す。
@@ -21,8 +18,6 @@ import http from "node:http";
 
 import { createCockpitServer } from "../src/cockpit/cockpit-server.mjs";
 import { createFireOrchestrator } from "../src/mind/fire-orchestrator.mjs";
-import { createTranscriptBuffer } from "../src/ears/transcript-buffer.mjs";
-
 const log = (msg) => process.stdout.write(`[preflight-fire] ${msg}\n`);
 
 /** @param {string} url @param {{method?:string, body?:string}} [opts] */
@@ -109,20 +104,19 @@ function openSse(url) {
 
 async function main() {
   // fake pipeline: 実バッファ（実時計）を持ち、start/dispose だけの無音スタブ。
-  const buffer = createTranscriptBuffer(); // 既定 Date.now = 窓内に収まる。
-  const fakePipelineFactory = () => ({
-    transcriptBuffer: buffer,
-    async start() {},
-    async dispose() {},
-    isDisposed: () => false,
-    streamMs: () => 0,
-    stats: () => ({})
-  });
+  /** @type {any} */
+  let buffer;
+  const fakePipelineFactory = ({ transcriptBuffer }) => {
+    buffer = transcriptBuffer;
+    return { transcriptBuffer, async start() {}, async dispose() {}, isDisposed: () => false,
+      streamMs: () => 0, stats: () => ({}) };
+  };
 
+  const body = "うん、3 > 2 だね。";
   let askedText = "";
   let spokenText = "";
-  /** @type {any[]} */
-  const sentEnvelopes = [];
+  /** @type {string[]} */
+  const requests = [];
   const server = createCockpitServer({
     pipelineFactory: /** @type {any} */ (fakePipelineFactory),
     fireOrchestratorFactory: (hooks) =>
@@ -131,22 +125,15 @@ async function main() {
         session: {
           async ask(t) {
             askedText = t;
-            // S4: タグ込み応答。読み上げ/会話ログは剥離後（"はーい、どうしたの？"）・演出は smile。
-            return { replyText: "はーい、どうしたの？<smile>" };
+            return { replyText: body + "<recall 前の数字>" };
           }
         },
+        onRecallRequest: ({ request }) => requests.push(request),
         speakImpl: async (text) => {
           spokenText = text;
           return { timeline: [], rttMs: 0, wavDurationSec: 0, wavPath: "fake" };
         },
-        channel: {
-          sendSpeech: async () => ({ result: "accepted", error: null, rttMs: 0 }),
-          // S4: 演出 envelope の fake（全スロット accepted）。sendEnvelope の存在で演出経路が縦貫通する。
-          sendEnvelope: async (payload) => {
-            sentEnvelopes.push(payload);
-            return { result: "accepted", error: null, rttMs: 0 };
-          }
-        },
+        channel: { sendSpeech: async () => ({ result: "accepted", error: null, rttMs: 0 }) },
         player: { play() {} }
       })
   });
@@ -168,8 +155,9 @@ async function main() {
     await sse.waitFor((e) => e.event === "state");
 
     // 耳起動（fake）→ 会話ログに you 発話を積む。
-    const started = await request(`${url}/api/ears/start`, { method: "POST", body: "{}" });
-    log(`POST /api/ears/start → ${started.status}`);
+    const started = await request(`${url}/api/stream/start`, { method: "POST", body: "{}" });
+    log(`POST /api/stream/start → ${started.status}`);
+    if (started.status !== 200) fail("stream did not open");
     buffer.append({ startMs: 100, endMs: 900, text: "ねえ、聞いてる？" });
 
     // Fire。
@@ -183,31 +171,24 @@ async function main() {
     log(`POST /api/fire   → ${fired.status} fired=${fireJson && fireJson.fired} reply=${fireJson && fireJson.replyText}`);
     if (fired.status !== 202 || !fireJson || fireJson.fired !== true) fail("POST /api/fire did not return 202 fired:true");
     if (!/you: ねえ、聞いてる？/.test(askedText)) fail(`injection missing recent you utterance: ${JSON.stringify(askedText)}`);
-    if (spokenText !== "はーい、どうしたの？") fail(`speak was not called with reply text: ${JSON.stringify(spokenText)}`);
+    if (spokenText !== body) fail(`speak was not called with reply text: ${JSON.stringify(spokenText)}`);
 
     // soul が会話ログへ追記された（正本）。
     const all = buffer.all();
     const last = all[all.length - 1];
-    if (!last || last.speaker !== "soul" || last.text !== "はーい、どうしたの？") fail("soul entry was not appended to transcript buffer");
+    if (!last || last.speaker !== "soul" || last.text !== body) fail("soul entry was not appended to transcript buffer");
 
     // SSE: soul 状態列 + soul transcript。
     await sse.waitFor((e) => e.event === "soul" && e.data.state === "thinking");
     await sse.waitFor((e) => e.event === "fire" && e.data.accepted === true);
     await sse.waitFor((e) => e.event === "soul" && e.data.state === "speaking");
     const soulLine = await sse.waitFor((e) => e.event === "transcript" && e.data.speaker === "soul");
-    if (soulLine.data.text !== "はーい、どうしたの？") fail("soul transcript SSE line missing/wrong");
+    if (soulLine.data.text !== body) fail("soul transcript SSE line missing/wrong");
     await sse.waitFor((e) => e.event === "soul" && e.data.state === "idle");
     log("SSE soul(thinking→speaking→idle) + soul transcript observed");
 
-    // S4: 演出タグ（smile）が sendEnvelope（fake accepted）まで送られ SSE expression に乗る。
-    const expr = await sse.waitFor((e) => e.event === "expression" && e.data.word === "smile");
-    if (expr.data.applied <= 0 || expr.data.rejected !== 0) fail(`expression smile not fully applied: ${JSON.stringify(expr.data)}`);
-    // smile は演出表で 4 スロット（mouth-smile + eye-blink-left/right + head-tilt）。
-    if (sentEnvelopes.length !== 4) fail(`expected 4 envelope slots for smile, got ${sentEnvelopes.length}`);
-    const slotIds = sentEnvelopes.map((p) => p.slotId).sort();
-    log(`SSE expression(smile) observed — envelope slots: ${JSON.stringify(slotIds)}`);
-
-    log(failed ? "RESULT: FAIL" : "RESULT: PASS (fire → ask → speak → soul recorded; 演出 envelope → SSE expression; no real SDK/TTS/mic)");
+    if (requests.length !== 1 || requests[0] !== "前の数字") fail("request was not delivered once");
+    log(failed ? "RESULT: FAIL" : "RESULT: PASS (fire → ask → speak → soul recorded, recall received once)");
   } catch (error) {
     log(`FAILED: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
     failed = true;

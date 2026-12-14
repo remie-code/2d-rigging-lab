@@ -189,7 +189,7 @@ test("弾いたコメント: 種類だけの行（本文・名前なし）・新
 
 test("関係の無い SSE は同じ状態を返す・履歴は会話とコメントに分ける（範囲と遅延は復元しない）", () => {
   const g = emptyGlance();
-  for (const name of ["state", "vad", "expression", "discard", "diagnostic", "soul", "visionCaptured", "usage", "chatStatus", "quota", "warnings"]) {
+  for (const name of ["state", "vad", "discard", "diagnostic", "soul", "visionCaptured", "usage", "chatStatus", "quota", "warnings"]) {
     assert.equal(glanceAfterSseEvent(g, name, { anything: 1 }, T0), g, name);
   }
   assert.equal(glanceAfterSseEvent(g, "fire", { accepted: false, reason: "busy" }, T0), g);

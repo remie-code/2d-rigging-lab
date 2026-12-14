@@ -35,7 +35,7 @@ const logStyles = `
 .feed-scroll .row > * { min-width:0 }
 .feed-scroll .row .time { grid-column:1; grid-row:1 }
 .feed-scroll .row .who { grid-column:2; grid-row:1 }
-.feed-scroll .row :is(.marker,.sub-arrow) { grid-column:3; grid-row:1 }
+.feed-scroll .row .marker { grid-column:3; grid-row:1 }
 .feed-columns span:nth-child(3), .feed-scroll .row .text { grid-column:4; grid-row:1; white-space:pre-wrap }
 .feed-columns span:last-child, .feed-scroll .row .lat { grid-column:5; grid-row:1; text-align:right; justify-content:end }
 .feed-scroll .row .text:last-child, .feed-scroll .vision-marker > :is(.text,.vision-frames,img,span:not([class])) { grid-column:4/-1 }

@@ -78,8 +78,8 @@ test("feedAfterSseEvent: selfFire kind:speak-now-judgment は判定行 / error �
   assert.ok(collectText(vnode).join("").includes("判定: 自発 0.45"));
 });
 
-test("SSE は speak-now のために増やさない（selfFire に相乗り・作り直しの 4 本を足して 17 本）", () => {
-  assert.equal(SSE_EVENT_NAMES.length, 17);
+test("SSE は speak-now のために増やさない（selfFire に相乗り）", () => {
+  assert.equal(SSE_EVENT_NAMES.length, 16);
   assert.ok(SSE_EVENT_NAMES.includes("selfFire"));
 });
 

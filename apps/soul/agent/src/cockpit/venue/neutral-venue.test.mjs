@@ -146,7 +146,7 @@ test("判定は最近の確定文字・選別済みコメント・会話・受�
   h.buffer.addGameScreen({ text: "ボス戦", displayOrder: 1, startedAt: 1, lastSeenAt: 2, closedAt: 3, closeReason: "replaced" });
   h.server.ingestChatMessage({ text: "弾くコメント" });
   h.server.ingestChatMessage({ text: "通るコメント" });
-  const motion = h.channel.speechIntentMotion();
+  const motion = h.channel.speechSentencePlayback();
   for (const performanceId of ["refused", "shared-laughter"]) {
     const result = await motion.sendMotion({ op: "play", performanceId, attentionTargetId: "partner" });
     assert.equal(result.result, performanceId === "refused" ? "rejected" : "accepted");
@@ -182,7 +182,7 @@ test("KILL は判定・演技の遅着を失効させる。判定と送達を待
   await h.tick();
   assert.equal(h.judgments.length, 1);
   assert.equal((await h.post("fire")).fired, true);
-  const pending = h.channel.speechIntentMotion().sendMotion({ op: "play", performanceId: "old", attentionTargetId: "partner" });
+  const pending = h.channel.speechSentencePlayback().sendMotion({ op: "play", performanceId: "old", attentionTargetId: "partner" });
   assert.equal((await h.post("kill", { killed: true })).neutral, null);
   assert.deepEqual(h.frames.at(-1), { op: "clear", generation: 1 });
   h.add("停止中");

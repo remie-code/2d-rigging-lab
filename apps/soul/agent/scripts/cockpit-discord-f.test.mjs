@@ -18,7 +18,7 @@ import { createFileSettingsStore } from "../src/cockpit/cockpit-settings-store.m
 import { CALL_WORDING } from "../src/mind/venue-wording.mjs";
 import { DISCORD_SPEAK_NOW_QUESTIONS } from "../src/mind/speak-now.mjs";
 import { DISCORD_RECALL_AVOID_QUESTIONS } from "../src/mind/recall.mjs";
-import { loadSoulSkills, soulSkillNamesForBody } from "../src/mind/soul-skills.mjs";
+import { loadSoulSkills, SOUL_SKILL_NAMES } from "../src/mind/soul-skills.mjs";
 import { MODEL_IDENTITIES } from "../src/mind/model-identity.mjs";
 
 /** 2026-11-01 の日本時間 12:00 / 18:00 / 21:00。 */
@@ -103,20 +103,22 @@ test("Discord の場の①: venue-discord の教えが最後・思い出すの�
   assert.deepEqual(venue, { wording: CALL_WORDING, teaching: "venue-discord" });
   /** @type {string[]} */
   const warnings = [];
-  const skills = listVenueSoulSkills({ body: true, venue: /** @type {any} */ (venue), onWarning: (w) => void warnings.push(w) });
+  const skills = listVenueSoulSkills({ venue: /** @type {any} */ (venue), onWarning: (w) => void warnings.push(w) });
   assert.deepEqual(warnings, []);
   assert.deepEqual(
     skills.map((s) => s.name),
-    [...soulSkillNamesForBody(true), "venue-discord"]
+    [...SOUL_SKILL_NAMES, "venue-discord"]
   );
   const recall = skills.find((s) => s.name === "recall");
   assert.ok(recall?.body.startsWith("過去の配信や通話の記録を思い出したいときは、"));
   const prompt = buildRoleSessionSystemPrompt(MODEL_IDENTITIES.chappy, undefined, skills.map((s) => s.body).join("\n\n"));
   assert.ok(prompt.endsWith(skills[skills.length - 1].body));
+  assert.match(prompt, /<local_task /);
+  assert.doesNotMatch(prompt, /表情タグ|<intent|<nod>|<smile>/);
   assert.ok(prompt.includes("Discord のボイスチャンネルで通話をしています。"));
   // 配信（場の言葉が無い）は今の道（venueSoulWords が null）・①に Discord の教えは入らない。
   assert.equal(venueSoulWords({ experience: "stream", wording: null, teaching: null }), null);
-  const streamPrompt = buildRoleSessionSystemPrompt(MODEL_IDENTITIES.chappy, undefined, loadSoulSkills({ names: soulSkillNamesForBody(true) }));
+  const streamPrompt = buildRoleSessionSystemPrompt(MODEL_IDENTITIES.chappy, undefined, loadSoulSkills());
   assert.equal(streamPrompt.includes("Discord"), false);
 });
 

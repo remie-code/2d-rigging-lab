@@ -61,7 +61,6 @@ import {
   loadSoulSkills,
   appendSoulSkills,
   stripSkillFrontmatter,
-  soulSkillNamesForBody,
   soulSkillNamesForVenue,
   venueTeachingName,
   isVenueTeachingName,
@@ -282,21 +281,18 @@ test("Domain C ①の教えの名前: 決まりは `venue-<体験の種類>`（�
   }
 });
 
-test("Domain C ①の教えの口: 配信（教え無し）では体の有無で選ぶ名前と同じもの・教えは最後（思い出すの教えのあと）に 1 つ", () => {
-  assert.equal(soulSkillNamesForVenue({ body: true }), SOUL_SKILL_NAMES, "配信は同じ配列");
-  assert.equal(soulSkillNamesForVenue({ body: undefined, teaching: null }), soulSkillNamesForBody(undefined));
-  assert.deepEqual(soulSkillNamesForVenue({ body: false, teaching: null }), soulSkillNamesForBody(false));
+test("Domain C ①の教えの口: 配信（教え無し）では共通の名前と同じもの・教えは最後（思い出すの教えのあと）に 1 つ", () => {
+  assert.equal(soulSkillNamesForVenue({ teaching: null }), SOUL_SKILL_NAMES);
   assert.equal(soulSkillNamesForVenue(), SOUL_SKILL_NAMES);
-  assert.deepEqual([...soulSkillNamesForVenue({ body: true, teaching: "venue-discord" })], ["expression", "screen", "recall", "venue-discord"]);
-  assert.deepEqual([...soulSkillNamesForVenue({ body: false, teaching: "venue-discord" })], ["screen", "recall", "venue-discord"]);
-  assert.throws(() => soulSkillNamesForVenue({ body: true, teaching: "../secret" }), TypeError);
-  assert.throws(() => soulSkillNamesForVenue({ body: true, teaching: "recall" }), TypeError);
+  assert.deepEqual([...soulSkillNamesForVenue({ teaching: "venue-discord" })], ["screen", "recall", "venue-discord"]);
+  assert.throws(() => soulSkillNamesForVenue({ teaching: "../secret" }), TypeError);
+  assert.throws(() => soulSkillNamesForVenue({ teaching: "recall" }), TypeError);
 });
 
 test("Domain C ①の教えの口: 配信では①の固定の指示が一字も変わらない（FIRE_SYSTEM_PROMPT・教えの本文）", () => {
-  const stream = appendSoulSkills(buildFireSystemPrompt(), loadSoulSkills({ names: soulSkillNamesForVenue({ body: true, teaching: null }) }));
+  const stream = appendSoulSkills(buildFireSystemPrompt(), loadSoulSkills({ names: soulSkillNamesForVenue({ teaching: null }) }));
   assert.strictEqual(stream, FIRE_SYSTEM_PROMPT);
-  assert.strictEqual(loadSoulSkills({ names: soulSkillNamesForVenue({ body: true }), wording: null }), loadSoulSkills());
+  assert.strictEqual(loadSoulSkills({ names: soulSkillNamesForVenue(), wording: null }), loadSoulSkills());
 });
 
 test("Domain C ①の教えの口: 一時フォルダの仮の教え（skills/venue-<種類>.md の形）が最後に足され、本文の印も体験の語で差す", (t) => {
@@ -307,26 +303,25 @@ test("Domain C ①の教えの口: 一時フォルダの仮の教え（skills/ve
   writeFileSync(join(dir, `${teaching}.md`), "---\r\nname: venue-fakevenue\r\n---\r\n今は仮の{{venue}}にいる（仮の教え）。\r\n");
   /** @type {string[]} */
   const warnings = [];
-  const names = soulSkillNamesForVenue({ body: true, teaching });
+  const names = soulSkillNamesForVenue({ teaching });
   const list = listSoulSkills({ dir, names, wording: FAKE_WORDING, onWarning: (w) => warnings.push(w) });
   assert.deepEqual(warnings, []);
   assert.deepEqual(list.map((s) => [s.name, s.path]), [
-    ["expression", "skills/expression.md"],
     ["screen", "skills/screen.md"],
     ["recall", "skills/recall.md"],
     ["venue-fakevenue", "skills/venue-fakevenue.md"]
   ]);
-  assert.equal(list[3].body, "今は仮の〈仮の場〉にいる（仮の教え）。");
+  assert.equal(list[2].body, "今は仮の〈仮の場〉にいる（仮の教え）。");
   const text = loadSoulSkills({ dir, names, wording: FAKE_WORDING });
   assert.ok(text.endsWith("\n\n今は仮の〈仮の場〉にいる（仮の教え）。"), "教えは最後");
   assert.ok(text.includes("〈仮の記録〉を思い出したいときは"));
   // 配信（教え無し）は同じフォルダでも足さない。
-  const streamText = loadSoulSkills({ dir, names: soulSkillNamesForVenue({ body: true, teaching: null }) });
+  const streamText = loadSoulSkills({ dir, names: soulSkillNamesForVenue({ teaching: null }) });
   assert.equal(streamText, loadSoulSkills());
   // 教えのファイルが無い体験は、ほかの教えを残して警告を 1 回（会話は続ける・今の読み込みの決まり）。
   /** @type {string[]} */
   const missing = [];
-  loadSoulSkills({ dir, names: soulSkillNamesForVenue({ body: true, teaching: "venue-nofile" }), onWarning: (w) => missing.push(w) });
+  loadSoulSkills({ dir, names: soulSkillNamesForVenue({ teaching: "venue-nofile" }), onWarning: (w) => missing.push(w) });
   assert.equal(missing.length, 1);
   assert.match(missing[0], /"venue-nofile"/);
 });

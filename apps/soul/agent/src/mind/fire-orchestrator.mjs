@@ -7,25 +7,12 @@
  * 「AI は全部聞くが、全部では考えない」——聞くのは耳（常時）、考えるのは Fire のとき（ここ）。
  *
  *   fire() → getBuffer() → formatFireInjection(直近窓) → session.ask(注入文) →
- *            parseExpressionTags(応答) → speak(speechText) + channel.sendEnvelope(演出) →
+ *            parseConversationReply(応答) → speak(speechText) →
  *            buffer.append(soul=speechText) → idle へ。
- *
- * ── S4「表情が乗る」の結線（Domain A）────────────────────────────────────────────
- *  ask 返りの replyText を **パーサ**に通して speechText（読み上げ・会話ログ）と演出イベント列へ分離する。
- *   - **soul 記録・speak は speechText のみ**（従来 replyText をタグ込みで speak+append していたのを修正・
- *     裁定済みの意図変更）。
- *   - events → **翻訳層**（強さ係数適用）→ intent.envelope payload 列 → 発話開始時に channel.sendEnvelope を
- *     スロット毎に送出。**rejected / 送出 throw は onDiagnostic に握って発話を止めない**（部分適用は正常系）。
- *     envelope 経路は speak の成否と独立（envelope が全部こけても speak は走る／speak がこけても既存 fireError）。
- *   - 分岐: speechText 空 & events 空 → 既存 fireEmptyReply。speechText 空 & events あり → 発話せず演出のみ
- *     （reason:"expression-only"）。speechText あり → speak + soul 追記 +（events あれば）envelope。
- *   - 未知タグ（パーサ診断）は onDiagnostic({type:"expressionUnknownTag", tag})、演出適用は onExpression で通知
- *     （ワイヤ契約は domain-a.md ワイヤ契約節・Domain B が消費）。
  *
  * ── 体なし（配信の組み直し Domain C・stream-restructure.md §4）─────────────────────────
  *  受理の時点の資源が `body: false` の Fire は器を使わない。運び手（文ごと・一括）に channel を渡さず手元の
- *  再生器だけで鳴らす。表情タグは speechText から剥がして捨てる（envelope を送らない・applied/rejected に
- *  数えない・expression の診断を出さない。タグだけの返事は reason:"expression-only"・expressed:false）。
+ *  再生器だけで鳴らす。
  *  割り込み・キルの口閉じも送らない（`…MouthCloseError` を出さない）。割り込みの切断点は器ではなく時間割と
  *  player の STARTED から求めるので、体の有無で変わらない。遅延の通知には `bodyless: true` を付ける。
  *
@@ -57,8 +44,8 @@
  *  送出（口を閉じる = speech タイムライン強制 release・inventory §2）。①② は SpeechStreamer の
  *  stop が行い、合成中の engine にも signal で中止を伝える ③ 累積の口の時間割 × STARTED からの経過で
  *  切断点算出（barge-in.computeSpokenPrefix・過大評価しない）④ soul 行に「接頭辞 + 中断注記」を追記
- *  ⑤ onDiagnostic({type:"bargeIn",...})。stop 失敗・set rejected/throw は診断に握って落とさない
- *  （envelope 経路の作法に倣う）。interrupt() は speaking 中でなければ no-op（冪等・dispose 後も安全）。
+ *  ⑤ onDiagnostic({type:"bargeIn",...})。stop 失敗・set rejected/throw は診断に握って落とさない。
+ *  interrupt() は speaking 中でなければ no-op（冪等・dispose 後も安全）。
  *
  * ── 失敗の握り ──────────────────────────────────────────────────────────────
  *  ask/speak の throw は onDiagnostic({type:"fireError", message}) に落とし、{fired:false, reason:"error"}
@@ -72,8 +59,7 @@
  *  thinking 遷移 → `captureImpl(title)`（既定 `captureWindow`）でキャプチャ → **失敗（{error}）なら
  *  session.ask を呼ばずに中止**（「見て」と言われて盲目のまま答えるのは嘘になる。fireVisionError 診断
  *  + ゴースト＝発話しない）→ 成功なら会話窓（`formatFireInjection`）+ 視覚指示テキストと画像ブロックを
- *  content 配列（**画像先行**）にして `session.ask(contentBlocks)` → 以降はパーサ→speak→soul 記録→
- *  演出という**従来経路と完全共通**（`processReply` に抽出）。画像は会話ログ（転写バッファ）へは
+ *  content 配列にして session.ask へ渡し、以降は共通の処理に戻る。画像は会話ログ（転写バッファ）へは
  *  一切積まない（speechText のみ append・ディスク非保存の流儀を会話ログにも適用）。
  *  「見た」事実は `onVisionCaptured({title,width,height,jpegBase64,elapsedMs})` で結線層へ通知する
  *  （サムネ用 base64 はこの通知にだけ載る）。
@@ -117,7 +103,7 @@
  *  onDiagnostic・戻り値・ログのいずれにも命中語も本文も載せない = 秘匿）。正本へは固定の事実
  *  文字列 `NG_BLOCKED_NOTE`（本文なし・`./ng-words.mjs`）だけを append し、`onDiagnostic({type:
  *  "ngBlocked"})`（type のみ）を通知して `{fired:false, reason:"ng-blocked"}` を返す。
- *  `containsNgWord("")` は false ゆえ、発話なし（expression-only・空応答）はこの検査を素通りする
+ *  空応答はこの検査を素通りする
  *  （NG 検査は「声になるもの」だけを向く）。非命中は挙動完全不変（無退行）。
  *
  * ── 発火番号・きっかけ・推論の範囲・遅延（操縦席の作り直し 1 回目・cockpit-glance-redesign.md §9）────────
@@ -139,12 +125,9 @@
  *  ask が返るたびに onAskRecord（発火番号・頭・渡した行数と文字数・usage・tokenUsage・最初の文字までの時間。
  *  本文なし）を通知する（結線層が起動ごとの記録ファイルへ 1 行書く）。
  *
- * ── 思い出しの目印と、黙って渡す前置き（記憶の作り直し Wave 3 Domain D）──────────────────────────
- *  返事の中の `<recall 頼みごと>`（表情とは別の語彙集合・recall-tag.mjs）は声にも会話ログにも出さず、
- *  **返事が終わったあと**（fire() が結果を返す直前・状態は idle に戻った後）に、頼みごとごとに
- *  `onRecallRequest({ request, fireId })` で結線層（思い出しの係）へ渡す。逐次の読み上げ（Codex）では
- *  逐次の部品が読んだ tags から、一括の読み上げでは最後の parser の結果から拾う。ask が失敗した返事・
- *  キルで捨てた返事・NG で没にした返事・dispose で畳んだ返事の目印は渡さない。
+ * ── 会話中の頼みごとと、黙って渡す前置き ──────────────────────────
+ *  思い出しと資料調査の頼みごとは声にも会話行にも出さない。返事が終わり idle に
+ *  戻った後、出現順に各担当へ渡す。生成に失敗したり途中で破棄した返事は渡さない。
  *  `deferInstruction(text)` は、次の ask の先頭に 1 回だけ黙って前置きする内部の文を積む（progressive
  *  correction と同じ形・会話ログには残らない）。思い出した中身を「今は言わない」ときに①へ渡す口。
  *
@@ -164,8 +147,7 @@ import { createVoiceEngine, DEFAULT_VOICE_ENGINE_KIND } from "../voice/engines/v
 import { formatFireInjection, formatFireInjectionSince, FIRE_WINDOW_MS, FIRE_MAX_CHARS } from "./fire-injection.mjs";
 import { isGameScreenEntry } from "../ears/transcript-buffer.mjs";
 import { prependInstruction } from "./conversation-content.mjs";
-import { parseExpressionTags } from "./expression-parser.mjs";
-import { translateExpression } from "./expression-translator.mjs";
+import { LOCAL_TASK_WORD, RECALL_WORD } from "./recall-tag.mjs";
 import { captureWindow as defaultCaptureWindow } from "../eyes/window-capture.mjs";
 import { addDiscordChatMaterials } from "../discord/discord-chat-materials.mjs";
 import {
@@ -176,7 +158,7 @@ import {
   MOUTH_CLOSE_TTL_MS
 } from "./barge-in.mjs";
 import { containsNgWord, NG_BLOCKED_NOTE } from "./ng-words.mjs";
-import { createIncrementalSentenceTagBuffer } from "./incremental-sentence-tag-buffer.mjs";
+import { createIncrementalSentenceTagBuffer, parseConversationReply } from "./incremental-sentence-tag-buffer.mjs";
 import { createSpeechSentenceDelivery } from "./speech-sentence-delivery.mjs";
 import { DEFAULT_MODEL_IDENTITY, normalizeModelIdentity } from "./model-identity.mjs";
 import { createFireTiming } from "./fire-latency.mjs";
@@ -207,16 +189,12 @@ export const PROGRESSIVE_CONTINUITY_INSTRUCTION =
  * **意図的に貧しく**——凝るのは persona の領分。本番結線（Domain B）が createLlmSession に渡す想定
  * （orchestrator 自身は session を受け取るだけ）。
  *
- * S4: 表情タグ 6 語の教示を最小限だけ足す（人格の作り込みはしない＝persona の領分・引き続き貧しく）。
- *
  * 自己名の一言を追加（既定は耳側の呼びかけ検出 NAME_VARIANTS_V0「コーディ」と一致させ、呼ばれても自分の
  * 名前だと認識できるようにする最小の事実のみ）。Domain C の builder はこの一行だけを現在の frozen
  * model-family identity に差し替え、人格描写やキャラ付けは足さない＝persona の領分。
  *
  * 指示の切り分け（応答の遅れの直し・latency-fix-plan.md §2-4）: ここ（会話指示の既定・ユーザーが編集できる）は
- * 話し方の部分だけにした。仕組みを教える部分（表情タグ 6 語の使い方と例・画面が渡されること）は、思い出す教えと
- * 同じ固定のファイル（skills/expression.md・skills/screen.md・soul-skills.mjs）に移し、魂が①の固定の部分に足す
- * （会話指示を書き換えても消えない）。
+ * 話し方の部分だけにした。画面や思い出しの教えは固定の部分に足す。
  */
 const FIRE_SYSTEM_PROMPT_BODY =
   "あなたは配信の相方です。直前の会話を踏まえ、短く自然な日本語で一言だけ返してください。" +
@@ -334,13 +312,12 @@ export const FIRE_SYSTEM_PROMPT = appendSoulSkills(buildFireSystemPrompt(), load
  * @param {typeof defaultSpeak} [options.speakImpl]  一括の読み上げ（既定 speech-streamer の speakOnce）。テスト差し替え可能。
  *   返りの `ended`（Promise）で鳴り終わりを、`snapshot()` で切断点の材料（時間割・STARTED 時刻）を、
  *   `stop(cause)` で止め方を渡す。持たない返りは「返った時点で鳴り終わった」とみなす。
- * @param {{ openSpeech?: Function; appendSpeech?: Function; endSpeech?: Function; sendEnvelope?: Function; sendSet?: Function }} [options.channel]
- *   発話（intent.speechStream）・演出・口閉じの送出へ渡す接続済みチャネル。
+ * @param {{ openSpeech?: Function; appendSpeech?: Function; endSpeech?: Function; sendSet?: Function }} [options.channel]
+ *   発話（intent.speechStream）・口閉じの送出へ渡す接続済みチャネル。
  * @param {boolean} [options.body=true]  ロールに体があるか（配信の組み直し Domain C・stream-restructure.md §4）。
  *   acquireFireResources の返りが `body` を持てばそちらが勝つ（受理の時点の値）。false（体なし）の Fire は器を
- *   使わない: 運び手に channel を渡さず手元の再生器だけで鳴らし、表情タグは剥がして捨て（診断も出さない）、
+ *   使わない。運び手に channel を渡さず手元の再生器だけで鳴らし、
  *   割り込み・キルの口閉じも送らない（体が無いことを失敗として数えない）。遅延の通知に `bodyless: true` を付ける。
- * @param {number} [options.expressionIntensity=1.0]  演出強さ係数（全 peak 一括スケール・表の外で適用）。
  * @param {any} [options.player]  常駐の流し込みプレイヤー（stream-player.mjs・open/write/end/stop/onEvent）。
  * @param {import("../voice/engines/voice-engine.mjs").VoiceEngine} [options.engine]  声の差し替え口。
  *   未指定（かつ acquireFireResources も engine を渡さない）なら speakDeps から AivisSpeech の engine を作る。
@@ -364,7 +341,6 @@ export const FIRE_SYSTEM_PROMPT = appendSoulSkills(buildFireSystemPrompt(), load
  *   自然完了時（processAskedReply の通常完了パス）は entry に `latencyMs`（asked.elapsedMs 実測・
  *   非数値なら null）を additive で乗せる（多頭化 Domain C・観測層の応答レイテンシ実値化）。
  *   NG ブロック時/barge-in 中断時の soul 追記は既存どおり latencyMs を持たない entry（結線層側で null 扱い）。
- * @param {(info: object) => void} [options.onExpression]  演出適用の通知（語ごとに {word, args?, applied, rejected}）。
  * @param {(info: { fireId: number | null; title: string; width: number; height: number; elapsedMs: number; jpegBase64?: string; frames?: VisionFrame[] }) => void} [options.onVisionCaptured]
  *   視覚発火のキャプチャ成功通知（「見た」事実・サムネ用 base64 はここにだけ載る。会話ログには積まない）。
  * @param {(info: { usage: any; vision: boolean }) => void} [options.onUsage]
@@ -387,7 +363,7 @@ export const FIRE_SYSTEM_PROMPT = appendSoulSkills(buildFireSystemPrompt(), load
  *   （legacy = 会話の世代を持たない頭の従来の窓 / full = 新しい会話なので直近 5 分の全部 / delta = 増えた分だけ）。
  * @param {(info: { request: string; fireId: number | null }) => void} [options.onRecallRequest]
  * @param {(info: { request: string; fireId: number | null }) => void} [options.onLocalTaskRequest]
- *   返事の中の思い出しの目印（`<recall 頼みごと>`）を、返事が終わったあとに 1 つずつ渡す（記憶の作り直し Wave 3）。
+ *   返事の後に思い出しや資料調査の頼みごとを出現順に渡す。
  * @param {(buffer: any) => boolean} [options.canRequestRecall]  発火時の転写が、いま開いている場のものか。
  * @param {boolean} [options.initialKilled=false]  キル状態の初期値（S8）。キル状態の正本はサーバ側
  *   （Domain B）にあるため、orchestrator 生成時にサーバの現況を渡し「キル中に生まれる orchestrator は
@@ -417,8 +393,6 @@ export function createFireOrchestrator(options) {
   const nowImpl = options.nowImpl ?? Date.now;
   const captureImpl = options.captureImpl ?? defaultCaptureWindow;
   const getVisionTarget = options.getVisionTarget;
-  const expressionIntensity =
-    typeof options.expressionIntensity === "number" ? options.expressionIntensity : 1.0;
   const setTimeoutImpl = options.setTimeoutImpl ?? setTimeout;
   const clearTimeoutImpl = options.clearTimeoutImpl ?? clearTimeout;
   const getSoulSpeaker = typeof options.getSoulSpeaker === "function" ? options.getSoulSpeaker : null;
@@ -449,7 +423,6 @@ export function createFireOrchestrator(options) {
     onFire,
     onDiagnostic,
     onSoulTranscript,
-    onExpression,
     onVisionCaptured,
     onUsage,
     onTrace,
@@ -497,8 +470,8 @@ export function createFireOrchestrator(options) {
   let currentProgressiveBoundary = null;
   let currentFireResources = null;
   let nextProgressiveGeneration = 0;
-  const intentSessionId = randomUUID();
-  let lastIntentMotion = null;
+  const motionSessionId = randomUUID();
+  let lastSentencePlayback = null;
   const reportedProgressiveGenerations = new Set();
   /** Exact generation -> accepted Fire transcript owner. */
   const progressiveProjectionOwners = new Map();
@@ -522,9 +495,8 @@ export function createFireOrchestrator(options) {
   /**
    * 今の 1 発（fire() の claim から finally まで）。fireId は受理した時点で振る（受理しなかった発火は null）。
    * single-flight なので 1 つで足りる。body は受理の時点のロールの体の有無（資源を取るまでは既定の値）。
-   * recall は思い出しの目印の拾い場所（streamed = 逐次の部品が読んだもの・final = 最後の parser の結果・
-   * discard = 渡さない返事）。
-   * @type {null | { fireId: number | null; cause: object | null; vision: boolean; body: boolean; intentCancelled: boolean; serviceTier: string | null; audio: ReturnType<typeof acquireFireAudio> | null; timing: ReturnType<typeof createFireTiming>; latencyEmitted: boolean; recall: { sawDelta: boolean; streamed: Array<{ request: string; local?: boolean }>; final: Array<{ request: string; local?: boolean }> | null; discard: boolean } }}
+   * requests は生成成功後に確定する。再生中の中断や破棄の際は担当に渡さない。
+   * @type {null | { fireId: number | null; cause: object | null; vision: boolean; body: boolean; cancelled: boolean; serviceTier: string | null; audio: ReturnType<typeof acquireFireAudio> | null; timing: ReturnType<typeof createFireTiming>; latencyEmitted: boolean; requests: ReturnType<typeof parseConversationReply>["requests"] | null }}
    */
   let currentFire = null;
 
@@ -690,8 +662,8 @@ export function createFireOrchestrator(options) {
       body,
       player: supplied?.player ?? player,
       engine: supplied?.engine ?? options.engine ?? null,
-      speechIntentMotion: supplied?.speechIntentMotion,
-      speechIntentScene: supplied?.speechIntentScene,
+      speechSentencePlayback: supplied?.speechSentencePlayback,
+      speechMotionScene: supplied?.speechMotionScene,
       isSpeechMotionVenueActive: supplied?.isSpeechMotionVenueActive,
       gameScreenShared: supplied?.gameScreenShared === true,
       speakDeps: Object.freeze({ ...speakDeps, ...(supplied?.speakDeps ?? {}) }),
@@ -858,7 +830,7 @@ export function createFireOrchestrator(options) {
    * immediately through a synchronous enqueue seam; playback ownership remains
    * intentionally outside C1.
    */
-  const createProgressiveBoundary = (delivery = null, intents = null) => {
+  const createProgressiveBoundary = (delivery = null, sentenceDelivery = null) => {
     const incremental = createIncrementalSentenceTagBuffer();
     let sawDelta = false;
     let flushed = false;
@@ -867,17 +839,13 @@ export function createFireOrchestrator(options) {
     let blocked = false;
     let sentenceCount = 0;
     let safeChars = 0;
-    let intentSpeechText = "";
+    let sentenceQueueText = "";
+    /** @type {ReturnType<typeof parseConversationReply>["requests"]} */
+    const requests = [];
 
     /** @param {ReturnType<ReturnType<typeof createIncrementalSentenceTagBuffer>["append"]>} output @param {boolean} final */
     const enqueue = (output, final) => {
-      // 思い出しの目印（逐次の部品が読んだ tags）。声とは別に、この発火の拾い場所へ積む。
-      if (currentFire && Array.isArray(output.tags)) {
-        for (const tag of output.tags) {
-          for (const recall of tag.recalls ?? []) currentFire.recall.streamed.push({ request: recall.request });
-          for (const task of tag.localTasks ?? []) currentFire.recall.streamed.push({ request: task.request, local: true });
-        }
-      }
+      requests.push(...output.requests);
       for (const text of output.sentences) {
         if (stopped) break;
         // The sentence was assembled by the pure buffer, so this catches an NG
@@ -885,13 +853,13 @@ export function createFireOrchestrator(options) {
         if (containsNgWord(text)) {
           stopped = true;
           blocked = true;
-          intents?.interrupt();
+          sentenceDelivery?.interrupt();
           delivery?.abort("ng-blocked");
           trace("progressive.boundary.blocked", { sentenceCount, safeChars });
           break;
         }
-        if (intents) {
-          intentSpeechText += text;
+        if (sentenceDelivery) {
+          sentenceQueueText += text;
           if (!text.trim()) continue;
         }
         const index = sentenceCount;
@@ -899,7 +867,7 @@ export function createFireOrchestrator(options) {
         safeChars += text.length;
         if (index === 0) trace("progressive.first_safe_sentence", { speechChars: text.length, final });
         trace("progressive.sentence.enqueued", { index, speechChars: text.length, final });
-        intents?.text(text, index);
+        sentenceDelivery?.text(text, index);
         delivery?.enqueue({ text, index, final });
         if (typeof onProgressiveSentence === "function") {
           onProgressiveSentence({ text, index, final });
@@ -913,60 +881,60 @@ export function createFireOrchestrator(options) {
         if (stopped || sealed) return;
         if (!sawDelta) trace("llm.first_delta", { deltaChars: delta.length });
         sawDelta = true;
-        // 締めた（本文の揃った agentMessage で flush した）後に本文が続いた（次の agentMessage）。最後にもう一度締める。
+        // 締めの後にも、同じ返事の次のメッセージが届きうる。
         flushed = false;
         trace("llm.delta.received", { deltaChars: delta.length });
         enqueue(incremental.append(delta), false);
       },
-      /** 締め（残りを最後の文として出す）。締めた後に本文が続かなければ、2 回目は何もしない。 */
-      flush() {
-        if (flushed) return;
+      /** メッセージの締めでは確定済みの本文だけを出し、依頼候補は返事全体の終わりまで保留する。 */
+      flush(finalReply = true) {
+        if (sealed || (flushed && !finalReply)) return;
+        const output = finalReply ? incremental.flush() : incremental.finishMessage();
+        enqueue(output, true);
+        if (!flushed || output.sentences.length) trace("progressive.boundary.flushed", { sentenceCount, safeChars, blocked });
         flushed = true;
-        enqueue(incremental.flush(), true);
-        trace("progressive.boundary.flushed", { sentenceCount, safeChars, blocked });
       },
       stop() {
         if (stopped) return;
         stopped = true;
-        intents?.interrupt();
+        sentenceDelivery?.interrupt();
       },
       close() {
         sealed = true;
       },
       snapshot() {
-        return { sawDelta, flushed, stopped, blocked, sentenceCount, safeChars };
+        return { sawDelta, flushed, stopped, blocked, sentenceCount, safeChars, requests };
       },
       outcome(outcome) {
-        return intents ? { ...outcome, intentSpeechText } : outcome;
+        return sentenceDelivery ? { ...outcome, sentenceQueueText } : outcome;
       }
     };
   };
 
-  const resolveIntentMotion = (resources) =>
+  const resolveSentencePlayback = (resources) =>
     resources?.body && resources.player && resources.channel && resources.engine?.kind === "elevenlabs"
-      ? resources.speechIntentMotion ?? null : null;
+      ? resources.speechSentencePlayback ?? null : null;
 
   const cancelledFire = (reason) => {
-    if (currentFire) currentFire.recall.discard = true;
     if (reason === "killed-inflight") emit(onDiagnostic, { type: "killDiscarded" });
     trace("fire.completed", { fired: false, reason });
     return { fired: false, reason };
   };
 
-  const makeDelivery = (resources, motion, intentContext) => {
+  const makeDelivery = (resources, motion, motionContext) => {
     const generation = ++nextProgressiveGeneration;
     const generationId = `fire-${generation}`;
     const originFireId = currentFire?.fireId ?? null;
-    const intents = motion ? createSpeechSentenceDelivery({
+    const sentenceDelivery = motion ? createSpeechSentenceDelivery({
       motion,
-      sceneId: `${intentSessionId}:${resources.speechIntentScene ?? "local"}`,
+      sceneId: `${motionSessionId}:${resources.speechMotionScene ?? "local"}`,
       utteranceId: generationId,
       generation,
-      context: intentContext,
+      context: motionContext,
       isVenueActive: resources.isSpeechMotionVenueActive,
       trace: (event, fields) => trace(event, { ...fields, originFireId })
     }) : null;
-    if (motion) lastIntentMotion = motion;
+    if (motion) lastSentencePlayback = motion;
     const delivery = speechStreamerFactory({
       generationId,
       engine: resolveEngine(resources),
@@ -976,14 +944,14 @@ export function createFireOrchestrator(options) {
       onTrace: (event, fields) => trace(event, fields),
       onPlaybackStarted: (info) => {
         setState("speaking");
-        intents?.started(info);
+        sentenceDelivery?.started(info);
       },
-      ...(intents ? { onJobTerminal: (info) => intents.terminal(info) } : {}),
+      ...(sentenceDelivery ? { onJobTerminal: (info) => sentenceDelivery.terminal(info) } : {}),
       nowImpl,
       setTimeoutImpl,
       clearTimeoutImpl
     });
-    return { delivery, intents };
+    return { delivery, sentenceDelivery };
   };
 
   /**
@@ -1001,8 +969,8 @@ export function createFireOrchestrator(options) {
     // Claude 既定と同じ one-shot 経路に倒す。
     const configuredBrain = resources.configuration?.brain;
     const progressiveEligible = configuredBrain !== "claude" && configuredBrain !== "claude-opus-55";
-    const motion = resolveIntentMotion(resources);
-    const intentContext = motion
+    const motion = resolveSentencePlayback(resources);
+    const motionContext = motion
       ? { gameScreenShared: resources.gameScreenShared, recentConversation: formatFireInjection(
           buffer.all().filter((entry) => !isGameScreenEntry(entry)),
           { nowMs: nowImpl(), windowMs, maxChars }
@@ -1010,12 +978,12 @@ export function createFireOrchestrator(options) {
       : null;
     // Acquiring resources and capturing a window can both outlive this Fire.
     if (motion) {
-      if (currentFire?.intentCancelled || killed) return { cancellation: "killed-inflight" };
+      if (currentFire?.cancelled || killed) return { cancellation: "killed-inflight" };
       if (disposed || !motion.isActive()) return { cancellation: "disposed" };
     }
-    const { delivery, intents } = progressivePlayback && progressiveEligible
-      ? makeDelivery(resources, motion, intentContext)
-      : { delivery: null, intents: null };
+    const { delivery, sentenceDelivery } = progressivePlayback && progressiveEligible
+      ? makeDelivery(resources, motion, motionContext)
+      : { delivery: null, sentenceDelivery: null };
     currentProgressiveDelivery = delivery;
     if (delivery) {
       progressiveProjectionOwners.set(delivery.snapshot().generationId, { buffer, fireId: currentFire?.fireId ?? null });
@@ -1023,9 +991,9 @@ export function createFireOrchestrator(options) {
     if (delivery && typeof delivery.whenSettled === "function") {
       void delivery.whenSettled().then(emitProgressiveTerminalOnce);
     }
-    const boundary = createProgressiveBoundary(delivery, intents);
+    const boundary = createProgressiveBoundary(delivery, sentenceDelivery);
     currentProgressiveBoundary = boundary;
-    if (intents) void delivery.whenSettled().then(({ status }) => {
+    if (sentenceDelivery) void delivery.whenSettled().then(({ status }) => {
       if (status !== "completed") boundary.stop();
     });
     let hasChatMaterials = false;
@@ -1056,14 +1024,14 @@ export function createFireOrchestrator(options) {
       if (askFire?.audio && typeof audioFireId === "number") {
         directAudio = prepareFireAudio(askFire.audio, () =>
           currentFire === askFire && currentFireResources === resources && getBuffer() === buffer &&
-          !killed && !disposed && !askFire.intentCancelled,
+          !killed && !disposed && !askFire.cancelled,
         (event, fields) => trace(event, { ...fields, fireId: audioFireId }), monotonicNowImpl);
       }
       let asked;
       try {
         asked = await resources.session.ask(askContent, {
           onTextDelta: (delta) => boundary.append(delta),
-          onTextDone: () => boundary.flush(),
+          onTextDone: () => boundary.flush(false),
           ...(hasChatMaterials ? { redactProviderErrors: true } : {}),
           ...(configuredServiceTier ? { serviceTier: configuredServiceTier } : {}),
           ...(visionInput ? { visionInput } : {}),
@@ -1087,14 +1055,13 @@ export function createFireOrchestrator(options) {
       taskResults?.delivered();
       // delta を出さない頭（Claude）の「LLM 最初の文字」は session が測った ttftMs を使う（fire-latency.mjs）。
       if (currentFire && asked && typeof asked === "object") currentFire.timing.noteTtft(/** @type {any} */ (asked).ttftMs);
-      // A successful terminal result owns exactly one final remainder flush. 締めの合図で済んでいれば何もしない
-      // （二重に flush しない）。合図の後に本文が続いたときだけ、その残りをここで締める。
+      // メッセージの締め後も保留していた依頼候補をここで確定する。
       boundary.flush();
       const progressive = boundary.snapshot();
       boundary.close();
-      if (currentFire) currentFire.recall.sawDelta = progressive.sawDelta;
       const deliveryOutcome = delivery ? boundary.outcome(await delivery.finish()) : null;
-      return { asked, progressive, deliveryOutcome, intentContext };
+      if (currentFire && progressive.sawDelta) currentFire.requests = progressive.blocked ? [] : progressive.requests;
+      return { asked, progressive, deliveryOutcome, motionContext };
     } catch (upstreamError) {
       // Provider errors can include submitted material or its temporary local path.
       // The ordinary Fire error projection is public, including its name and code.
@@ -1108,7 +1075,8 @@ export function createFireOrchestrator(options) {
       }
       throw error;
     } finally {
-      intents?.retire();
+      boundary.close();
+      sentenceDelivery?.retire();
       if (currentProgressiveBoundary === boundary) currentProgressiveBoundary = null;
       if (currentProgressiveDelivery === delivery) currentProgressiveDelivery = null;
     }
@@ -1122,121 +1090,37 @@ export function createFireOrchestrator(options) {
   };
 
   /**
-   * 演出イベント列を intent.envelope へ翻訳しスロット毎に送出する（**発話を止めない**・throw しない）。
-   * 各語ごとに applied/rejected を数えて onExpression で通知する。rejected（器拒否）・送出 throw・
-   * チャネル未対応はすべて onDiagnostic に握り、部分適用（一部 accepted・一部 rejected）は正常系。
-   * 戻り値は語ごとの適用サマリ（発話ありなら戻り値へ・expression-only は診断用）。
-   * @param {Array<{ word: string; args?: string; position: number }>} events
-   * @returns {Promise<Array<{ word: string; args?: string; applied: number; rejected: number }>>}
-   */
-  const applyExpressions = async (events, resources) => {
-    const ownedChannel = resources?.channel ?? channel;
-    /** @type {Array<{ word: string; args?: string; applied: number; rejected: number }>} */
-    const summaries = [];
-    for (const ev of events) {
-      const { payloads, diagnostics } = translateExpression(ev.word, ev.args, expressionIntensity);
-      for (const d of diagnostics) {
-        // 翻訳層の診断（存在しない語＝防御）。パーサが既知語のみ event 化するため通常は来ない。
-        emit(onDiagnostic, { ...d, type: `expression${capitalize(d.type)}` });
-      }
-      let applied = 0;
-      let rejected = 0;
-      const send = async (/** @type {any} */ payload) => {
-        try {
-          trace("expression.request.started", { kind: "intent.envelope", slotId: payload.slotId });
-          if (!ownedChannel || typeof ownedChannel.sendEnvelope !== "function") {
-            rejected += 1;
-            trace("expression.request.failed", { kind: "intent.envelope", slotId: payload.slotId, failure: "unsupported" });
-            emit(onDiagnostic, { type: "expressionSendError", slotId: payload.slotId, message: "channel has no sendEnvelope" });
-            return;
-          }
-          const outcome = await ownedChannel.sendEnvelope(payload);
-          if (outcome && outcome.result === "accepted") {
-            applied += 1;
-            trace("expression.request.completed", { kind: "intent.envelope", slotId: payload.slotId, result: "accepted" });
-          } else {
-            rejected += 1;
-            trace("expression.request.completed", { kind: "intent.envelope", slotId: payload.slotId, result: "rejected" });
-            emit(onDiagnostic, {
-              type: "expressionRejected",
-              slotId: payload.slotId,
-              error: outcome && outcome.error != null ? outcome.error : null
-            });
-          }
-        } catch (err) {
-          rejected += 1;
-          trace("expression.request.failed", {
-            kind: "intent.envelope",
-            slotId: payload.slotId,
-            failureName: err instanceof Error ? err.name : typeof err
-          });
-          const message = err instanceof Error ? err.message : String(err);
-          emit(onDiagnostic, { type: "expressionSendError", slotId: payload.slotId, message });
-        }
-      };
-      await Promise.all(payloads.map(send));
-      /** @type {{ word: string; args?: string; applied: number; rejected: number }} */
-      const summary = { word: ev.word, applied, rejected };
-      if (ev.args != null) summary.args = ev.args;
-      summaries.push(summary);
-      emit(onExpression, summary);
-    }
-    return summaries;
-  };
-
-  /**
-   * ask の戻りを共通処理する（パーサ→speechText/events分岐→speak→soul記録→envelope送出→戻り値組み立て）。
-   * 通常 Fire・視覚発火の両方から呼ばれる（S5: 完全共通化。通常 Fire 単体で見た分岐仕様・診断発行順序・
-   * 戻り値の形は元のインライン実装と完全に同一＝無退行）。
+   * 通常・視覚 Fire に共通の処理。返事から依頼を分け、本文を読み上げて会話行に残す。
    * @param {{ append: Function }} buffer
    * @param {any} asked  session.ask の戻り値。
    * @param {boolean} vision  onUsage に載せる区別フラグ。
    * @param {object} extra  戻り値へマージする付随情報（injectedChars/includedCount・視覚発火は vision:true も）。
    * @param {any} [progressiveDelivery] C2 settled queue outcome; null keeps legacy one-shot delivery.
    * @param {any} [resources]
-   * @param {{ recentConversation: string, gameScreenShared: boolean } | null} [intentContext] Conversation window at ask time.
+   * @param {{ recentConversation: string, gameScreenShared: boolean } | null} [motionContext] Conversation window at ask time.
    * @returns {Promise<object>}
    */
-  const processAskedReply = async (buffer, asked, vision, extra, progressiveDelivery = null, resources = currentFireResources, intentContext = null) => {
+  const processAskedReply = async (buffer, asked, vision, extra, progressiveDelivery = null, resources = currentFireResources, motionContext = null) => {
     // usage 計器（wave 計画 §2 裁定 2・blocking）: 通常 Fire・視覚発火の両方で通知する。
     if (asked && asked.usage != null) {
       emit(onUsage, { usage: asked.usage, vision });
     }
     const replyText = asked && typeof asked.replyText === "string" ? asked.replyText : "";
 
-    // パーサ: replyText → speechText（読み上げ・会話ログ）+ 演出イベント列 + 診断。
-    const parsed = parseExpressionTags(replyText);
-    const speechText = parsed.speechText;
-    // 体なし（stream-restructure.md §4）: 表情タグは speechText から剥がした上で捨てる（器へ送らない・数えない・
-    // 診断も出さない）。未知タグ・壊れタグの診断は返事の形の知らせなので、体の有無に関わらず今どおり出す。
-    const bodyless = isBodyless(resources);
-    const droppedExpressionCount = bodyless ? parsed.events.length : 0;
-    const events = bodyless ? [] : parsed.events;
-    // 思い出しの目印（一括の読み上げの拾い場所）。渡すのは fire() が結果を返す直前。
-    if (currentFire) currentFire.recall.final = [
-      ...parsed.recalls,
-      ...(parsed.localTasks ?? []).map((task) => ({ ...task, local: true }))
-    ].sort((a, b) => a.position - b.position);
+    const { speechText, requests } = parseConversationReply(replyText);
+    if (currentFire) currentFire.requests ??= requests;
     trace("llm.response.parsed", {
       modelOutputChars: replyText.length,
       speechChars: speechText.length,
-      expressionCount: events.length,
-      ...(bodyless ? { bodyless: true, droppedExpressionCount } : {})
+      ...(isBodyless(resources) ? { bodyless: true } : {})
     });
-    // 未知タグ・壊れタグ診断は expression 接頭辞で onDiagnostic へ（声にも演出にも出さない）。
-    for (const d of parsed.diagnostics) {
-      emit(onDiagnostic, { ...d, type: `expression${capitalize(d.type)}` });
-    }
-    // S8: in-flight キル検査（ask を撃った後にキルされたケース）。speak せず・soul 追記せず・演出も
-    // 適用せず畳む。診断は破棄した「事実」のみ（type だけ）——speechText 本文はどこにも載せない（秘匿）。
-    if (killed || (currentFire?.intentCancelled && resolveIntentMotion(resources))) {
+    // 生成中のキルは復帰後もこの返事を破棄する。
+    if (killed || currentFire?.cancelled) {
       emit(onDiagnostic, { type: "killDiscarded" });
-      if (currentFire) currentFire.recall.discard = true;
       return { fired: false, reason: "killed-inflight", ...extra };
     }
-    const replyMotion = resolveIntentMotion(resources);
-    if (replyMotion && (disposed || (!progressiveDelivery && !replyMotion.isActive()))) {
-      if (currentFire) currentFire.recall.discard = true;
+    const replyMotion = resolveSentencePlayback(resources);
+    if (disposed || (replyMotion && !progressiveDelivery && !replyMotion.isActive())) {
       return { fired: false, reason: "disposed", ...extra };
     }
 
@@ -1246,7 +1130,6 @@ export function createFireOrchestrator(options) {
     // ゆえ空の speechText（この後の hasSpeech 判定より前）はここを素通りする。
     if (containsNgWord(speechText)) {
       // 没にした返事の目印も渡さない（返事を丸ごと捨てる）。
-      if (currentFire) currentFire.recall.discard = true;
       if (progressiveDelivery && progressiveDelivery.completedSentenceCount > 0) {
         emit(onDiagnostic, { type: "ngBlocked" });
         return {
@@ -1265,16 +1148,12 @@ export function createFireOrchestrator(options) {
     }
 
     const hasSpeech = replyMotion ? speechText.trim().length > 0 : speechText.length > 0;
-    const hasEvents = events.length > 0;
-
-    let earlyExpressions = null;
     // Full-result replies use the same sentence jobs as streamed replies.
     const fullMotion = replyMotion && hasSpeech && (!progressiveDelivery || progressiveDelivery.status === "completed") &&
       !(progressiveDelivery?.enqueuedSentenceCount > 0);
     if (fullMotion) {
-      earlyExpressions = hasEvents ? applyExpressions(events, resources) : Promise.resolve([]);
-      const { delivery, intents } = makeDelivery(resources, replyMotion, intentContext);
-      const boundary = createProgressiveBoundary(delivery, intents);
+      const { delivery, sentenceDelivery } = makeDelivery(resources, replyMotion, motionContext);
+      const boundary = createProgressiveBoundary(delivery, sentenceDelivery);
       currentProgressiveDelivery = delivery;
       currentProgressiveBoundary = boundary;
       progressiveProjectionOwners.set(delivery.snapshot().generationId, { buffer, fireId: currentFire?.fireId ?? null });
@@ -1290,7 +1169,7 @@ export function createFireOrchestrator(options) {
         emitProgressiveTerminalOnce(await delivery.finish());
         throw error;
       } finally {
-        intents.retire();
+        sentenceDelivery.retire();
         currentProgressiveBoundary = null;
         currentProgressiveDelivery = null;
       }
@@ -1322,8 +1201,9 @@ export function createFireOrchestrator(options) {
       };
     }
     const hasProgressiveAudio = progressiveDelivery && progressiveDelivery.enqueuedSentenceCount > 0;
-    const deliveredText = progressiveDelivery?.intentSpeechText ?? progressiveDelivery?.playedText;
+    const deliveredText = progressiveDelivery?.sentenceQueueText ?? progressiveDelivery?.playedText;
     if (hasProgressiveAudio && deliveredText !== speechText) {
+      if (currentFire) currentFire.requests = null;
       throw withDiagnostic(
         new Error(
           `progressive delivery/final speech mismatch (${deliveredText.length} != ${speechText.length}).`
@@ -1333,25 +1213,14 @@ export function createFireOrchestrator(options) {
       );
     }
 
-    // 体なしで表情タグだけの返事: 捨てたタグのほかに何も無い。体があれば表情だけを出す回なので、空の返事
-    // （fireEmptyReply）とは数えず、表情を出さなかった expression-only として静かに畳む（診断を出さない）。
-    if (!hasSpeech && droppedExpressionCount > 0) {
-      return { fired: false, reason: "expression-only", expressed: false, expressions: [], ...extra };
-    }
-
-    // 発話も演出も無い（空応答 / 未知タグのみ）→ 既存 fireEmptyReply 経路。
-    if (!hasSpeech && !hasEvents) {
+    if (!hasSpeech) {
       emit(onDiagnostic, { type: "fireEmptyReply" });
       return { fired: false, reason: "empty-reply" };
     }
 
     if (hasProgressiveAudio) {
-      const expressions = earlyExpressions ? await earlyExpressions : hasEvents ? await applyExpressions(events, resources) : [];
-      if (!hasSpeech) {
-        return { fired: false, reason: "expression-only", expressed: true, expressions, ...extra };
-      }
       // Every queued sentence has reached matching ENDED. Commit the final
-      // tag-free answer once; sentence audio was already delivered by C2.
+      // spoken answer once; sentence audio was already delivered by C2.
       const appended = buffer.append({ startMs: 0, endMs: 0, text: speechText, speaker: "soul", ...soulSpeakerFields() });
       if (appended && appended.appended && appended.entry) {
         const latencyMs = asked && typeof asked.elapsedMs === "number" ? asked.elapsedMs : null;
@@ -1360,21 +1229,12 @@ export function createFireOrchestrator(options) {
       return {
         fired: true,
         replyText: speechText,
-        expressions,
         progressive: progressivePublicState(progressiveDelivery),
         ...extra
       };
     }
 
-    // speaking → 演出（発話開始と同時に一括送出・speak と独立に走る・throw しない）。
     setState("speaking");
-    const expressionPromise = hasEvents ? applyExpressions(events, resources) : Promise.resolve([]);
-
-    // 発話なし・演出のみ（タグのみ応答）→ speak せず soul 追記せず envelope だけ実行。
-    if (!hasSpeech) {
-      const expressions = await expressionPromise;
-      return { fired: false, reason: "expression-only", expressed: true, expressions, ...extra };
-    }
 
     // 発話あり → 口 + 声（speechText のみ）。鳴らし始める前の失敗（合成・器の拒否・送信失敗）は
     // speakImpl が投げ、呼び出し元の catch（fireError）へ。遅延の「声」の終わりは STARTED
@@ -1387,8 +1247,8 @@ export function createFireOrchestrator(options) {
       generationId: `fire-${++nextProgressiveGeneration}`,
       releaseMouth: streamReleaseMouth(resources),
       onTrace: (event, fields) => trace(event, fields),
-      ...(resolveIntentMotion(resources) ? {
-        onPlaybackStarted: () => { void resources.speechIntentMotion.releaseCurrent(); }
+      ...(resolveSentencePlayback(resources) ? {
+        onPlaybackStarted: () => { void resources.speechSentencePlayback.releaseCurrent(); }
       } : {}),
       nowImpl,
       setTimeoutImpl,
@@ -1450,21 +1310,18 @@ export function createFireOrchestrator(options) {
 
     // dispose 中断: soul 追記せず畳む（詰まりを残さない）。
     if (completion.disposed) {
-      await expressionPromise;
       return { fired: false, reason: "disposed", ...extra };
     }
 
     if (completion.interrupted) {
       // barge-in 中断: soul 追記（接頭辞 + 中断注記）と bargeIn 診断は interrupt() が済ませている。
       // ここでは二重 append しない（append-only 維持・1 発話 = soul 1 エントリ）。
-      const expressions = await expressionPromise;
       return {
         fired: true,
         interrupted: true,
         replyText: completion.prefix ?? "",
         charsSpoken: completion.charsSpoken ?? 0,
         elapsedMs: completion.elapsedMs ?? 0,
-        expressions,
         ...extra
       };
     }
@@ -1488,17 +1345,14 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
           totalChars: speechText.length,
           terminalCause: completion.cause ?? null
         });
-        const expressions = await expressionPromise;
         return {
           fired: false,
           reason: "speech-playback-failed",
           charsSpoken: partial.charsSpoken,
           elapsedMs: partial.elapsedMs,
-          expressions,
           ...extra
         };
       }
-      await expressionPromise;
       throw withDiagnostic(
         completion.error instanceof Error
           ? completion.error
@@ -1520,8 +1374,7 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
       emit(onSoulTranscript, { ...withFireId(appended.entry), latencyMs });
     }
 
-    const expressions = await expressionPromise;
-    return { fired: true, replyText: speechText, expressions, ...extra };
+    return { fired: true, replyText: speechText, ...extra };
   };
 
   /**
@@ -1658,8 +1511,8 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
    */
   const kill = async (atMs) => {
     killed = true;
-    if (currentFire) currentFire.intentCancelled = true;
-    void lastIntentMotion?.releaseCurrent();
+    if (currentFire) currentFire.cancelled = true;
+    void lastSentencePlayback?.releaseCurrent();
     const progressive = currentProgressiveDelivery;
     if (progressive) {
       const before = progressive.snapshot();
@@ -1727,13 +1580,13 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
       { type: "text", text: instructionText }
     ];
 
-    // 以降は従来経路と完全共通（パーサ→speak→soul記録→演出）。
+    // 以降は通常の発火と同じ処理。
     const askStartedAt = performance.now();
     trace("llm.ask.started", { vision: true, injectedChars, includedCount });
     let asked;
     let progressive;
     let deliveryOutcome;
-    let intentContext;
+    let motionContext;
     let visionDelivered = true;
     const reportDispatch = (included) => {
       visionDelivered = included;
@@ -1761,7 +1614,7 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
         if (!guard) reportDispatch(true);
       }, guard);
       if (attempt.cancellation) return cancelledFire(attempt.cancellation);
-      ({ asked, progressive, deliveryOutcome, intentContext } = attempt);
+      ({ asked, progressive, deliveryOutcome, motionContext } = attempt);
     } catch (error) {
       throw withDiagnostic(error, "llm_ask_failed", "llm.ask");
     }
@@ -1783,7 +1636,7 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
       { injectedChars, includedCount, vision: visionDelivered },
       progressive.sawDelta ? deliveryOutcome : null,
       resources,
-      intentContext
+      motionContext
     );
     trace("fire.completed", { fired: result.fired === true, reason: result.reason ?? null });
     return result;
@@ -1844,11 +1697,11 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
       let asked;
       let progressive;
       let deliveryOutcome;
-      let intentContext;
+      let motionContext;
       try {
         const attempt = await askIncrementally(injectedText, resources, buffer, () => emitAsk(injection, false));
         if (attempt.cancellation) return cancelledFire(attempt.cancellation);
-        ({ asked, progressive, deliveryOutcome, intentContext } = attempt);
+        ({ asked, progressive, deliveryOutcome, motionContext } = attempt);
       } catch (error) {
         throw withDiagnostic(error, "llm_ask_failed", "llm.ask");
       }
@@ -1870,7 +1723,7 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
         { injectedChars, includedCount },
         progressive.sawDelta ? deliveryOutcome : null,
         resources,
-        intentContext
+        motionContext
       );
       trace("fire.completed", { fired: result.fired === true, reason: result.reason ?? null });
       return result;
@@ -2022,20 +1875,19 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
   };
 
   /**
-   * この発火の返事の中の思い出しの目印を渡す。逐次の読み上げ（delta を受けた）なら逐次の部品が読んだもの、
-   * そうでなければ最後の parser の結果。ask が返らなかった・キル・NG・dispose の返事は渡さない。
+   * 返事が確定したら一度だけ担当へ渡す。音声だけの障害で生成済みの依頼を取り消さない。
    * @param {NonNullable<typeof currentFire>} fire  @param {any} result
    */
   const emitControlRequests = (fire, result) => {
-    const recall = fire.recall;
-    if (recall.final === null || recall.discard || disposed || killed) return;
-    if (result && (result.reason === "disposed" || result.reason === "killed-inflight" || result.reason === "ng-blocked")) return;
-    const found = recall.sawDelta ? recall.streamed : recall.final;
-    const requests = found.filter((r) => typeof r.request === "string" && r.request.length > 0);
-    if (requests.length === 0) return;
-    const recallCount = requests.filter(({ local }) => !local).length;
+    const requests = fire.requests;
+    if (!requests?.length || disposed || killed || fire.cancelled || result?.interrupted) return;
+    if (["disposed", "killed-inflight", "ng-blocked", "barge-in"].includes(result?.reason)) return;
+    const recallCount = requests.filter(({ word }) => word === RECALL_WORD).length;
     if (recallCount) trace("recall.requested", { count: recallCount });
-    for (const r of requests) emit(r.local ? options.onLocalTaskRequest : onRecallRequest, { request: r.request, fireId: fire.fireId ?? null });
+    for (const { word, request } of requests) {
+      if (disposed || killed || fire.cancelled) break;
+      emit(word === LOCAL_TASK_WORD ? options.onLocalTaskRequest : onRecallRequest, { request, fireId: fire.fireId });
+    }
   };
 
   /** 黙って渡す前置きの上限（古い方から捨てる）。 */
@@ -2083,7 +1935,7 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
         cause,
         vision: false,
         body: defaultBody,
-        intentCancelled: false,
+        cancelled: false,
         audio: options.getDirectAudioInput || options.getWindowAudioInput
           ? acquireFireAudio(
               options.getDirectAudioInput ? () => options.getDirectAudioInput(buffer) : undefined,
@@ -2093,12 +1945,7 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
         latencyEmitted: false,
         /** @type {string | null} その返事の turn/start に送った速さの段（Codex の頭・onTurnStarted で知る）。 */
         serviceTier: /** @type {string | null} */ (null),
-        recall: {
-          sawDelta: false,
-          streamed: /** @type {Array<{ request: string }>} */ ([]),
-          final: /** @type {Array<{ request: string }> | null} */ (null),
-          discard: false
-        }
+        requests: null
       };
       currentFire = fire;
       // コメント反応: この 1 発だけの内部指示（空・非文字列は無し = 従来と同じ ask）。
@@ -2122,9 +1969,9 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
           // 3./4. 通常 Fire（画像なし）: 元インライン実装をコア関数へ抽出（挙動不変）。
           result = await fireNormalCore(buffer, { alreadyAccepted: false });
         }
-        // 声が鳴らないまま終わった返事（空・NG・キル・失敗・表情だけ）も、ask した回は遅延を 1 回通知する。
+        // 声が鳴らないまま終わった返事も、ask した回は遅延を 1 回通知する。
         emitLatencyOnce(!!(result && result.fired === true));
-        // 思い出しの目印: 返事が終わったあと（状態は idle に戻っている）に、頼みごとごとに結線層へ渡す。
+        // 返事が終わった後、会話の場が同じなら各担当に依頼を渡す。
         if (options.canRequestRecall?.(buffer) !== false) emitControlRequests(fire, result);
         // 受理した発火の戻り値には番号を載せる（結線層の selfFire 結果と結ぶ）。
         return fire.fireId != null && result && typeof result === "object" ? { ...result, fireId: fire.fireId } : result;
@@ -2174,7 +2021,7 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
     /** 畳む（以後の fire を拒否）。session/channel/player は所有しない = ここでは畳まない。 */
     dispose() {
       disposed = true;
-      void lastIntentMotion?.releaseCurrent();
+      void lastSentencePlayback?.releaseCurrent();
       if (currentProgressiveDelivery?.dispose()) currentProgressiveBoundary?.stop();
       // 発話再生中に畳まれたら、await 中の processAskedReply を安全に解放する（詰まりを残さない）。
       // 鳴っている一括の読み上げは止める（SpeechStreamer が player.stop → 口の release）。
@@ -2190,16 +2037,6 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
       }
     }
   };
-}
-
-/**
- * 診断 type を expression 接頭辞に整える（"unknownTag" → "UnknownTag"）。
- * @param {string} s
- * @returns {string}
- */
-function capitalize(s) {
-  if (typeof s !== "string" || s.length === 0) return "";
-  return s[0].toUpperCase() + s.slice(1);
 }
 
 /** Keep public Fire results content-free while C3 receives the full internal outcome hook. */

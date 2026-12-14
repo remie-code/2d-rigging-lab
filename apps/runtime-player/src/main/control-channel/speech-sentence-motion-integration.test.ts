@@ -19,7 +19,7 @@ import { deriveStagePresenceStageMotionSettings } from "../presence/stage-presen
 import { RuntimePlayerStageMotionRuntime } from "../stage-motion/stage-motion-runtime";
 import { runtimePlayerDefaultStageMotionSettings } from "../window-state/window-state-stage-motion-settings";
 
-const driverPath = fileURLToPath(new URL("../../../../soul/agent/src/test-support/speech-intent-motion-driver.mjs", import.meta.url));
+const driverPath = fileURLToPath(new URL("../../../../soul/agent/src/test-support/speech-sentence-motion-driver.mjs", import.meta.url));
 
 function slot(slotId: RuntimePlayerMappingSlotId, min: number, max: number): RuntimePlayerMappingSlot {
   return {
@@ -40,8 +40,7 @@ const slots: RuntimePlayerMappingSlot[] = [
 function section(sectionId: string, generation: number, sectionIndex: number) {
   return {
     sceneId: "fixture-scene", utteranceId: "fixture-utterance-" + generation,
-    generation, sectionId, sectionIndex, intent: "intent " + sectionId,
-    text: "本文 " + sectionId, context: [{ speaker: "partner", text: "直前の文脈" }]
+    generation, sectionId, sectionIndex, kind: "sentence", text: "本文 " + sectionId + "。"
   };
 }
 
@@ -57,13 +56,13 @@ function reply(child: ChildProcess): Promise<unknown> {
   });
 }
 
-it("composes Soul motion, expression and speech through the live WebSocket and frame heart", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "speech-intent-none-"));
+it("composes Soul sentence motion, external envelopes and speech through the live WebSocket and frame heart", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "speech-sentence-records-"));
   const children: ChildProcess[] = [];
   let now = 10000;
   let onTick: (() => void) | undefined;
   let frame: RuntimePlayerLiveParameterFrame | undefined;
-  const assetProfile = await mkdtemp(join(tmpdir(), "speech-intent-assets-"));
+  const assetProfile = await mkdtemp(join(tmpdir(), "speech-sentence-assets-"));
   await cp(new URL("../../../assets/speech-motions", import.meta.url), join(assetProfile, "speech-motions"), { recursive: true });
   const speechMotionSnapshot = await loadSpeechMotionSnapshot(assetProfile, () => {});
   function authored(id: string, target: string, channel: string, elapsed: number) {
@@ -160,14 +159,14 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     expect(heart.getLatestStageMotionSignal().stageYOffsetPx).toBe(0);
 
     await drive("prepare", { section: section("late", 1, 0) });
-    expect(await drive("start", { id: "late" })).toEqual({ kind: "accepted" });
+    expect(await drive("start", { id: "late" })).toBe(true);
     expect(await drive("mouth")).toEqual(["accepted", "accepted", "accepted"]);
     expect(tick(110)["mouth-open"]).toBeGreaterThan(0);
     expect(tick().param_face_angle_x).toBeCloseTo(3);
 
     await drive("prepare", { section: section("ask", 1, 1) });
     await drive("start", { id: "ask" });
-    await drive("expression");
+    await drive("envelopes");
     expect(await drive("decide", { id: "ask", choice: "ask" })).toMatchObject({ kind: "selected", performanceId: "ask" });
     expect(await drive("result", { id: "ask" })).toEqual({ kind: "accepted" });
     expect(await drive("decide", { id: "late", choice: "receive" })).toMatchObject({ kind: "selected", performanceId: "receive" });
@@ -191,22 +190,25 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     expect(tick(600).param_face_angle_x).toBeCloseTo(askAt(4100));
 
     const none = section("none", 1, 2);
-    const { text } = none;
     await drive("prepare", { section: none });
     await drive("start", { id: "none" });
     expect(tick().param_face_angle_x).toBeCloseTo(askAt(4100));
     expect(await drive("decide", { id: "none", choice: "none", attention: "unknown" }))
       .toMatchObject({ kind: "unsupported", reason: "unsupported-performance" });
     expect(await readdir(directory)).toHaveLength(0);
-    expect(await drive("finalize", { id: "none", text })).toMatchObject({ kind: "saved" });
+    expect(await drive("finalize", { id: "none" })).toMatchObject({ kind: "saved" });
     expect(await drive("result", { id: "none" })).toMatchObject({ kind: "no-motion", reason: "unsupported-performance" });
+    // An unsupported sentence sends no begin. Explicit Channel begin still releases the previous clip.
+    expect(await drive("send", { request: { op: "begin", generation: 1, sectionIndex: 2 } }))
+      .toMatchObject({ result: "accepted" });
     expect(tick(200).param_face_angle_x).toBeCloseTo((askAt(4100) + 3) / 2);
     expect(tick(200).param_face_angle_x).toBeCloseTo(3);
     const files = (await readdir(directory)).filter((name) => name.endsWith(".json"));
     expect(files).toHaveLength(1);
     expect(JSON.parse(await readFile(join(directory, files[0]!), "utf8"))).toMatchObject({
-      ...none, version: 3, result: "unsupported", playbackState: "playing",
-      reason: "unsupported-performance", performanceId: "none", attentionTargetId: "unknown"
+      ...none, version: 2, finalPlaybackState: "playing", decisionInput: { sentence: none.text },
+      decision: { kind: "unsupported", reason: "unsupported-performance", performanceId: "none", attentionTargetId: "unknown" },
+      motionPlayback: { result: "no-motion", requests: [] }
     });
 
     await drive("prepare", { section: section("interrupted", 2, 0) });
@@ -216,6 +218,9 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     await drive("start", { id: "new-generation" });
     await drive("decide", { id: "interrupted", choice: "ask" });
     expect(await drive("result", { id: "interrupted" })).toEqual({ kind: "skipped" });
+    // Establish a newer Player generation before injecting stale wire requests.
+    expect(await drive("send", { request: { op: "begin", generation: 3, sectionIndex: 0 } }))
+      .toMatchObject({ result: "accepted" });
     await drive("send", { request: { op: "begin", generation: 2, sectionIndex: 20 } });
     await drive("send", { request: { op: "play", generation: 2, sectionIndex: 20, performanceId: "ask", attentionTargetId: "partner" } });
     expect(tick(1000).param_face_angle_x).toBeCloseTo(3);
@@ -233,6 +238,10 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     expect(tick().param_face_angle_x).toBeCloseTo(authored("interest", "partner", "param_face_angle_x", 1150));
     expect(tick(400).param_face_angle_x).toBeCloseTo(3);
 
+    async function stored(response: unknown) {
+      expect(response).toMatchObject({ kind: "saved" });
+      return JSON.parse(await readFile((response as { path: string }).path, "utf8"));
+    }
     const next = await connect();
     await next("prepare", { section: section("receive", 0, 0) });
     await next("start", { id: "receive" });
@@ -247,7 +256,10 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
       const decision = reason === "refusal" ? { choice: "ask", attention: "refusal" } : { choice: "network" };
       expect(await next("decide", { id: reason, ...decision })).toMatchObject({ kind: "failure", reason });
       expect(await next("result", { id: reason })).toMatchObject({ kind: "failure", source: "decision", reason });
-      expect(await next("finalize", { id: reason, text: failed.text })).toBeNull();
+      expect(await stored(await next("finalize", { id: reason }))).toMatchObject({
+        version: 2, ...failed, decision: { kind: "error", reason },
+        motionPlayback: { result: "failure", reason, requests: [] }
+      });
     }
     parameters = parameters.filter(({ parameterId }) => parameterId !== "param_face_angle_y");
     const mismatch = section("mismatch", 0, 3);
@@ -258,8 +270,11 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     expect(await next("result", { id: "mismatch" })).toMatchObject({
       kind: "failure", source: "channel-reply", op: "play", reason: "motionModelMismatch"
     });
-    expect(await next("finalize", { id: "mismatch", text: mismatch.text })).toBeNull();
-    expect((await readdir(directory)).filter((name) => name.endsWith(".json"))).toEqual(files);
+    expect(await stored(await next("finalize", { id: "mismatch" }))).toMatchObject({
+      version: 2, ...mismatch, decision: { kind: "selected" },
+      motionPlayback: { result: "failure", reason: "motionModelMismatch",
+        requests: [{ op: "begin", status: "accepted" }, { op: "play", status: "rejected" }] }
+    });
 
     const unsupportedPairs = [
       { attention: "unknown", reason: "unknown-attention-target" },
@@ -273,13 +288,10 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
         .toMatchObject({ kind: "unsupported", reason, performanceId: "ask", attentionTargetId: attention });
       expect(await next("result", { id: attention })).toEqual({ kind: "no-motion", reason });
       await next("finish", { id: attention });
-      const saved = await next("finalize", { id: attention, text: unsupported.text }) as { kind: string; path: string };
-      expect(saved.kind).toBe("saved");
-      expect(JSON.parse(await readFile(saved.path, "utf8"))).toMatchObject({
-        version: 3, result: "unsupported", reason, performanceId: "ask", attentionTargetId: attention,
-        finalPlaybackState: "ended"
+      expect(await stored(await next("finalize", { id: attention }))).toMatchObject({
+        version: 2, ...unsupported, decision: { kind: "unsupported", reason, performanceId: "ask", attentionTargetId: attention },
+        motionPlayback: { result: "no-motion", requests: [] }, finalPlaybackState: "ended"
       });
-      files.push(...(await readdir(directory)).filter((name) => name.endsWith(".json") && !files.includes(name)));
     }
 
     parameters = mappingTargets();
@@ -288,10 +300,10 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     // Real Fire, streaming queue, Control Channel, and frame composition with an emulated audio sink.
     const first = "料理が効いてるね。";
     const second = "お、今の一撃…！";
-    const unsupported = "対応がない文。";
+    const unsupported = "<smile>対応がない文。";
     const interrupted = "中断した文。";
     const queued = "未開始の文。";
-    const streamedReply = first + second + "<smile>" + unsupported + interrupted + queued;
+    const streamedReply = first + second + unsupported + interrupted + queued;
     const input = (sentence: string) => next("decisionInput", { sentence });
     const decide = (sentence: string, choice: string, attention = "partner") =>
       next("fireDecide", { sentence, choice, attention });
@@ -303,10 +315,9 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
       next("fireTrace", { event: "intent.motion.reply", fields: { sectionIndex } });
     const record = (generation: number, sectionIndex: number) =>
       next("fireTrace", { event: "intent.recording.completed", fields: { generation, sectionIndex } });
-    const newLogDirectory = join(directory, "all-sections");
-    const readRecords = async () => Promise.all((await readdir(newLogDirectory))
+    const readRecords = async () => Promise.all((await readdir(directory))
       .filter((name) => name.endsWith(".json"))
-      .map(async (name) => JSON.parse(await readFile(join(newLogDirectory, name), "utf8"))));
+      .map(async (name) => JSON.parse(await readFile(join(directory, name), "utf8"))));
 
     expect(await next("fireStart")).not.toContain("<intent");
     await next("fireDelta", { text: "料理が" });
@@ -320,7 +331,7 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     expect(await input(second)).toMatchObject({ sentence: second, precedingSentences: [first] });
     const firstId = await job();
     await event("started", firstId);
-    await next("expression");
+    await next("envelopes");
     expect(tick(180)["mouth-open"]).toBeGreaterThan(0);
     expect(tick().param_face_angle_x).toBeCloseTo(3);
     await event("ended", firstId);
@@ -333,12 +344,13 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     expect(await traceMotion(0)).toMatchObject({ kind: "skipped", playbackId: firstId });
     expect(tick().param_face_angle_x).toBeCloseTo(askAt(1000));
     await event("ended", secondId);
-    await next("expression");
+    await next("envelopes");
     expect(tick(200).param_face_angle_x).toBeCloseTo(askAt(1200));
 
-    await next("fireDelta", { text: "<smile>" + unsupported + interrupted + queued });
+    await next("fireDelta", { text: unsupported + interrupted + queued });
+    expect(await input(unsupported)).toMatchObject({ sentence: unsupported, precedingSentences: [first, second] });
     const noneId = await job();
-    await event("started", noneId);
+    expect(await event("started", noneId)).toContain(unsupported);
     await decide(unsupported, "ask", "unknown");
     expect(await traceMotion(2)).toMatchObject({ kind: "no-motion", reason: "unknown-attention-target" });
     await event("ended", noneId);
@@ -351,7 +363,7 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     const killY = authored("brief-relief", "partner", "stageY", 1510);
     expect(heart.getLatestStageMotionSignal().stageYOffsetPx).toBeCloseTo(killY);
     expect(await next("fireKill")).toMatchObject({ killed: true, severed: true });
-    await next("expression");
+    await next("envelopes");
     expect(tick(200).param_body_angle_z).toBeCloseTo(beforeKill.param_body_angle_z! / 2);
     expect(heart.getLatestStageMotionSignal().stageYOffsetPx).toBeCloseTo(killY / 2);
     await decide(queued, "brief-relief");
@@ -361,7 +373,7 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     for (let index = 0; index < 5; index += 1) {
       expect(await record(1, index)).toMatchObject({ kind: "saved" });
     }
-    const records = (await readRecords()).filter((entry) => entry.generation === 1 && entry.kind === "sentence");
+    const records = (await readRecords()).filter((entry) => entry.generation === 1 && entry.utteranceId === "fire-1");
     expect(records).toHaveLength(5);
     expect(records.find((entry) => entry.text === first)).toMatchObject({
       version: 2, decision: { kind: "selected" },
@@ -394,7 +406,7 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     const batchFirstId = await job();
     expect(await input(batchSecond)).toMatchObject({ sentence: batchSecond, precedingSentences: [batchFirst] });
     await event("started", batchFirstId);
-    await next("expression");
+    await next("envelopes");
     expect(tick(180)["mouth-open"]).toBeGreaterThan(0);
     await decide(batchFirst, "brief-relief", "unknown");
     expect(await traceMotion(0)).toMatchObject({ kind: "accepted", playbackId: batchFirstId });
@@ -454,7 +466,7 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     expect(beforeBarge.param_eyeball_y).toBeCloseTo(authored("brief-relief", "viewers", "param_eyeball_y", 1560));
     expect(heart.getLatestStageMotionSignal().stageYOffsetPx).toBeCloseTo(authored("brief-relief", "viewers", "stageY", 1560));
     expect(await next("fireInterrupt")).toMatchObject({ interrupted: true });
-    await next("expression");
+    await next("envelopes");
     expect(tick(200).param_eyeball_y).toBeCloseTo(beforeBarge.param_eyeball_y! / 2);
     expect(heart.getLatestStageMotionSignal().stageYOffsetPx).toBeCloseTo(authored("brief-relief", "viewers", "stageY", 1560) / 2);
     expect(tick(200).param_eyeball_y ?? 0).toBe(0);
@@ -488,7 +500,7 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
     await next("start", { id: "after-disconnect" });
     await next("close");
     const replacement = await connect();
-    await replacement("expression");
+    await replacement("envelopes");
     await next("decide", { id: "after-disconnect", choice: "brief-relief", attention: "viewers" });
     expect(await next("result", { id: "after-disconnect" })).toEqual({ kind: "skipped" });
     expect(tick(1180).param_face_angle_y ?? 0).toBe(0);
@@ -517,7 +529,7 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
       expect(tick()).toMatchObject({ ...fixed, param_eyeball_x: attention === "partner" ? baseline.param_eyeball_x : 0 });
       tick(1350);
       await replacement("mouth");
-      await replacement("expression");
+      await replacement("envelopes");
       const combinedLaugh = tick(130);
       expect(combinedLaugh).toMatchObject(fixed);
       expect(combinedLaugh.param_shared_laughter).toBeCloseTo(authored("shared-laughter", attention, "param_shared_laughter", 1480));
@@ -563,10 +575,10 @@ it("composes Soul motion, expression and speech through the live WebSocket and f
         expect(decision).toMatchObject({ kind: "unsupported", reason: "unproduced-pair" });
         expect(await replacement("result", { id })).toEqual({ kind: "no-motion", reason: "unproduced-pair" });
         await replacement("finish", { id });
-        const saved = await replacement("finalize", { id, text: current.text }) as { kind: string; path: string };
-        expect(saved.kind).toBe("saved");
-        expect(JSON.parse(await readFile(saved.path, "utf8"))).toMatchObject({
-          reason: "unproduced-pair", performanceId: "startled-recoil", attentionTargetId: "partner"
+        expect(await stored(await replacement("finalize", { id }))).toMatchObject({
+          version: 2, ...current,
+          decision: { kind: "unsupported", reason: "unproduced-pair", performanceId: "startled-recoil", attentionTargetId: "partner" },
+          motionPlayback: { result: "no-motion", requests: [] }
         });
         expect(tick()).not.toHaveProperty("param_startled");
         continue;

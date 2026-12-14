@@ -22,7 +22,7 @@
  *    パネル（discord-panel.mjs・接続 / しゃべり方 / 見る窓）。下の帯の同じ置き場の 2 回押しは「通話を終える」（場を閉じる道のまま）。
  *    配信の場は今のままコメントの列。左の「会話」は変えない。
  *
- * SSE 購読: SSE_EVENT_NAMES（既存 13 本 + 1 回目で足した fireAsk / latency / quota / warnings の 4 本）。
+ * SSE 購読: SSE_EVENT_NAMES。
  * 観測フィード（ログのタブ）は rows.mjs の feedAfterSseEvent、会話とコメントは glanceAfterSseEvent、非タイムライン効果
  * （state 適用・discarded と上の帯の咳の札・soul・fire-note・usage・chatStatus・quota・warnings）は applyNonFeedSseEvent。
  * 初期化: GET /api/state → 履歴復元（フィードと会話・推論の範囲と遅延は復元しない）→ applyState → SSE 購読。
@@ -63,14 +63,13 @@ import { DiscordPanel } from "./discord-panel.mjs";
 import { emptyCoughChip, coughChipAfterDiscard } from "../view-logic/cough-chip.mjs";
 
 /**
- * 購読する SSE イベントの全リスト（既存 13 本 + 操縦席の作り直し 1 回目で足した 4 本・データの形 §1）。
+ * 購読する SSE イベントの全リスト。
  * **このリストが移植漏れゼロの機械的な固定点**（fixture が本数と名前を固定する）。
  */
 export const SSE_EVENT_NAMES = [
   "state", //          snapshot の適用
   "vad", //            speaking 行の出現/消滅（ログ）
   "transcript", //     転写行（ログ）・会話（you/soul）・コメント（viewer）
-  "expression", //     演出行（ログ）
   "discard", //        カウンタ + ゴースト行（ログ）
   "diagnostic", //     bargeIn 分流 + ゴースト行（ログ）
   "soul", //           soul 状態（状態のピル・手動の発火の disable）

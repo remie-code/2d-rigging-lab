@@ -55,7 +55,7 @@ const NORMALIZED_NG_WORDS = Object.freeze(NG_WORDS.map((w) => normalizeNfkc(w)))
 
 /**
  * `text` に NG 語が含まれるか判定する（NFKC 正規化 + 部分一致の素朴形）。
- * 空文字/非文字列は false を返す（防御的・expression-only や空応答はこの検査を素通りする）。
+ * 空文字/非文字列は false を返す（防御的・空応答はこの検査を素通りする）。
  * @param {unknown} text
  * @returns {boolean}
  */
