@@ -4,6 +4,8 @@
 
 ## Files
 
+[Phase 4　通常環境への移行](player-stage-phase4-plan.md) から [検証記録](../reviews/player-stage-phase4/_map.md) へ。
+
 [Phase 3　配信枠と3Dの統合](player-stage-phase3-plan.md) から [検証記録](../reviews/player-stage-phase3/_map.md) へ。
 
 [Phase 2　Stageと2Dの再構成](player-stage-phase2-plan.md) から [検証記録](../reviews/player-stage-phase2/_map.md) へ。

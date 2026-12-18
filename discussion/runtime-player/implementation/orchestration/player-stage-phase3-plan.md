@@ -2,7 +2,7 @@
 
 [決定事項](../../architecture/stage-phase3-decisions.md)・[全体計画](player-stage-roadmap.md)・[比較図](../../architecture/player-comparison/index.html)・[進捗とレビュー](../reviews/player-stage-phase3/_map.md)。
 
-**実施状況**　Wave 0〜5の実装と隔離検証が完了。[試用版の操作](../reviews/player-stage-phase3/w5-quickstart.md)と[性能の実測](../reviews/player-stage-phase3/w5-f.md)を参照。通常版UnityとOBSでの本人確認は残る。
+**実施状況**　Wave 0〜5の実装と隔離検証が完了。[試用版の操作](../reviews/player-stage-phase3/w5-quickstart.md)と[性能の実測](../reviews/player-stage-phase3/w5-f.md)を参照。本人が試用環境で切替後の動作を確認した。[Phase 4の計画](player-stage-phase4-plan.md)で通常環境に移行する。下記の計画時点でPhase 4に予定していた実配信はUI整理後のPhase 6に移った。
 
 ## 計画の判断
 

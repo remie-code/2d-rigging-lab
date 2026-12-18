@@ -22,6 +22,7 @@ Editor本体のauthoring UX、Workspace Save、Portable JSON、Texture Atlas aut
 
 ## 3. Reading Routes
 
+- [Phase 4の通常環境への移行](architecture/stage-phase4-decisions.md)・[計画](implementation/orchestration/player-stage-phase4-plan.md)・[検証記録](implementation/reviews/player-stage-phase4/_map.md)。UI整理と実配信は後続。
 - [Phase 3の使い方](implementation/reviews/player-stage-phase3/w5-quickstart.md)・[合意事項](architecture/stage-phase3-decisions.md)・[実施計画](implementation/orchestration/player-stage-phase3-plan.md)・[検証記録](implementation/reviews/player-stage-phase3/_map.md)。OBSでの顔の見切れ、Stageの配信枠と3D統合。
 
 - [Phase 2 の合意事項](architecture/stage-phase2-decisions.md) と [Wave 0〜4の計画](implementation/orchestration/player-stage-phase2-plan.md) からStageの導入・設定移行・二つの出力を辿る。
