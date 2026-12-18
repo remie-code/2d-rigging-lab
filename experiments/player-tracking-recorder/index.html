@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>動きの収録 | iFacialMocap</title>
+<style>
+body{max-width:880px;margin:4vh auto;padding:0 18px;background:#f4f6fb;color:#182949;font:16px/1.65 system-ui}
+section{background:white;border-radius:18px;padding:20px;margin:16px 0}
+header,article{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+article{border-top:1px solid #e1e6ed;padding:10px 0}
+article div{flex:1;min-width:220px}
+small{display:block;color:#516079}
+input,button{font:inherit;border:1px solid #b9c6dc;border-radius:8px;padding:6px 12px}
+button{background:white;color:#194779;cursor:pointer;font-weight:bold}
+button:disabled{opacity:.45;cursor:default}
+#start{background:#166650;color:white}#stop,#error,.bad{color:#b22d34}
+#signal{margin-left:auto;font-size:20px}
+#cue{text-align:center;background:#172949;color:white}
+#cue.live{background:#116651}
+h1{font-size:24px}h2{font-size:clamp(22px,4vw,34px);margin:10px 0}
+output{font:bold 36px system-ui;display:block;margin-bottom:16px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:190px;overflow:auto}
+</style>
+<header><h1>動きの収録</h1><strong id="signal"></strong></header>
+<div id="status"></div>
+<details open id="setup">
+<summary>iFacialMocap の接続</summary>
+<p>Player を閉じ、同じ Wi-Fi で iFacialMocap を開きます。すでに受信中なら入力不要です。</p>
+<input id="ip" placeholder="iPhone の IPv4" aria-label="iPhone の IPv4"> <button id="connect">接続をリクエスト</button>
+<small id="ips"></small>
+</details>
+<p id="error" role="alert"></p>
+<section id="cue">
+<div id="phase"></div><h2 id="action"></h2><output id="seconds"></output>
+<button id="start">収録を開始</button> <button id="stop" disabled>中止</button>
+</section>
+<small>準備は各3秒。緑になったら動いてください。保存するのは動きのデータだけです。映像・音声は収録しません。</small>
+<section id="review" hidden>
+<strong id="title"></strong>
+<p><button id="play">再生</button> <button id="pause">停止</button>
+<label><input id="loop" type="checkbox">反復</label></p>
+<label>区間内の時刻 <input id="ms" type="number" min="0" value="0" step="any"> ms</label>
+<pre id="raw"></pre>
+</section>
+<section id="list"></section>
+<button id="exit">ツールを終了して UDP を解放</button>
+<script type="module" src="/ui.mjs"></script>
+</html>
