@@ -31,6 +31,9 @@ export type RegisterPhysiologyBridgeHandlersInput = {
 
 export type RuntimePlayerPhysiologyBridgeRegistration = {
   readonly publishStatus: () => void;
+  readonly prepareRuntimeExportPayload: (
+    payload: RuntimeExportLoadedPayload
+  ) => Promise<() => PhysiologyStatus>;
   readonly setRuntimeExportPayload: (
     payload: RuntimeExportLoadedPayload
   ) => Promise<PhysiologyStatus>;
@@ -69,18 +72,18 @@ export function registerPhysiologyBridgeHandlers(
     });
   }
 
+  async function prepareRuntimeExportPayload(
+    payload: RuntimeExportLoadedPayload
+  ): Promise<() => PhysiologyStatus> {
+    const profile = await input.profileStore?.loadProfile(payload);
+    return () => input.physiologyState.setRuntimeExportPayload(payload, profile);
+  }
+
   async function setRuntimeExportPayload(
     payload: RuntimeExportLoadedPayload
   ): Promise<PhysiologyStatus> {
-    const profileLoadResult =
-      input.profileStore === undefined
-        ? undefined
-        : await input.profileStore.loadProfile(payload);
-
-    return input.physiologyState.setRuntimeExportPayload(
-      payload,
-      profileLoadResult
-    );
+    const apply = await prepareRuntimeExportPayload(payload);
+    return apply();
   }
 
   function clearRuntimeExport(): PhysiologyStatus {
@@ -165,6 +168,7 @@ export function registerPhysiologyBridgeHandlers(
 
   return {
     publishStatus,
+    prepareRuntimeExportPayload,
     setRuntimeExportPayload,
     clearRuntimeExport,
     flushPendingProfileSave

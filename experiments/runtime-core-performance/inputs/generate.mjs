@@ -14,16 +14,16 @@ const hook = registerHooks({
   }
 });
 const source = id => import(new URL("src/main/" + id + ".ts", player));
-const { parseIFacialMocapFrame } = await source("input-adapters/ifacialmocap/ifacialmocap-frame-parser");
-const { normalizeIFacialMocapParsedFrame } = await source("input-adapters/ifacialmocap/ifacialmocap-normalizer");
-const { parseInputProfileDocument } = await source("input-profiles/input-profile-document-parser");
-const { ModelMappingProfileStore } = await source("model-mapping-profiles/model-mapping-profile-store");
-const { RuntimePlayerLiveMappingState } = await source("live-mapping/live-mapping-state");
-const { RuntimePlayerBodyFollowState } = await source("live-mapping/body-follow-state");
-const { RuntimePlayerVowelLipsyncState } = await source("live-mapping/vowel-lipsync-estimator");
-const { createRuntimeParameterFrame } = await source("live-mapping/runtime-parameter-frame");
-const { createDirectTargetCandidates } = await source("live-mapping/runtime-export-auto-mapping");
-const { SpeechMotionPlayback } = await source("control-channel/speech-motion-playback");
+const { parseIFacialMocapFrame } = await source("controllers/tracking/input-adapters/ifacialmocap/ifacialmocap-frame-parser");
+const { normalizeIFacialMocapParsedFrame } = await source("controllers/tracking/input-adapters/ifacialmocap/ifacialmocap-normalizer");
+const { parseInputProfileDocument } = await source("controllers/tracking/input-profiles/input-profile-document-parser");
+const { ModelMappingProfileStore } = await source("models/two-d/mapping/profiles/model-mapping-profile-store");
+const { RuntimePlayerLiveMappingState } = await source("models/two-d/mapping/live-mapping-state");
+const { RuntimePlayerBodyFollowState } = await source("models/two-d/mapping/body-follow-state");
+const { RuntimePlayerVowelLipsyncState } = await source("controllers/tracking/vowel-lipsync-estimator");
+const { createRuntimeParameterFrame } = await source("models/two-d/mapping/runtime-parameter-frame");
+const { createDirectTargetCandidates } = await source("models/two-d/mapping/runtime-export-auto-mapping");
+const { SpeechMotionPlayback } = await source("controllers/autonomous/control-channel/speech-motion-playback");
 hook.deregister();
 
 const json = path => JSON.parse(readFileSync(path, "utf8"));

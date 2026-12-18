@@ -85,6 +85,11 @@ function cpuSummary({ begin, end }) {
 }
 
 export function summarizeLeg(leg, plan) {
+  if (leg.mode === "readback" && (leg.channels.length || leg.frames.some(f =>
+    !Number.isFinite(f.readMs) || f.ipcBusy || f.queuedAt !== undefined || f.enqueueMs !== undefined ||
+    f.returnedAt !== undefined))) {
+    throw new Error("Readback requires every frame to be read and no image IPC or sender");
+  }
   const frames = leg.frames.filter(f => f.time >= plan.warmupMs);
   const slots = plan.fps * plan.measureMs / 1000;
   const channels = leg.channels.map(c => analyzeChannel(c, plan));

@@ -59,6 +59,7 @@ const controlWindowPages: readonly {
 
 export function ControlWindowShell({
   activePage,
+  hasTracking = true,
   children,
   role = null,
   runtimeExportLabel,
@@ -76,6 +77,7 @@ export function ControlWindowShell({
   runtimeExportBusy
 }: {
   readonly activePage: ControlWindowPage;
+  readonly hasTracking?: boolean;
   readonly children: ReactNode;
   readonly role?: RuntimePlayerHostRoleIdentity | null;
   readonly runtimeExportLabel: string;
@@ -96,7 +98,7 @@ export function ControlWindowShell({
     <main className="min-h-screen bg-[#101214] text-neutral-100">
       <header className="border-b border-neutral-800 bg-[#151716] px-5 py-4">
         <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center gap-3">
-          <div className="flex min-w-0 flex-1 items-center gap-3">
+          <div className="flex min-w-0 flex-[1_1_25rem] items-center gap-3">
             {role === null ? null : <ControlWindowRoleBadge role={role} />}
             <span className="flex size-9 shrink-0 items-center justify-center rounded-md border border-teal-600/60 bg-teal-950/50 text-teal-100">
               <Monitor aria-hidden="true" className="size-5" />
@@ -110,8 +112,8 @@ export function ControlWindowShell({
                   Model {runtimeExportLabel}
                 </StatusPill>
                 <StatusPill tone={inputTone}>{inputLabel}</StatusPill>
-                <StatusPill tone={profileTone}>{profileLabel}</StatusPill>
-                <StatusPill tone="neutral">Live {liveLabel}</StatusPill>
+                {hasTracking && <StatusPill tone={profileTone}>{profileLabel}</StatusPill>}
+                {hasTracking && <StatusPill tone="neutral">Live {liveLabel}</StatusPill>}
               </div>
             </div>
           </div>
@@ -123,13 +125,15 @@ export function ControlWindowShell({
               variant="primary"
               disabled={runtimeExportBusy}
             />
-            <IconTextButton
-              icon={Crosshair}
-              label="Look Forward"
-              onClick={onLookForward}
-              variant="secondary"
-              disabled={lookForwardDisabled}
-            />
+            {hasTracking && (
+              <IconTextButton
+                icon={Crosshair}
+                label="Look Forward"
+                onClick={onLookForward}
+                variant="secondary"
+                disabled={lookForwardDisabled}
+              />
+            )}
             <IconTextButton
               icon={Monitor}
               label="Focus Stage"
@@ -146,6 +150,7 @@ export function ControlWindowShell({
             <button
               type="button"
               key={page.id}
+              aria-current={activePage === page.id ? "page" : undefined}
               onClick={() => onSelectPage(page.id)}
               className={`min-h-10 shrink-0 rounded-md border px-3 text-left text-sm font-semibold transition lg:mb-2 lg:w-full ${
                 activePage === page.id

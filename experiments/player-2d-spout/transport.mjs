@@ -1,12 +1,11 @@
 import { execFile } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
-const name = "RiggingLab-W1-Remie2D";
-const exe = join(process.cwd(), "../../native/out/probe.exe");
 const options = { windowsHide: true, timeout: 20000 };
 
 function lastRecord(stdout) {
@@ -14,6 +13,9 @@ function lastRecord(stdout) {
 }
 
 export async function probe(rgba, { width, height }) {
+  const { isolated } = JSON.parse(readFileSync("build.json", "utf8"));
+  const name = isolated?.namePrefix ?? "RiggingLab-W1-Remie2D";
+  const exe = join(process.cwd(), "../../native/out", isolated?.senderExe ?? "probe.exe");
   function check(record) {
     if (record.name !== name || record.width !== width || record.height !== height) {
       throw new Error("Unexpected sender or dimensions: " + JSON.stringify(record));

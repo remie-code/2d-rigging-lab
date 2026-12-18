@@ -1,5 +1,6 @@
 import type {
-  RuntimePlayerStageMotionSettings
+  RuntimePlayerStageMotionSettings,
+  RuntimePlayerStageMotionSettingsUpdate
 } from "../../preload/runtime-player-bridge-contract";
 
 export const runtimePlayerDefaultStageMotionSettings: RuntimePlayerStageMotionSettings = {
@@ -110,6 +111,33 @@ export function applyRuntimePlayerStageMotionSettingsUpdate(
       ...readSettingsUpdateRecord(updateRecord.scale)
     }
   });
+}
+
+// Keep only the fields the user touched while a legacy file was unavailable.
+// A reset to the current default counts too. Retain normalized values only.
+export function collectStageMotionEdits(
+  previous: RuntimePlayerStageMotionSettingsUpdate,
+  update: unknown,
+  normalized: RuntimePlayerStageMotionSettings
+): RuntimePlayerStageMotionSettingsUpdate {
+  function fields<T extends object>(values: T, input: unknown): Partial<T> {
+    const changes: Partial<T> = {};
+    if (isRecord(input)) {
+      for (const key of Object.keys(values) as (keyof T)[]) {
+        if (Object.hasOwn(input, key) && typeof values[key] !== "object") {
+          changes[key] = values[key];
+        }
+      }
+    }
+    return changes;
+  }
+  const record = readSettingsUpdateRecord(update);
+  return {
+    ...previous,
+    ...fields(normalized, record),
+    horizontal: { ...previous.horizontal, ...fields(normalized.horizontal, record.horizontal) },
+    scale: { ...previous.scale, ...fields(normalized.scale, record.scale) }
+  };
 }
 
 function readSettingsUpdateRecord(value: unknown): Record<string, unknown> {

@@ -36,6 +36,9 @@ export type RegisterDynamicsTuningBridgeHandlersInput = {
 export type RuntimePlayerDynamicsTuningBridgeRegistration = {
   readonly publishStatus: () => void;
   readonly publishEffectiveProfile: () => void;
+  readonly prepareRuntimeExportPayload: (
+    payload: RuntimeExportLoadedPayload
+  ) => Promise<() => RuntimePlayerDynamicsTuningStatus>;
   readonly setRuntimeExportPayload: (
     payload: RuntimeExportLoadedPayload
   ) => Promise<RuntimePlayerDynamicsTuningStatus>;
@@ -74,16 +77,18 @@ export function registerDynamicsTuningBridgeHandlers(
     });
   }
 
+  async function prepareRuntimeExportPayload(
+    payload: RuntimeExportLoadedPayload
+  ): Promise<() => RuntimePlayerDynamicsTuningStatus> {
+    const profile = await input.profileStore?.loadProfile(payload);
+    return () => input.tuningState.setRuntimeExportPayload(payload, profile);
+  }
+
   async function setRuntimeExportPayload(
     payload: RuntimeExportLoadedPayload
   ): Promise<RuntimePlayerDynamicsTuningStatus> {
-    const profileLoadResult = input.profileStore === undefined
-      ? undefined
-      : await input.profileStore.loadProfile(payload);
-    const status = input.tuningState.setRuntimeExportPayload(
-      payload,
-      profileLoadResult
-    );
+    const apply = await prepareRuntimeExportPayload(payload);
+    const status = apply();
     publishEffectiveProfile();
 
     return status;
@@ -169,6 +174,7 @@ export function registerDynamicsTuningBridgeHandlers(
   return {
     publishStatus,
     publishEffectiveProfile,
+    prepareRuntimeExportPayload,
     setRuntimeExportPayload,
     clearRuntimeExport,
     flushPendingProfileSave

@@ -63,7 +63,7 @@ export function LiveControllerPage({
    * Optional so tracking-host tests keep their existing call sites; the app always
    * supplies it. Defaults to the tracking path (false).
    */
-  readonly drivenByPhysiology?: boolean;
+  readonly drivenByPhysiology?: boolean | null;
   readonly stagePngCaptureBusy: boolean;
   readonly onSelectSingleVariant: (
     group: RuntimePlayerVariantControlGroup,
@@ -95,7 +95,9 @@ export function LiveControllerPage({
             label="Model"
             value={formatModelStatus(runtimeExportStatus)}
           />
-          <StatusRow label="Input" value={formatInputStatus(inputStatus)} />
+          {drivenByPhysiology !== null && (
+            <StatusRow label="Input" value={drivenByPhysiology ? "Physiology" : formatInputStatus(inputStatus)} />
+          )}
           <StatusRow
             label="Browser Source"
             value={formatBrowserSourceStatus(browserSourceStatus)}
@@ -120,18 +122,20 @@ export function LiveControllerPage({
         </div>
       </Panel>
 
-      <section className="grid gap-4 xl:grid-cols-3">
-        <Panel title="Recenter">
-          <IconTextButton
-            icon={Crosshair}
-            label="Look Forward"
-            onClick={onLookForward}
-            variant="primary"
-            disabled={!lookForwardAvailable}
-          />
-        </Panel>
+      <section className={`grid gap-4 ${drivenByPhysiology ? "xl:grid-cols-2" : "xl:grid-cols-3"}`}>
+        {drivenByPhysiology === false && (
+          <Panel title="Recenter">
+            <IconTextButton
+              icon={Crosshair}
+              label="Look Forward"
+              onClick={onLookForward}
+              variant="primary"
+              disabled={!lookForwardAvailable}
+            />
+          </Panel>
+        )}
 
-        <Panel title="Motion Safety">
+        {drivenByPhysiology !== null && <Panel title="Motion Safety">
           {drivenByPhysiology ? (
             // Degraded解消 (UX §3): the Stage Motion toggle is押せるが効かない on the
             // Autonomous Host (input null で毎tick reset). Show the品位ある一文 and
@@ -162,7 +166,7 @@ export function LiveControllerPage({
               <span>Stage Motion {stageMotionEnabled ? "On" : "Off"}</span>
             </button>
           )}
-        </Panel>
+        </Panel>}
 
         <Panel title="View Recovery">
           <IconTextButton

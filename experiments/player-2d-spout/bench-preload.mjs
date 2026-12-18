@@ -1,5 +1,5 @@
 import { ipcRenderer as ipc } from "electron";
-import { createStaticStageCanvasRenderer } from "../../apps/runtime-player/src/stage/stage-renderer/static-stage-canvas-renderer.ts";
+import { createStaticStageCanvasRenderer } from "../../apps/runtime-player/src/runtimes/two-d/renderer/static-stage-canvas-renderer.ts";
 import { parameters } from "./motion.mjs";
 
 const tick = () => new Promise(resolve => requestAnimationFrame(resolve));
@@ -85,6 +85,7 @@ async function run() {
         rgba.set(pixels.subarray(y * stride, (y + 1) * stride), (height - 1 - y) * stride);
       }
       row.readMs = now() - read;
+      if (mode === "readback") continue;
       // Bound outstanding IPC frames; structured clone takes its own copy.
       const queued = now();
       row.queuedAt = Date.now();

@@ -17,10 +17,8 @@ import { hashUnit } from "./deterministic-hash";
  */
 
 // --- Semantic slot ids (the ①/② boundary vocabulary) -----------------------
-// These are SEMANTIC slot ids and MUST match live-mapping/semantic-slot-
-// definitions.ts (`eye-blink-left` / `eye-blink-right`). They are duplicated as
-// local constants (rather than imported) to keep physiology/ decoupled from the
-// live-mapping module graph; a test asserts they stay in sync.
+// Tests check these local constants against the mapping definitions, keeping
+// physiology independent of the model and its parameter names.
 export const BLINK_LEFT_SLOT_ID = "eye-blink-left";
 export const BLINK_RIGHT_SLOT_ID = "eye-blink-right";
 

@@ -9,6 +9,8 @@ import {
   runtimePlayerPlaceholderActions
 } from "./runtime-player-bridge-contract";
 import { browserSourceBridgeChannels } from "./browser-source-bridge-channels";
+import { createCharacterBridge } from "./character-bridge";
+import { createOutputBridge } from "./output-bridge";
 import { dynamicsTuningBridgeChannels } from "./dynamics-tuning-bridge-channels";
 import { physiologyBridgeChannels } from "./physiology-bridge-channels";
 import { channelBridgeChannels } from "./channel-bridge-channels";
@@ -75,6 +77,8 @@ function assertPlaceholderAction(
 
 export function installRuntimePlayerBridge(): void {
   const runtimePlayerApi: RuntimePlayerApi = {
+    characters: createCharacterBridge(),
+    outputs: createOutputBridge(),
     runtimeExport: {
       getStatus: () =>
         ipcRenderer.invoke(runtimeExportBridgeChannels.getStatus),

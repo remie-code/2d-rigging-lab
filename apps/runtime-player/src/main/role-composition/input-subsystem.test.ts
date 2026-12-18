@@ -1,6 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
 import { runtimePlayerMappingSlotIds } from "../../preload/model-mapping-bridge-contract";
 
+import { registerInputBridgeHandlers } from "../controllers/tracking/input-bridge-handlers";
+import { registerInputProfileBridgeHandlers } from "../controllers/tracking/input-profile-bridge-handlers";
+import { createTemporaryDefaultInputProfile } from "../controllers/tracking/input-profiles/input-profile-defaults";
+import type { InputProfile } from "../controllers/tracking/input-profiles/input-profile-document";
+import { RuntimePlayerInputSessionState } from "../controllers/tracking/input-session-state";
+import { RuntimePlayerBodyFollowState } from "../models/two-d/mapping/body-follow-state";
+import { RuntimePlayerLiveMappingState } from "../models/two-d/mapping/live-mapping-state";
+import { registerLiveParameterBridgeHandlers } from "../live-parameter-bridge-handlers";
+import { registerModelMappingBridgeHandlers } from "../models/two-d/mapping/model-mapping-bridge-handlers";
+import {
+  createModelMappingProfileTestParameter,
+  createModelMappingProfileTestPayload
+} from "../models/two-d/mapping/profiles/model-mapping-profile-test-fixtures.test-support";
 import { DEFAULT_PHYSIOLOGY_CONFIG, type PhysiologyConfig } from "../physiology";
 import { deriveStagePresenceStageMotionSettings } from "../presence/stage-presence-drive";
 import {
@@ -8,6 +21,8 @@ import {
   runtimePlayerInputSubsystemComposers,
   type RuntimePlayerInputSubsystemDependencies
 } from "./input-subsystem";
+
+vi.mock("electron", () => ({ ipcMain: { handle: vi.fn() } }));
 
 /**
  * These tests pin the single composition-root role selection: the Tracking Host
@@ -128,6 +143,39 @@ function createFakeRuntimeExportPayload(
   } as never;
 }
 
+function createTrackingHarness(
+  getActiveInputProfile: () => Promise<InputProfile | null> =
+    async () => createTemporaryDefaultInputProfile()
+) {
+  const { deps } = createDependencies();
+  const state = new RuntimePlayerInputSessionState({
+    nowMs: () => 1016,
+    getLocalIpCandidates: () => []
+  });
+  const window = { isDestroyed: () => true };
+  const windows = { controlWindow: window, stageWindow: window } as never;
+  const liveParameters = registerLiveParameterBridgeHandlers({ windows });
+  const subsystem = composeRuntimePlayerInputSubsystem("trackingHost", {
+    ...deps,
+    windows,
+    liveParameters,
+    bodyFollowState: new RuntimePlayerBodyFollowState(),
+    liveMappingState: new RuntimePlayerLiveMappingState(),
+    registerInputBridgeHandlers: input => registerInputBridgeHandlers({ ...input, state }),
+    registerInputProfileBridgeHandlers: input => ({
+      ...registerInputProfileBridgeHandlers(input),
+      getActiveInputProfile
+    }),
+    registerModelMappingBridgeHandlers: ({ profileStore: _store, ...input }) =>
+      registerModelMappingBridgeHandlers(input)
+  });
+  const remote = { address: "127.0.0.1", port: 49983 };
+  state.recordReceivedFrame({ rawFrame: "=head#0,5,0,1,2,3|", remote, receivedAtMs: 1000 });
+  expect(state.captureLookForward().result).toBe("captured");
+  state.recordReceivedFrame({ rawFrame: "=head#0,-10,0,4,5,6|", remote });
+  return { state, remote, liveParameters, subsystem };
+}
+
 describe("Runtime Player input subsystem composition", () => {
   it("exposes exactly one composer per host role", () => {
     expect(Object.keys(runtimePlayerInputSubsystemComposers).sort()).toEqual([
@@ -149,6 +197,81 @@ describe("Runtime Player input subsystem composition", () => {
     expect(harness.registerInputProfileBridgeHandlers).toHaveBeenCalledTimes(1);
     expect(harness.registerModelMappingBridgeHandlers).toHaveBeenCalledTimes(1);
   });
+
+  it("remaps the same calibrated tracking sample on model change and clears it on disconnect", async () => {
+    const { liveParameters, subsystem } = createTrackingHarness();
+    expect(subsystem.getLatestTrackingFrame()?.head).toEqual({
+      rotationEulerDeg: { x: 0, y: -10, z: 0 },
+      positionRaw: { x: 4, y: 5, z: 6 }
+    });
+    expect(subsystem.getSessionNeutral()).toMatchObject({
+      headRotationEulerDeg: { x: 0, y: 5, z: 0 },
+      headPositionRaw: { x: 1, y: 2, z: 3 }
+    });
+
+    for (const packageId of ["first", "second"]) {
+      const parameterId = packageId + "_yaw";
+      await subsystem.setRuntimeExportPayload(createModelMappingProfileTestPayload({
+        packageId,
+        parameters: [createModelMappingProfileTestParameter(parameterId, "Face Angle X", "face.angle.x")]
+      }));
+      await subsystem.publishLatestParameterFrame();
+      const frame = liveParameters.getLatestFrame();
+      expect(frame?.runtimeExport.packageId).toBe(packageId);
+      expect(frame?.sourceFrameTimestampMs).toBe(1016);
+      expect(frame?.parameterValues).toEqual({ [parameterId]: 15 });
+    }
+
+    await subsystem.disconnect();
+    expect(subsystem.getLatestTrackingFrame()).toBeNull();
+    expect(liveParameters.getLatestFrame()).toBeNull();
+    await subsystem.publishLatestParameterFrame();
+    expect(liveParameters.getLatestFrame()).toBeNull();
+  });
+
+  it.each([
+    ["detach", true], ["reload", true], ["disconnect", true], ["reset", true],
+    ["new frame", true], ["same frame", false], ["exchange", false], ["reconnect", false]
+  ] as const)(
+    "ignores a stale profile after %s (profile available = %s)",
+    async (change, available) => {
+      const profile = createTemporaryDefaultInputProfile();
+      let finish!: (result: InputProfile | null) => void;
+      const delayed = new Promise<InputProfile | null>(resolve => { finish = resolve; });
+      const getProfile = vi.fn(async (): Promise<InputProfile | null> => profile)
+        .mockReturnValueOnce(delayed);
+      const { state, remote, liveParameters, subsystem } = createTrackingHarness(getProfile);
+      const publish = vi.spyOn(liveParameters, "publishFrame");
+      const clear = vi.spyOn(liveParameters, "clear");
+      const model = createModelMappingProfileTestPayload();
+      await subsystem.setRuntimeExportPayload(model);
+      const pending = subsystem.publishLatestParameterFrame();
+      expect(getProfile).toHaveBeenCalledTimes(1);
+      if (change === "detach") subsystem.clearRuntimeExport();
+      if (change === "reload") await subsystem.setRuntimeExportPayload(model);
+      if (change === "disconnect" || change === "reconnect") await subsystem.disconnect();
+      if (change === "exchange") {
+        subsystem.clearRuntimeExport();
+        await subsystem.setRuntimeExportPayload(createModelMappingProfileTestPayload({ packageId: "fresh" }));
+      }
+      if (change === "reset") subsystem.clearLiveParameterFrame();
+      if (change === "new frame" || change === "reconnect") {
+        state.recordReceivedFrame({ rawFrame: "=head#0,-2,0,4,5,6|", remote, receivedAtMs: 1032 });
+      }
+      if (["new frame", "same frame", "exchange", "reconnect"].includes(change)) {
+        await subsystem.publishLatestParameterFrame();
+        expect(liveParameters.getLatestFrame()?.sequence).toBe(1);
+      }
+      const current = liveParameters.getLatestFrame();
+      publish.mockClear();
+      clear.mockClear();
+      finish(available ? profile : null);
+      await pending;
+      expect(publish).not.toHaveBeenCalled();
+      expect(clear).not.toHaveBeenCalled();
+      expect(liveParameters.getLatestFrame()).toBe(current);
+    }
+  );
 
   it("Tracking Host has no frame heart / generator (blink is tracking-driven)", async () => {
     const harness = createDependencies();

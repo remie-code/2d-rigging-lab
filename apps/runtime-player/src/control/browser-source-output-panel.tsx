@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { Copy } from "lucide-react";
+import { Copy, Settings } from "lucide-react";
 
 import {
   ErrorNotice,
@@ -16,9 +16,11 @@ import type {
 
 export function BrowserSourceOutputPanel({
   status,
+  onOpenOverview,
   onCopyUrl
 }: {
   readonly status: RuntimePlayerBrowserSourceStatus | null;
+  readonly onOpenOverview: () => void;
   readonly onCopyUrl: () => void;
 }): ReactElement {
   const diagnostics = status?.latestRendererDiagnostics ?? null;
@@ -29,6 +31,15 @@ export function BrowserSourceOutputPanel({
 
   return (
     <Panel title="Browser Source Output">
+      {status?.state === "stopped" && (
+        <div className="grid justify-items-start gap-2">
+          <p className="text-sm text-neutral-300">
+            Browser Source is stopped. Start it in Overview to get the OBS URL.
+            Local preview and Spout2 work independently.
+          </p>
+          <IconTextButton icon={Settings} label="Open Overview" variant="secondary" onClick={onOpenOverview} />
+        </div>
+      )}
       <StatusRow label="URL" value={formatBrowserSourceUrl(status)} />
       <StatusRow label="Server" value={formatBrowserSourceServer(status)} />
       <StatusRow label="Bind Address" value={formatBindAddress(status)} />
@@ -103,6 +114,7 @@ export function BrowserSourceOutputPanel({
           icon={Copy}
           label="Copy URL"
           onClick={onCopyUrl}
+          disabled={status?.state !== "running" || !status.browserSourceUrl}
           variant="secondary"
         />
       </div>

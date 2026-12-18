@@ -14,7 +14,7 @@ export function Panel({
   readonly children: ReactNode;
 }): ReactElement {
   return (
-    <section className="rounded-md border border-neutral-800 bg-[#151716] p-4">
+    <section className="min-w-0 rounded-md border border-neutral-800 bg-[#151716] p-4 [overflow-wrap:anywhere]">
       <h2 className="text-sm font-semibold text-neutral-100">{title}</h2>
       <div className="mt-4 grid gap-2">{children}</div>
     </section>
@@ -30,7 +30,7 @@ export function StatusRow({
 }): ReactElement {
   return (
     <div className="grid grid-cols-[minmax(7rem,10rem)_minmax(0,1fr)] gap-3 text-sm">
-      <dt className="text-neutral-500">{label}</dt>
+      <dt className="text-neutral-400">{label}</dt>
       <dd className="min-w-0 break-words font-medium text-neutral-100">
         {value}
       </dd>
@@ -88,11 +88,10 @@ export function IconTextButton({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      aria-busy={disabled}
-      className={`inline-flex min-h-10 items-center justify-center gap-2 rounded-md border px-3 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${variantClass}`}
+      className={`inline-flex min-h-10 max-w-full items-center justify-center gap-2 rounded-md border px-3 py-1 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${variantClass}`}
     >
       <Icon aria-hidden="true" className="size-4 shrink-0" />
-      <span className="truncate">{label}</span>
+      <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
     </button>
   );
 }
@@ -150,7 +149,7 @@ export function FeedbackNotice({
   return (
     <div
       aria-live="polite"
-      className={`min-h-10 rounded-md border px-4 py-3 text-sm ${getFeedbackClass(tone)}`}
+      className={`min-h-10 rounded-md border px-4 py-3 text-sm [overflow-wrap:anywhere] ${getFeedbackClass(tone)}`}
     >
       {message}
     </div>
@@ -165,7 +164,7 @@ export function ErrorNotice({
   readonly details: readonly string[];
 }): ReactElement {
   return (
-    <div className="mt-2 rounded-md border border-red-900 bg-red-950/25 p-3 text-sm text-red-100">
+    <div role="alert" className="mt-2 rounded-md border border-red-900 bg-red-950/25 p-3 text-sm text-red-100">
       <div className="flex items-start gap-2">
         <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
         <div className="min-w-0">

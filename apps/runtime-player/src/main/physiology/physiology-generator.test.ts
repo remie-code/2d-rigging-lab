@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { semanticSlotDefinitions } from "../live-mapping/semantic-slot-definitions";
+import { semanticSlotDefinitions } from "../models/two-d/mapping/semantic-slot-definitions";
 import type { PhysiologyBehavior } from "./behavior-class";
 import {
   BLINK_LEFT_SLOT_ID,

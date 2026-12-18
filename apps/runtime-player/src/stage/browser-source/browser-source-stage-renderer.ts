@@ -14,7 +14,7 @@ import {
   type StaticStageCanvasRenderer,
   type StaticStageRenderMetricsSnapshot,
   type StaticStageRenderResult
-} from "../stage-renderer/static-stage-canvas-renderer";
+} from "../../runtimes/two-d/renderer/static-stage-canvas-renderer";
 
 export type BrowserSourceStageRendererSetup =
   | {

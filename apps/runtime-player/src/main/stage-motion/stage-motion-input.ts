@@ -1,7 +1,7 @@
 import type { RuntimePlayerInputSessionNeutralSnapshot } from "../../preload/input-profile-bridge-contract";
 import type { TrackingVector3 } from "../../preload/input-tracking-frame-contract";
-import { isInputProfileHeadPositionLeftRightCalibrationReady } from "../input-profiles/input-profile-calibration-sections";
-import type { InputProfileCalibration } from "../input-profiles/input-profile-document";
+import { isInputProfileHeadPositionLeftRightCalibrationReady } from "../controllers/tracking/input-profiles/input-profile-calibration-sections";
+import type { InputProfileCalibration } from "../controllers/tracking/input-profiles/input-profile-document";
 
 export function normalizeInputProfileHeadPositionHorizontal(input: {
   readonly current: TrackingVector3 | undefined;

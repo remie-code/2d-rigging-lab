@@ -163,15 +163,32 @@ describe("StagePage Browser Source output", () => {
     expect(markup).toContain("Load a model to capture");
   });
 
+  it("links a stopped server to Overview and prevents copying a missing URL", () => {
+    const status = createBrowserSourceStatus({
+      state: "stopped", statusLabel: "Browser Source server stopped", port: null, browserSourceUrl: null
+    });
+    const markup = renderStagePage(status);
+    expect(markup).toContain("Start it in Overview");
+    expect(markup).toContain("stage-selection/runtime-player.json");
+    expect(markup).not.toContain("startup-state/runtime-player-startup.json");
+    const onOpenOverview = vi.fn();
+    const panel = BrowserSourceOutputPanel({ status, onOpenOverview, onCopyUrl: noop });
+    expect(findElementWithLabel(panel, "Copy URL")?.disabled).toBe(true);
+    findElementWithLabel(panel, "Open Overview")?.onClick?.();
+    expect(onOpenOverview).toHaveBeenCalledOnce();
+  });
+
   it("wires the Copy URL button to the provided callback", () => {
     const onCopyUrl = vi.fn();
     const panel = BrowserSourceOutputPanel({
       status: createBrowserSourceStatus(),
+      onOpenOverview: noop,
       onCopyUrl
     });
     const button = findElementWithLabel(panel, "Copy URL");
 
     expect(button?.onClick).toBeTypeOf("function");
+    expect(button?.disabled).toBe(false);
     button?.onClick?.();
 
     expect(onCopyUrl).toHaveBeenCalledOnce();
@@ -187,6 +204,7 @@ function renderStagePage(
       inputProfileStatus: null,
       runtimeExportStatus: createRuntimeExportStatus(),
       browserSourceStatus,
+      onOpenOverview: noop,
       onFocusStage: noop,
       onResetView: noop,
       onCenterModel: noop,
@@ -348,6 +366,7 @@ function createBrowserSourceStatus(
 }
 
 type ElementProps = {
+  readonly disabled?: boolean;
   readonly label?: unknown;
   readonly onClick?: () => void;
   readonly children?: ReactNode;

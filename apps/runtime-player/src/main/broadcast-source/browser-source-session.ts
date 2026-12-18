@@ -1,4 +1,5 @@
 import type { RuntimePlayerLiveParameterFrame } from "../../preload/live-parameter-bridge-contract";
+import { browserFallbackPortLabel } from "../../preload/output-bridge-contract";
 import type { RuntimeExportLoadedPayload } from "../../preload/runtime-export-bridge-contract";
 import {
   runtimePlayerBrowserSourceProtocolVersion,
@@ -172,7 +173,7 @@ export class RuntimePlayerBrowserSourceSession {
     this.#updateStatus({
       state: "running",
       statusLabel: isFallbackPort
-        ? "Browser Source server running on fallback port"
+        ? browserFallbackPortLabel
         : "Browser Source server running",
       port: input.port,
       browserSourceUrl: createBrowserSourceStageUrl({
@@ -185,11 +186,24 @@ export class RuntimePlayerBrowserSourceSession {
 
   markStopped(): void {
     this.closeClients();
+    this.#runtimeExport = null;
+    this.#latestFrame = null;
+    this.#activeVariantSelection = createDisabledActiveVariantSelectionState();
+    this.#effectiveDynamicsTuning = null;
+    this.#stageDisplayState = createEmptyStageDisplayState();
     this.#updateStatus({
       state: "stopped",
       statusLabel: "Browser Source server stopped",
       port: null,
       browserSourceUrl: null,
+      latestFrame: null,
+      runtimeExport: createBrowserSourceEmptyRuntimeExportStatus(),
+      stageDisplayState: this.#stageDisplayState,
+      lastClientHeartbeatAtIso: null,
+      lastServerHeartbeatAtIso: null,
+      latestRendererDiagnostics: null,
+      latestClientDiagnostic: null,
+      errorMessage: null,
       connectedClientCount: 0
     });
   }

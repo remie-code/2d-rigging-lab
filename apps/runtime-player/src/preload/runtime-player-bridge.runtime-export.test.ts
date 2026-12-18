@@ -21,6 +21,7 @@ vi.mock("electron", () => ({
 import type { RuntimePlayerApi } from "./runtime-player-bridge-contract";
 import { installRuntimePlayerBridge } from "./runtime-player-bridge";
 import { runtimeExportBridgeChannels } from "./runtime-export-bridge-channels";
+import { characterBridgeChannels } from "./character-bridge-channels";
 import type { RuntimeExportStatus } from "./runtime-export-bridge-contract";
 
 describe("installRuntimePlayerBridge runtimeExport", () => {
@@ -29,6 +30,30 @@ describe("installRuntimePlayerBridge runtimeExport", () => {
     electronMocks.invoke.mockReset();
     electronMocks.on.mockReset();
     electronMocks.removeListener.mockReset();
+  });
+
+  it("exposes the shared character list and Stage selection through Control", async () => {
+    const { characters } = installAndReadRuntimePlayerApi();
+    const request = { characterName: "Sol", modelName: "Day" };
+    await characters.read();
+    await characters.register(request);
+    await characters.select("day");
+    await characters.retry();
+    expect(electronMocks.invoke.mock.calls).toEqual([
+      [characterBridgeChannels.read],
+      [characterBridgeChannels.register, request],
+      [characterBridgeChannels.select, "day"],
+      [characterBridgeChannels.retry]
+    ]);
+    const callback = vi.fn();
+    const unsubscribe = characters.onStatusChanged(callback);
+    const [channel, receive] = electronMocks.on.mock.calls[0]!;
+    expect(channel).toBe(characterBridgeChannels.statusChanged);
+    const status = { selectedModelId: "day", warningMessage: "Unsaved" };
+    receive({}, status);
+    expect(callback.mock.calls).toEqual([[status]]);
+    unsubscribe();
+    expect(electronMocks.removeListener).toHaveBeenCalledWith(channel, receive);
   });
 
   it("maps Runtime Export invocations to the Runtime Export IPC channels", () => {

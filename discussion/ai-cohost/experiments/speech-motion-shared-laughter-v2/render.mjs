@@ -7,7 +7,7 @@ import {evaluatePerceptionSnapshot} from '../../../../apps/authoring-host/src/pe
 import {createPerceptionRenderScene} from '../../../../apps/authoring-host/src/perception/render-scene-adapter.ts';
 import {compileRuntimeModel} from '../../../../packages/runtime-core/src/runtime-core.ts';
 import {renderSceneToPng} from '../../../../packages/render-software/src/render-scene-to-png.ts';
-import {parseSpeechMotionRequest,SpeechMotionState} from '../../../../apps/runtime-player/src/main/control-channel/speech-motion-state.ts';
+import {parseSpeechMotionRequest,SpeechMotionState} from '../../../../apps/runtime-player/src/main/controllers/autonomous/control-channel/speech-motion-state.ts';
 import {deriveStagePresenceStageMotionSettings} from '../../../../apps/runtime-player/src/main/presence/stage-presence-drive.ts';
 import {RuntimePlayerStageMotionRuntime} from '../../../../apps/runtime-player/src/main/stage-motion/stage-motion-runtime.ts';
 import {runtimePlayerDefaultStageMotionSettings} from '../../../../apps/runtime-player/src/main/window-state/window-state-stage-motion-settings.ts';

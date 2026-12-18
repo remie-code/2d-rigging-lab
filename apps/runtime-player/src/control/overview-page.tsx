@@ -30,6 +30,11 @@ import {
   shouldShowStageStatusNotice
 } from "./control-window-formatters";
 import type { ControlWindowPage } from "./control-window-shell";
+import { CharacterSelectionPanel } from "./selection/character-selection-panel";
+import { OutputPanel } from "./outputs/output-panel";
+import type { CharacterApi } from "../preload/character-bridge-contract";
+import type { RuntimePlayerOutputApi } from "../preload/output-bridge-contract";
+import type { RuntimePlayerBrowserSourceStatus } from "../preload/browser-source-status-contract";
 import type {
   RuntimePlayerInputStatus
 } from "../preload/input-bridge-contract";
@@ -53,6 +58,9 @@ import type {
 } from "../preload/channel-bridge-contract";
 
 export function OverviewPage({
+  characters,
+  outputs,
+  browserSourceStatus,
   runtimeExportStatus,
   inputStatus,
   profileStatus,
@@ -73,6 +81,9 @@ export function OverviewPage({
   inputBusy,
   lookForwardAvailable
 }: {
+  readonly characters: CharacterApi;
+  readonly outputs: RuntimePlayerOutputApi;
+  readonly browserSourceStatus: RuntimePlayerBrowserSourceStatus | null;
   readonly runtimeExportStatus: RuntimeExportStatus | null;
   readonly inputStatus: RuntimePlayerInputStatus | null;
   readonly profileStatus: RuntimePlayerInputProfileStatus | null;
@@ -112,13 +123,27 @@ export function OverviewPage({
     />
   );
 
-  // Autonomous Host Overview (UX §2): the设計済みの姿 = Model / Physiology / Channel
-  // cards, chosen by subsystem-availability DATA (providesPhysiology / providesChannel),
-  // not a role query. The Tracking Host keeps its existing 4-panel layout below (no
-  // channel card, since the subsystem is absent).
+  const stageControls = (
+    <div className="grid min-w-0 gap-4 md:grid-cols-2">
+      <CharacterSelectionPanel api={characters} runtimeExportStatus={runtimeExportStatus} />
+      <OutputPanel api={outputs} browserStatus={browserSourceStatus} />
+    </div>
+  );
+
+  // The available subsystems determine the remaining panels.
+  if (physiologyStatus === null) {
+    return (
+      <div className="grid gap-4">
+        {stageControls}
+        {modelPanel}
+      </div>
+    );
+  }
+
   if (providesPhysiology) {
     return (
       <div className="grid gap-4">
+        {stageControls}
         <section className="grid gap-4 lg:grid-cols-2">
           {modelPanel}
           <PhysiologyOverviewPanel
@@ -138,6 +163,7 @@ export function OverviewPage({
 
   return (
     <div className="grid gap-4">
+      {stageControls}
       <section className="grid gap-4 lg:grid-cols-2">
         {modelPanel}
 

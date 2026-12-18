@@ -1,5 +1,5 @@
 import { ipcRenderer } from "electron";
-import { createStaticStageCanvasRenderer } from "../../apps/runtime-player/src/stage/stage-renderer/static-stage-canvas-renderer.ts";
+import { createStaticStageCanvasRenderer } from "../../apps/runtime-player/src/runtimes/two-d/renderer/static-stage-canvas-renderer.ts";
 
 window.addEventListener("DOMContentLoaded", () => {
   capture().catch(error => ipcRenderer.send("failure", error.stack ?? String(error)));

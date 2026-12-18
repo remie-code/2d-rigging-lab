@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import type { RuntimeExportLoadedPayload } from "../../preload/runtime-export-bridge-contract";
-import { createSafePackageId } from "../model-mapping-profiles/model-mapping-export-identity";
+import { createSafePackageId } from "../models/two-d/mapping/profiles/model-mapping-export-identity";
 import type {
   PhysiologyRuntimeExportIdentity
 } from "./physiology-profile-document";

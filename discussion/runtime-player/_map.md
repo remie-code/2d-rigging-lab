@@ -22,6 +22,10 @@ Editor本体のauthoring UX、Workspace Save、Portable JSON、Texture Atlas aut
 
 ## 3. Reading Routes
 
+- [Phase 2 の合意事項](architecture/stage-phase2-decisions.md) と [Wave 0〜4の計画](implementation/orchestration/player-stage-phase2-plan.md) からStageの導入・設定移行・二つの出力を辿る。
+
+- [Player構成の比較（ローカルHTML）](architecture/player-comparison/index.html) で変更前、Phase 2 の実装、Phase 3 の3D統合構想を見比べる。全体図から操作とソースの配置まで辿れる。
+
 - 2026-12-18・[Phase 1.5 2D Runtime性能改善](implementation/orchestration/runtime-core-performance-plan.md)で本人が滑らかさの向上を実機確認。描画はNative単独60.6 fps、OBS接続時53.1 fps。[検証記録](implementation/reviews/runtime-core-performance/_map.md)。
 
 - 2026-12-18・一つのPlayerに一つのStageを置く構成方針は [architecture の地図](architecture/_map.md)、現行2Dと旧3Dの責務比較は [research の地図](research/_map.md) から読む。[実装の地図](implementation/_map.md)に全体計画と技術検証を記録。髪の振り子版まで本人が実機確認済み。[Spout2の単独・同時送信の結果](implementation/reviews/player-3d-feasibility/_map.md)では3Dが約60 fps。2Dの姿勢計算に課題が残る。既存Playerの統合前。

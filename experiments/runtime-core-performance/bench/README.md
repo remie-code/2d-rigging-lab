@@ -9,7 +9,7 @@ node experiments/runtime-core-performance/bench/run.mjs C:/workspace/remie/riggi
 ```
 
 - `--start` は準備を開始する配列位置（0始まり、既定0）。既定は `--warmup 20 --frames 80 --runs 2`。本人は2600〜2619を準備、2620〜2699を測定。チャッピーは140〜159を準備、160〜239を測定する。動作確認には `--start 0 --warmup 1 --frames 2 --runs 1` を使える。
-- 通常2回、詳細2回の順に毎回新しい Node プロセスを起動する。[Stage](../../../apps/runtime-player/src/stage/stage-renderer/static-stage-canvas-renderer.ts) と同じく、標準のバリアント・物理、空のキャッシュで packageLoad の snapshot を一度評価する。指定位置から各フレームの番号、経過時間、パラメータ値をそのまま使い、リセットなしの render-frame で状態を引き継ぐ。区間前の物理状態は再現しない。ウォームアップも同じ評価経路を通す。
+- 通常2回、詳細2回の順に毎回新しい Node プロセスを起動する。[Stage](../../../apps/runtime-player/src/runtimes/two-d/renderer/static-stage-canvas-renderer.ts) と同じく、標準のバリアント・物理、空のキャッシュで packageLoad の snapshot を一度評価する。指定位置から各フレームの番号、経過時間、パラメータ値をそのまま使い、リセットなしの render-frame で状態を引き継ぐ。区間前の物理状態は再現しない。ウォームアップも同じ評価経路を通す。
 - 出力は毎回 Git 管理外の `bench/local/bench-*/` を新設する。標準出力の `summary.json` のパスを保存する。各回の生標本は `normal-1.json` などに、集計は `summary.json` の `runs`（各回）と `pooled`（経路別の全標本）に残る。比較時は `identity`、`config`、実行環境の一致を確認する。版は `head`、変更ファイル一覧の `changes`、実行したバンドルの `environment.workerSha256` で区別できる。
 
 ## 数値の読み方

@@ -4,8 +4,8 @@ import type {
   RuntimePlayerStageMotionSettings,
   RuntimePlayerStageViewTransform
 } from "../../preload/runtime-player-bridge-contract";
-import { normalizeInputProfileHeadPositionDepth } from "../input-profiles/input-profile-head-position-normalization";
-import type { InputProfile } from "../input-profiles/input-profile-document";
+import { normalizeInputProfileHeadPositionDepth } from "../controllers/tracking/input-profiles/input-profile-head-position-normalization";
+import type { InputProfile } from "../controllers/tracking/input-profiles/input-profile-document";
 import { normalizeRuntimePlayerStageViewTransform } from "../window-state/window-state-document";
 import { normalizeInputProfileHeadPositionHorizontal } from "./stage-motion-input";
 import type { RuntimePlayerStageMotionDrive } from "../presence/stage-presence-drive";

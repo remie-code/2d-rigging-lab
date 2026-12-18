@@ -66,6 +66,8 @@ describe("Degraded解消 (autonomous host, DATA-driven empty states)", () => {
     expect(autonomousMarkup).toContain("Open Physiology");
     // The inert Stage Motion On/Off toggle is replaced.
     expect(autonomousMarkup).not.toContain("Toggle Stage Motion");
+    expect(autonomousMarkup).not.toContain("Look Forward");
+    expect(autonomousMarkup).toContain(">Physiology<");
   });
 
   it("Stage Motion panel shows the physiology-driven empty state", () => {
@@ -127,6 +129,24 @@ describe("Header Input pill degraded替え (DATA-driven, no role query)", () => 
 });
 
 describe("OverviewPage subsystem-availability layout", () => {
+  it("keeps shared operations available while the drive is unknown", () => {
+    const markup = renderToStaticMarkup(createElement(OverviewPage, {
+      ...overviewProps(), providesPhysiology: false, providesChannel: false,
+      physiologyStatus: null, channelStatus: null
+    }));
+    expect(markup).toContain("Character &amp; Model");
+    expect(markup).toContain("Outputs");
+    expect(markup).toContain("Open Runtime Export");
+    expect(markup).not.toContain("Connect Input");
+    expect(markup).not.toContain("Start Calibration");
+    const live = renderToStaticMarkup(createElement(LiveControllerPage, {
+      ...liveControllerProps(), drivenByPhysiology: null
+    }));
+    expect(live).toContain("Center Model");
+    expect(live).not.toContain("Look Forward");
+    expect(live).not.toContain("Toggle Stage Motion");
+  });
+
   it("renders Model / Physiology / Channel cards on the Autonomous Host", () => {
     const markup = renderToStaticMarkup(
       createElement(OverviewPage, {
@@ -146,24 +166,30 @@ describe("OverviewPage subsystem-availability layout", () => {
     expect(markup).toContain("Channel");
     expect(markup).toContain("Open Physiology");
     expect(markup).toContain("Open Channel");
+    expect(markup).toContain("Character &amp; Model");
+    expect(markup).toContain("Outputs");
+    expect(markup).toContain("Open Runtime Export");
     // The tracking-only Input panels are absent.
     expect(markup).not.toContain("Input Source");
     expect(markup).not.toContain("Connect Input");
   });
 
-  it("keeps the tracking 4-panel layout (no Channel card) on the Tracking Host", () => {
+  it("keeps the tracking controls alongside the shared Stage panels on the Tracking Host", () => {
     const markup = renderToStaticMarkup(
       createElement(OverviewPage, {
         ...overviewProps(),
         providesPhysiology: false,
         providesChannel: false,
-        physiologyStatus: null,
+        physiologyStatus: { available: false } as PhysiologyStatus,
         channelStatus: null
       })
     );
 
     expect(markup).toContain("Input Source");
     expect(markup).toContain("Input Profile");
+    expect(markup).toContain("Character &amp; Model");
+    expect(markup).toContain("Outputs");
+    expect(markup).toContain("Open Runtime Export");
     expect(markup).not.toContain("Open Channel");
   });
 });
@@ -232,6 +258,13 @@ function liveControllerProps() {
 
 function overviewProps() {
   return {
+    characters: {
+      read: vi.fn(), register: vi.fn(), select: vi.fn(), retry: vi.fn(), onStatusChanged: vi.fn()
+    },
+    outputs: {
+      getStatus: vi.fn(), setEnabled: vi.fn(), retry: vi.fn(), onStatusChanged: vi.fn()
+    },
+    browserSourceStatus: null,
     runtimeExportStatus: null,
     inputStatus: null,
     profileStatus: null,

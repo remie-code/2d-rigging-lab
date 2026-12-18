@@ -261,15 +261,20 @@ function attachWindowBoundsTracking(
     readonly windowState: RuntimePlayerWindowStateController;
   }
 ): void {
+  let lastBounds = window.getBounds();
+  input.windowState.updateWindowBounds(windowKey, lastBounds, "initial");
   const updateBounds = (): void => {
     if (window.isDestroyed()) {
       return;
     }
 
-    input.windowState.updateWindowBounds(windowKey, window.getBounds());
+    const next = window.getBounds();
+    if (next.x === lastBounds.x && next.y === lastBounds.y &&
+        next.width === lastBounds.width && next.height === lastBounds.height) return;
+    lastBounds = next;
+    input.windowState.updateWindowBounds(windowKey, next);
   };
 
-  updateBounds();
   window.on("move", updateBounds);
   window.on("resize", updateBounds);
   window.on("close", () => {

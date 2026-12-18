@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { archive, Recorder, inspect, valid, steps } from './recorder.mjs'
 import { at, replay } from './replay.mjs'
 import { listen } from './server.mjs'
-import { IFACIALMOCAP_UDP_START_REQUEST_V2 } from '../../apps/runtime-player/src/main/input-adapters/ifacialmocap/ifacialmocap-udp-start-request.ts'
+import { IFACIALMOCAP_UDP_START_REQUEST_V2 } from '../../apps/runtime-player/src/main/controllers/tracking/input-adapters/ifacialmocap/ifacialmocap-udp-start-request.ts'
 
 const frame = Buffer.from('jawOpen&45|mouthSmile_L-22|=head#1,2,3,4,5,6|rightEye#3,4,5|sendDataVersion=v2|')
 const local = '127.0.0.1'

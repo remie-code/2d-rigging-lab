@@ -1,10 +1,11 @@
 import type {
   RuntimePlayerStageMotionSettings,
+  RuntimePlayerStageMotionSettingsUpdate,
   RuntimePlayerStageStateSnapshot,
   RuntimePlayerStageViewTransform,
   RuntimePlayerWindowBounds
 } from "../../preload/runtime-player-bridge-contract";
-import { applyRuntimePlayerStageMotionSettingsUpdate } from "./window-state-stage-motion-settings";
+import { applyRuntimePlayerStageMotionSettingsUpdate, collectStageMotionEdits } from "./window-state-stage-motion-settings";
 import {
   normalizeRuntimePlayerStageAlwaysOnTop,
   normalizeRuntimePlayerStageViewTransform,
@@ -20,6 +21,7 @@ import {
 export type RuntimePlayerWindowStateControllerOptions = {
   readonly store: RuntimePlayerWindowStateStore;
   readonly snapshot: RuntimePlayerWindowStateStoreSnapshot;
+  readonly protectLegacyWindowState?: () => boolean;
   readonly debounceMs?: number;
   readonly nowIso?: () => string;
 };
@@ -32,6 +34,12 @@ export class RuntimePlayerWindowStateController {
     "saved";
   private warningMessages: readonly string[];
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private writes = Promise.resolve();
+  private finished = false;
+  private readonly movedWindows = new Set<RuntimePlayerWindowKey>();
+  private adjustedView = false;
+  private adjustedAlwaysOnTop = false;
+  private motionEdits: RuntimePlayerStageMotionSettingsUpdate = {};
   private readonly listeners =
     new Set<RuntimePlayerWindowStateControllerListener>();
   private readonly debounceMs: number;
@@ -84,9 +92,11 @@ export class RuntimePlayerWindowStateController {
 
   updateWindowBounds(
     windowKey: RuntimePlayerWindowKey,
-    bounds: RuntimePlayerWindowBounds
+    bounds: RuntimePlayerWindowBounds,
+    source: "initial" | "changed" = "changed"
   ): void {
     const normalizedBounds = normalizeWindowBounds(bounds);
+    if (source === "changed") this.movedWindows.add(windowKey);
 
     this.document = {
       ...this.document,
@@ -103,6 +113,7 @@ export class RuntimePlayerWindowStateController {
   }
 
   updateStageViewTransform(transform: unknown): RuntimePlayerStageViewTransform {
+    this.adjustedView = true;
     const normalizedTransform =
       normalizeRuntimePlayerStageViewTransform(transform);
 
@@ -119,6 +130,7 @@ export class RuntimePlayerWindowStateController {
   }
 
   updateStageAlwaysOnTop(value: unknown): boolean {
+    this.adjustedAlwaysOnTop = true;
     const alwaysOnTop = normalizeRuntimePlayerStageAlwaysOnTop(value);
 
     this.document = {
@@ -140,6 +152,9 @@ export class RuntimePlayerWindowStateController {
       this.document.stageMotion.settings,
       update
     );
+    if (this.options.protectLegacyWindowState?.()) {
+      this.motionEdits = collectStageMotionEdits(this.motionEdits, update, settings);
+    }
 
     this.document = {
       ...this.document,
@@ -153,16 +168,54 @@ export class RuntimePlayerWindowStateController {
     return settings;
   }
 
-  async flush(): Promise<void> {
+  // The first snapshot can be a fallback for a damaged file. Use the same
+  // validated pair as selection migration, preserving intervening edits.
+  recoverLegacyWindowState(snapshot: RuntimePlayerWindowStateStoreSnapshot): void {
+    if (this.finished || snapshot.state !== "loaded") return;
+    const recovered = snapshot.document;
+    const current = this.document;
+    const windows = { ...recovered.windows };
+    for (const key of this.movedWindows) {
+      const moved = current.windows[key];
+      if (moved) windows[key] = moved;
+    }
+    this.document = {
+      ...recovered,
+      windows,
+      stageView: this.adjustedView ? current.stageView : recovered.stageView,
+      stageEnvironment: this.adjustedAlwaysOnTop ? current.stageEnvironment : recovered.stageEnvironment,
+      stageMotion: {
+        settings: applyRuntimePlayerStageMotionSettingsUpdate(recovered.stageMotion.settings, this.motionEdits)
+      },
+      updatedAtIso: this.nowIso()
+    };
+    this.warningMessages = snapshot.warningMessages;
+    this.scheduleSave();
+  }
+
+  flush(): Promise<void> {
+    if (this.finished) return this.writes;
     if (this.saveTimer !== null) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
 
-    await this.writeCurrentDocument();
+    const snapshot = this.document;
+    const protectedAtRequest = this.options.protectLegacyWindowState?.() ?? false;
+    this.writes = this.writes.then(() => this.writeDocument(snapshot, protectedAtRequest));
+    return this.writes;
+  }
+
+  // Electron closes the remaining windows after the final quit. Those close
+  // events must not start another write while the slot is being released.
+  finish(): Promise<void> {
+    const pending = this.flush();
+    this.finished = true;
+    return pending;
   }
 
   private scheduleSave(): void {
+    if (this.finished) return;
     if (this.saveTimer !== null) {
       clearTimeout(this.saveTimer);
     }
@@ -176,15 +229,23 @@ export class RuntimePlayerWindowStateController {
 
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      void this.writeCurrentDocument();
+      void this.flush();
     }, this.debounceMs);
   }
 
-  private async writeCurrentDocument(): Promise<void> {
+  private async writeDocument(snapshot: RuntimePlayerWindowStateDocument, protectedAtRequest: boolean): Promise<void> {
+    if (protectedAtRequest || this.options.protectLegacyWindowState?.()) {
+      this.warningMessages = [
+        ...this.options.snapshot.warningMessages,
+        "Window settings were not saved. Retry the Stage settings import to protect the previous framing."
+      ];
+      this.setSaveStatus("save-failed");
+      return;
+    }
     this.setSaveStatus("saving");
 
     try {
-      await this.options.store.saveDocument(this.document);
+      await this.options.store.saveDocument(snapshot);
       this.warningMessages = [];
       this.setSaveStatus("saved");
     } catch (error) {

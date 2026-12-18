@@ -1,8 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
+import { RefreshCcw } from "lucide-react";
 
 import {
+  ErrorNotice,
   FeedbackNotice,
+  IconTextButton,
   type ControlFeedbackTone
 } from "./control-window-components";
 import {
@@ -35,6 +38,7 @@ import { MappingPage } from "./mapping-page";
 import { OverviewPage } from "./overview-page";
 import { PerformanceDiagnosticsPage } from "./performance-diagnostics-page";
 import { StagePage } from "./stage-page";
+import { StageSettingsWarning } from "./stage-settings-warning";
 import type {
   RuntimePlayerDynamicsTuningActionResult,
   RuntimePlayerDynamicsTuningGroupUpdateRequest,
@@ -114,6 +118,8 @@ export function ControlWindowApp(): ReactElement {
     useState<RuntimePlayerDynamicsTuningStatus | null>(null);
   const [physiologyStatus, setPhysiologyStatus] =
     useState<PhysiologyStatus | null>(null);
+  const [availabilityFailed, setAvailabilityFailed] = useState(false);
+  const retryAvailability = useRef<(() => void) | null>(null);
   const [channelStatus, setChannelStatus] =
     useState<RuntimePlayerControlChannelStatus | null>(null);
   const [variantStatus, setVariantStatus] =
@@ -137,6 +143,11 @@ export function ControlWindowApp(): ReactElement {
   const [copyDiagnosticsState, setCopyDiagnosticsState] =
     useState<InputDiagnosticsCopyState>("idle");
 
+  function openOverview(): void {
+    setActivePage("overview");
+    window.scrollTo(0, 0);
+  }
+
   useEffect(() => {
     let active = true;
     let startupRestoreTimer: number | null = null;
@@ -158,7 +169,7 @@ export function ControlWindowApp(): ReactElement {
         void window.runtimePlayer.runtimeExport
           .restoreLastDirectory({ reason: "startup" })
           .then((result) => {
-            if (!active) {
+            if (!active || result.result === "superseded") {
               return;
             }
 
@@ -205,44 +216,22 @@ export function ControlWindowApp(): ReactElement {
         setNativeStageRenderMetrics(metrics);
       }
     });
-    window.runtimePlayer.input.getStatus().then((status) => {
-      if (active) {
-        setInputStatus(status);
-        setInputDiagnostics(status.diagnostics);
-        setReceivePortInput(String(status.receivePort));
-        setIphoneHostInput(status.iphoneHost ?? "");
-      }
-    });
-    window.runtimePlayer.input.getDiagnostics().then((diagnostics) => {
-      if (active) {
-        setInputDiagnostics(diagnostics);
-      }
-    });
-    window.runtimePlayer.inputProfile.getStatus().then((status) => {
-      if (active) {
-        setInputProfileStatus(status);
-        if (status.calibration !== null) {
-          setCalibrationName(status.calibration.displayName);
-        }
-      }
-    });
-    window.runtimePlayer.modelMapping.getStatus().then((status) => {
-      if (active) {
-        setMappingStatus(status);
-      }
-    });
     const unsubscribeDynamicsTuning =
       connectControlWindowDynamicsTuningStatusBridge({
         runtimePlayer: window.runtimePlayer,
         isActive: () => active,
         onStatus: setDynamicsTuningStatus
       });
-    const unsubscribePhysiology =
+    const physiology =
       connectControlWindowPhysiologyStatusBridge({
         runtimePlayer: window.runtimePlayer,
-        isActive: () => active,
-        onStatus: setPhysiologyStatus
+        onStatus(status) {
+          setAvailabilityFailed(false);
+          setPhysiologyStatus(status);
+        },
+        onError: () => setAvailabilityFailed(true)
       });
+    retryAvailability.current = physiology.retry;
     const unsubscribeChannel =
       connectControlWindowChannelStatusBridge({
         runtimePlayer: window.runtimePlayer,
@@ -263,6 +252,8 @@ export function ControlWindowApp(): ReactElement {
     const unsubscribeRuntimeExport =
       window.runtimePlayer.runtimeExport.onStatusChanged((status) => {
         if (active) {
+          // A selection from the shared list also replaces the previous export.
+          if (status.status === "loading") setFeedback(null);
           setRuntimeExportStatus(status);
         }
       });
@@ -283,34 +274,6 @@ export function ControlWindowApp(): ReactElement {
       window.runtimePlayer.stageView.onRenderMetricsChanged((metrics) => {
         if (active) {
           setNativeStageRenderMetrics(metrics);
-        }
-      });
-    const unsubscribeInputStatus =
-      window.runtimePlayer.input.onStatusChanged((status) => {
-        if (active) {
-          setInputStatus(status);
-          setInputDiagnostics(status.diagnostics);
-        }
-      });
-    const unsubscribeInputDiagnostics =
-      window.runtimePlayer.input.onDiagnosticsChanged((diagnostics) => {
-        if (active) {
-          setInputDiagnostics(diagnostics);
-        }
-      });
-    const unsubscribeInputProfile =
-      window.runtimePlayer.inputProfile.onStatusChanged((status) => {
-        if (active) {
-          setInputProfileStatus(status);
-          if (status.calibration !== null) {
-            setCalibrationName(status.calibration.displayName);
-          }
-        }
-      });
-    const unsubscribeModelMapping =
-      window.runtimePlayer.modelMapping.onStatusChanged((status) => {
-        if (active) {
-          setMappingStatus(status);
         }
       });
     const unsubscribeVariants =
@@ -335,17 +298,35 @@ export function ControlWindowApp(): ReactElement {
       unsubscribeStageView();
       unsubscribeStageState();
       unsubscribeStageRenderMetrics();
-      unsubscribeInputStatus();
-      unsubscribeInputDiagnostics();
-      unsubscribeInputProfile();
-      unsubscribeModelMapping();
       unsubscribeDynamicsTuning();
-      unsubscribePhysiology();
+      retryAvailability.current = null;
+      physiology.dispose();
       unsubscribeChannel();
       unsubscribeVariants();
       unsubscribeBrowserSource();
     };
   }, []);
+
+  const physiologyAvailable = physiologyStatus?.available;
+  useEffect(() => connectControlWindowTrackingBridge({
+    runtimePlayer: window.runtimePlayer,
+    physiologyAvailable,
+    onInput(status, initial) {
+      setInputStatus(status);
+      setInputDiagnostics(status.diagnostics);
+      if (initial) {
+        setReceivePortInput(String(status.receivePort));
+        setIphoneHostInput(status.iphoneHost ?? "");
+      }
+    },
+    onDiagnostics: setInputDiagnostics,
+    onProfile(status) {
+      setInputProfileStatus(status);
+      if (status.calibration !== null) setCalibrationName(status.calibration.displayName);
+    },
+    onMapping: setMappingStatus,
+    onError: (error) => setFeedback({ tone: "error", message: getErrorMessage(error) })
+  }), [physiologyAvailable]);
 
   async function runStageAction(
     action: () => Promise<RuntimePlayerStageViewActionResult>
@@ -403,13 +384,19 @@ export function ControlWindowApp(): ReactElement {
   async function openRuntimeExportDirectory(): Promise<void> {
     const result = await window.runtimePlayer.runtimeExport.openDirectory();
 
-    setFeedback(createRuntimeExportFeedback(result));
+    if (result.result !== "superseded") {
+      setFeedback(createRuntimeExportFeedback(result));
+    }
   }
 
   async function retryRuntimeExportRestore(): Promise<void> {
     const result = await window.runtimePlayer.runtimeExport.restoreLastDirectory({
       reason: "retry"
     });
+
+    if (result.result === "superseded") {
+      return;
+    }
 
     if (result.result !== "not-configured") {
       setRuntimeExportStatus(result.runtimeExport);
@@ -706,6 +693,7 @@ export function ControlWindowApp(): ReactElement {
     setIphoneHostInput,
     setCalibrationName,
     setActivePage,
+    openOverview,
     openRuntimeExportDirectory,
     retryRuntimeExportRestore,
     connectInputSource,
@@ -727,10 +715,11 @@ export function ControlWindowApp(): ReactElement {
   return (
     <ControlWindowShell
       activePage={activePage}
+      hasTracking={physiologyAvailable === false}
       role={startupStatus?.role ?? null}
       runtimeExportLabel={runtimeExportLoadedLabel}
       runtimeExportTone={getRuntimeExportTone(runtimeExportStatus)}
-      inputLabel={getControlWindowHeaderInputLabel({
+      inputLabel={availabilityFailed ? "Input unknown" : getControlWindowHeaderInputLabel({
         drivenByPhysiology,
         inputStatus
       })}
@@ -759,9 +748,28 @@ export function ControlWindowApp(): ReactElement {
       lookForwardDisabled={!lookForwardAvailable}
       runtimeExportBusy={runtimeExportStatus?.status === "loading"}
     >
+      {physiologyStatus === null && (availabilityFailed ? (
+        <div className="grid justify-items-start gap-2">
+          <ErrorNotice title="Could not check which input controls are available." details={[]} />
+          <IconTextButton
+            icon={RefreshCcw}
+            label="Retry Input Check"
+            variant="secondary"
+            onClick={() => {
+              setAvailabilityFailed(false);
+              retryAvailability.current?.();
+            }}
+          />
+        </div>
+      ) : (
+        <p role="status" className="text-sm text-neutral-300">Checking input availability</p>
+      ))}
+      {activePage !== "overview" && (
+        <StageSettingsWarning api={window.runtimePlayer.characters} onOpenOverview={openOverview} />
+      )}
       {page}
 
-      {shouldRenderInputDiagnosticsPanel(activePage) ? (
+      {physiologyAvailable === false && shouldRenderInputDiagnosticsPanel(activePage) ? (
         <InputDiagnosticsPanel
           status={inputStatus}
           diagnostics={inputDiagnostics}
@@ -778,6 +786,54 @@ export function ControlWindowApp(): ReactElement {
       />
     </ControlWindowShell>
   );
+}
+
+// Tracking handlers only exist when the physiology subsystem is absent.
+// Wait for the availability snapshot instead of inferring a role during startup.
+export function connectControlWindowTrackingBridge(input: {
+  readonly runtimePlayer: Pick<RuntimePlayerApi, "input" | "inputProfile" | "modelMapping">;
+  readonly physiologyAvailable: boolean | undefined;
+  readonly onInput: (status: RuntimePlayerInputStatus, initial: boolean) => void;
+  readonly onDiagnostics: (diagnostics: RuntimePlayerInputDiagnosticsSnapshot) => void;
+  readonly onProfile: (status: RuntimePlayerInputProfileStatus) => void;
+  readonly onMapping: (status: RuntimePlayerMappingStatus) => void;
+  readonly onError: (error: unknown) => void;
+}): (() => void) | undefined {
+  if (input.physiologyAvailable !== false) return;
+  const { input: tracking, inputProfile, modelMapping } = input.runtimePlayer;
+  let active = true;
+  function watch<T>(
+    read: () => Promise<T>,
+    subscribe: (receive: (value: T) => void) => () => void,
+    receive: (value: T, initial: boolean) => void
+  ) {
+    let notified = false;
+    const unsubscribe = subscribe((value) => {
+      const initial = !notified;
+      notified = true;
+      if (active) receive(value, initial);
+    });
+    void read().then(
+      (value) => {
+        if (active && !notified) {
+          notified = true;
+          receive(value, true);
+        }
+      },
+      (error) => { if (active && !notified) input.onError(error); }
+    );
+    return unsubscribe;
+  }
+  const subscriptions = [
+    watch(tracking.getStatus, tracking.onStatusChanged, input.onInput),
+    watch(tracking.getDiagnostics, tracking.onDiagnosticsChanged, input.onDiagnostics),
+    watch(inputProfile.getStatus, inputProfile.onStatusChanged, input.onProfile),
+    watch(modelMapping.getStatus, modelMapping.onStatusChanged, input.onMapping)
+  ];
+  return () => {
+    active = false;
+    for (const unsubscribe of subscriptions) unsubscribe();
+  };
 }
 
 export function shouldRenderInputDiagnosticsPanel(
@@ -860,21 +916,37 @@ export function renderControlWindowChannelRoute(input: {
 }
 
 export function connectControlWindowPhysiologyStatusBridge(input: {
-  readonly runtimePlayer: Pick<RuntimePlayerApi, "physiology">;
-  readonly isActive: () => boolean;
+  readonly runtimePlayer: {
+    readonly physiology: Pick<RuntimePlayerApi["physiology"], "getStatus" | "onStatusChanged">;
+  };
   readonly onStatus: (status: PhysiologyStatus) => void;
-}): () => void {
-  input.runtimePlayer.physiology.getStatus().then((status) => {
-    if (input.isActive()) {
-      input.onStatus(status);
-    }
+  readonly onError: () => void;
+}) {
+  // A notification can establish the drive while a read is delayed. Never
+  // let the older reply re-enable tracking or reinstate a dismissed error.
+  let version = 0;
+  let active = true;
+  const { physiology } = input.runtimePlayer;
+  const unsubscribe = physiology.onStatusChanged((status) => {
+    ++version;
+    if (active) input.onStatus(status);
   });
-
-  return input.runtimePlayer.physiology.onStatusChanged((status) => {
-    if (input.isActive()) {
-      input.onStatus(status);
+  function retry() {
+    if (!active) return;
+    const request = ++version;
+    void physiology.getStatus().then(
+      (status) => { if (active && request === version) input.onStatus(status); },
+      () => { if (active && request === version) input.onError(); }
+    );
+  }
+  retry();
+  return {
+    retry,
+    dispose() {
+      active = false;
+      unsubscribe();
     }
-  });
+  };
 }
 
 export function renderControlWindowPhysiologyRoute(input: {
@@ -986,6 +1058,7 @@ function renderActivePage(input: {
   readonly setIphoneHostInput: (value: string) => void;
   readonly setCalibrationName: (value: string) => void;
   readonly setActivePage: (page: ControlWindowPage) => void;
+  readonly openOverview: () => void;
   readonly openRuntimeExportDirectory: () => Promise<void>;
   readonly retryRuntimeExportRestore: () => Promise<void>;
   readonly connectInputSource: () => Promise<void>;
@@ -1018,7 +1091,12 @@ function renderActivePage(input: {
   readonly runStageAction: (
     action: () => Promise<RuntimePlayerStageViewActionResult>
   ) => Promise<void>;
-}): ReactElement {
+}): ReactElement | null {
+  // Unknown availability only blocks operations that require a specific drive.
+  if (input.physiologyStatus === null && (
+    input.activePage === "input" || input.activePage === "mapping" || input.activePage === "physiology"
+  )) return null;
+  const motionDrive = input.physiologyStatus === null ? null : input.drivenByPhysiology;
   if (input.activePage === "live-controller") {
     return (
       <LiveControllerPage
@@ -1028,7 +1106,7 @@ function renderActivePage(input: {
         browserSourceStatus={input.browserSourceStatus}
         stageState={input.stageState}
         lookForwardAvailable={input.lookForwardAvailable}
-        drivenByPhysiology={input.drivenByPhysiology}
+        drivenByPhysiology={motionDrive}
         stagePngCaptureBusy={input.stagePngCaptureBusy}
         onOpenPhysiology={() => input.setActivePage("physiology")}
         onSelectSingleVariant={(group, variantId) =>
@@ -1211,11 +1289,12 @@ function renderActivePage(input: {
   if (input.activePage === "stage") {
     return (
       <StagePage
+        onOpenOverview={input.openOverview}
         stageState={input.stageState}
         inputProfileStatus={input.inputProfileStatus}
         runtimeExportStatus={input.runtimeExportStatus}
         browserSourceStatus={input.browserSourceStatus}
-        drivenByPhysiology={input.drivenByPhysiology}
+        drivenByPhysiology={motionDrive}
         stagePngCaptureBusy={input.stagePngCaptureBusy}
         onFocusStage={() =>
           void input.runStageAction(() => window.runtimePlayer.focusStage())
@@ -1295,6 +1374,9 @@ function renderActivePage(input: {
 
   return (
     <OverviewPage
+      characters={window.runtimePlayer.characters}
+      outputs={window.runtimePlayer.outputs}
+      browserSourceStatus={input.browserSourceStatus}
       runtimeExportStatus={input.runtimeExportStatus}
       inputStatus={input.inputStatus}
       profileStatus={input.inputProfileStatus}
@@ -1373,7 +1455,7 @@ function canStartNearFarSectionCalibration(
 }
 
 function createRuntimeExportFeedback(
-  result: RuntimeExportOpenDirectoryResult
+  result: Exclude<RuntimeExportOpenDirectoryResult, { result: "superseded" }>
 ): ControlFeedback {
   if (result.result === "canceled") {
     return {
@@ -1396,7 +1478,7 @@ function createRuntimeExportFeedback(
 }
 
 function createRuntimeExportRestoreFeedback(
-  result: RuntimeExportRestoreLastDirectoryResult
+  result: Exclude<RuntimeExportRestoreLastDirectoryResult, { result: "superseded" }>
 ): ControlFeedback {
   if (result.result === "not-configured") {
     return {

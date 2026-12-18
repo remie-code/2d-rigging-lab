@@ -1,6 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -25,7 +23,6 @@ import type {
   RuntimeExportRestoreLastDirectoryResult,
   RuntimeExportSummary
 } from "../../preload/runtime-export-bridge-contract";
-import { RuntimePlayerStartupStateStore } from "../startup-state/runtime-player-startup-state-store";
 import type { RuntimePlayerWindowSet } from "../window-management/runtime-player-windows";
 import { RuntimeExportLoaderError } from "./runtime-export-errors";
 import { registerRuntimeExportBridgeHandlers } from "./runtime-export-bridge-handlers";
@@ -45,20 +42,95 @@ beforeEach(() => {
   );
 });
 
+function targets(savedPath: string | null = null) {
+  const save = vi.fn(async (_path: string) => {});
+  const manualTarget = (directoryPath: string) => ({
+    directoryPath,
+    prepare: async () => ({
+      applyView: vi.fn(),
+      remember: () => save(directoryPath)
+    })
+  });
+  const restoreTarget = vi.fn(async () => savedPath ? manualTarget(savedPath) : null);
+  return { manualTarget, restoreTarget, save };
+}
+
 describe("registerRuntimeExportBridgeHandlers startup restore", () => {
-  it("saves the last successful Runtime Export directory after manual open", async () => {
-    const userDataPath = await mkdtemp(
-      path.join(os.tmpdir(), "runtime-player-runtime-export-")
+  it.each(["loaded", "error"])("ignores a late restore (%s) after a manual open", async (outcome) => {
+    const windows = createFakeWindows();
+    const selection = targets("old");
+    const { save } = selection;
+    let finish!: () => void;
+    const waiting = new Promise<void>((resolve) => { finish = resolve; });
+    const loadDirectory = vi.fn(async (directoryPath: string) => {
+      if (directoryPath === "old") {
+        await waiting;
+        if (outcome === "error") throw new Error("late failure");
+      }
+      return { directoryPath, payload: createLoadedPayload(directoryPath) };
+    });
+    const onRuntimeExportCleared = vi.fn();
+    const onRuntimeExportLoaded = vi.fn();
+    const session = registerRuntimeExportBridgeHandlers({
+      windows, ...selection, loadDirectory, onRuntimeExportLoaded, onRuntimeExportCleared
+    });
+    const stale = invokeHandler<Promise<RuntimeExportRestoreLastDirectoryResult>>(
+      runtimeExportBridgeChannels.restoreLastDirectory
     );
+    await setImmediate();
+    expect(loadDirectory).toHaveBeenCalledWith("old");
+    electronMocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: ["new"] });
+    expect(await invokeHandler(runtimeExportBridgeChannels.openDirectory)).toMatchObject({
+      result: "loaded", runtimeExport: { directoryPath: "new" }
+    });
+    expect(save).toHaveBeenCalledWith("new");
+    vi.clearAllMocks();
+    finish();
+    expect(await stale).toEqual({ result: "superseded" });
+    expect(session.getLoadedPayload()?.summary.modelDisplayName).toBe("new");
+    expect(onRuntimeExportLoaded).not.toHaveBeenCalled();
+    expect(onRuntimeExportCleared).not.toHaveBeenCalled();
+    expect(windows.stageWindow.webContents.send).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("ignores a late dialog but does not supersede a load when a dialog is canceled", async () => {
+    const loadDirectory = vi.fn(async (directoryPath: string) => ({
+      directoryPath, payload: createLoadedPayload(directoryPath)
+    }));
+    const session = registerRuntimeExportBridgeHandlers({ windows: createFakeWindows(), ...targets(), loadDirectory });
+    let finish!: () => void;
+    electronMocks.showOpenDialog.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { finish = resolve; });
+      return { canceled: false, filePaths: ["stale"] };
+    });
+    const stale = invokeHandler<Promise<RuntimeExportOpenDirectoryResult>>(runtimeExportBridgeChannels.openDirectory);
+    let finishRead!: () => void;
+    loadDirectory.mockImplementationOnce(async (directoryPath) => {
+      await new Promise<void>((resolve) => { finishRead = resolve; });
+      return { directoryPath, payload: createLoadedPayload(directoryPath) };
+    });
+    electronMocks.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ["current"] });
+    const current = invokeHandler<Promise<RuntimeExportOpenDirectoryResult>>(runtimeExportBridgeChannels.openDirectory);
+    await setImmediate();
+    electronMocks.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    expect(await invokeHandler(runtimeExportBridgeChannels.openDirectory)).toMatchObject({ result: "canceled" });
+    finish();
+    expect(await stale).toEqual({ result: "superseded" });
+    finishRead();
+    expect(await current).toMatchObject({ result: "loaded" });
+    expect(loadDirectory).toHaveBeenCalledOnce();
+    expect(session.getStatus()).toMatchObject({ directoryPath: "current" });
+  });
+
+  it("saves the last successful Runtime Export directory after manual open", async () => {
     const selectedPath = "C:/exports/manual.runtime-export";
     const payload = createLoadedPayload("Manual Model");
     const loadDirectory = vi.fn(async () => ({
       directoryPath: selectedPath,
       payload
     }));
-    const startupStateStore = new RuntimePlayerStartupStateStore({
-      userDataPath
-    });
+    const selection = targets();
     const windows = createFakeWindows();
 
     electronMocks.showOpenDialog.mockResolvedValue({
@@ -68,13 +140,12 @@ describe("registerRuntimeExportBridgeHandlers startup restore", () => {
     registerRuntimeExportBridgeHandlers({
       windows,
       loadDirectory,
-      startupStateStore
+      ...selection
     });
 
     const result = await invokeHandler<Promise<RuntimeExportOpenDirectoryResult>>(
       runtimeExportBridgeChannels.openDirectory
     );
-    const snapshot = await startupStateStore.getSnapshot();
 
     expect(result).toMatchObject({
       result: "loaded",
@@ -83,7 +154,7 @@ describe("registerRuntimeExportBridgeHandlers startup restore", () => {
         operation: "manual-open"
       }
     });
-    expect(snapshot.document.lastRuntimeExportDirectory).toBe(selectedPath);
+    expect(selection.save).toHaveBeenCalledWith(selectedPath);
     expect(loadDirectory).toHaveBeenCalledWith(selectedPath);
     expect(windows.stageWindow.webContents.send).toHaveBeenCalledWith(
       runtimeExportBridgeChannels.loadedPayload,
@@ -92,9 +163,6 @@ describe("registerRuntimeExportBridgeHandlers startup restore", () => {
   });
 
   it("restores the saved Runtime Export directory on startup through the shared load path", async () => {
-    const userDataPath = await mkdtemp(
-      path.join(os.tmpdir(), "runtime-player-runtime-export-")
-    );
     const savedPath = "D:/exports/saved.runtime-export";
     const payload = createLoadedPayload("Restored Model");
     const onRuntimeExportLoaded = vi.fn();
@@ -102,19 +170,13 @@ describe("registerRuntimeExportBridgeHandlers startup restore", () => {
       directoryPath: savedPath,
       payload
     }));
-    const startupStateStore = new RuntimePlayerStartupStateStore({
-      userDataPath
-    });
+    const selection = targets(savedPath);
     const windows = createFakeWindows();
-    await startupStateStore.saveLastRuntimeExportDirectory(
-      savedPath,
-      "2026-06-23T00:00:00.000Z"
-    );
 
     registerRuntimeExportBridgeHandlers({
       windows,
       loadDirectory,
-      startupStateStore,
+      ...selection,
       onRuntimeExportLoaded
     });
 
@@ -130,7 +192,8 @@ describe("registerRuntimeExportBridgeHandlers startup restore", () => {
         operation: "startup-restore"
       }
     });
-    expect(onRuntimeExportLoaded).toHaveBeenCalledWith(payload);
+    expect(onRuntimeExportLoaded).toHaveBeenCalledWith(payload, expect.any(Function), expect.any(Function));
+    expect(selection.save).toHaveBeenCalledWith(savedPath);
     expect(electronMocks.showOpenDialog).not.toHaveBeenCalled();
     expect(windows.controlWindow.webContents.send).toHaveBeenCalledWith(
       runtimeExportBridgeChannels.statusChanged,
@@ -143,17 +206,8 @@ describe("registerRuntimeExportBridgeHandlers startup restore", () => {
   });
 
   it("reports a retry restore error without clearing the saved invalid path", async () => {
-    const userDataPath = await mkdtemp(
-      path.join(os.tmpdir(), "runtime-player-runtime-export-")
-    );
     const savedPath = "Z:/missing/saved.runtime-export";
-    const startupStateStore = new RuntimePlayerStartupStateStore({
-      userDataPath
-    });
-    await startupStateStore.saveLastRuntimeExportDirectory(
-      savedPath,
-      "2026-06-23T00:00:00.000Z"
-    );
+    const selection = targets(savedPath);
     const loadDirectory = vi.fn(async () => {
       throw new RuntimeExportLoaderError(
         "runtimeExport.missingArtifact",
@@ -166,13 +220,12 @@ describe("registerRuntimeExportBridgeHandlers startup restore", () => {
     registerRuntimeExportBridgeHandlers({
       windows,
       loadDirectory,
-      startupStateStore
+      ...selection
     });
 
     const result = await invokeHandler<
       Promise<RuntimeExportRestoreLastDirectoryResult>
     >(runtimeExportBridgeChannels.restoreLastDirectory, { reason: "retry" });
-    const snapshot = await startupStateStore.getSnapshot();
 
     expect(result).toMatchObject({
       result: "error",
@@ -186,7 +239,7 @@ describe("registerRuntimeExportBridgeHandlers startup restore", () => {
         }
       }
     });
-    expect(snapshot.document.lastRuntimeExportDirectory).toBe(savedPath);
+    expect(selection.save).not.toHaveBeenCalled();
     expect(windows.controlWindow.webContents.send).toHaveBeenCalledWith(
       runtimeExportBridgeChannels.statusChanged,
       expect.objectContaining({
@@ -197,17 +250,8 @@ describe("registerRuntimeExportBridgeHandlers startup restore", () => {
   });
 
   it("reports a startup restore error without clearing the saved invalid path", async () => {
-    const userDataPath = await mkdtemp(
-      path.join(os.tmpdir(), "runtime-player-runtime-export-")
-    );
     const savedPath = "Z:/missing/startup.runtime-export";
-    const startupStateStore = new RuntimePlayerStartupStateStore({
-      userDataPath
-    });
-    await startupStateStore.saveLastRuntimeExportDirectory(
-      savedPath,
-      "2026-06-23T00:00:00.000Z"
-    );
+    const selection = targets(savedPath);
     const loadDirectory = vi.fn(async () => {
       throw new RuntimeExportLoaderError(
         "runtimeExport.missingArtifact",
@@ -220,13 +264,12 @@ describe("registerRuntimeExportBridgeHandlers startup restore", () => {
     registerRuntimeExportBridgeHandlers({
       windows,
       loadDirectory,
-      startupStateStore
+      ...selection
     });
 
     const result = await invokeHandler<
       Promise<RuntimeExportRestoreLastDirectoryResult>
     >(runtimeExportBridgeChannels.restoreLastDirectory, { reason: "startup" });
-    const snapshot = await startupStateStore.getSnapshot();
 
     expect(result).toMatchObject({
       result: "error",
@@ -240,7 +283,7 @@ describe("registerRuntimeExportBridgeHandlers startup restore", () => {
         }
       }
     });
-    expect(snapshot.document.lastRuntimeExportDirectory).toBe(savedPath);
+    expect(selection.save).not.toHaveBeenCalled();
     expect(windows.controlWindow.webContents.send).toHaveBeenCalledWith(
       runtimeExportBridgeChannels.statusChanged,
       expect.objectContaining({
@@ -253,17 +296,13 @@ describe("registerRuntimeExportBridgeHandlers startup restore", () => {
   });
 
   it("returns not-configured when no saved Runtime Export path exists", async () => {
-    const startupStateStore = new RuntimePlayerStartupStateStore({
-      userDataPath: await mkdtemp(
-        path.join(os.tmpdir(), "runtime-player-runtime-export-")
-      )
-    });
+    const selection = targets();
     const loadDirectory = vi.fn();
 
     registerRuntimeExportBridgeHandlers({
       windows: createFakeWindows(),
       loadDirectory,
-      startupStateStore
+      ...selection
     });
 
     const result = await invokeHandler<

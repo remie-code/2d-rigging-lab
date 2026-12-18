@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { semanticSlotDefinitions } from "../live-mapping/semantic-slot-definitions";
+import { semanticSlotDefinitions } from "../models/two-d/mapping/semantic-slot-definitions";
 import {
   BODY_X_SLOT_ID,
   BODY_Z_SLOT_ID,

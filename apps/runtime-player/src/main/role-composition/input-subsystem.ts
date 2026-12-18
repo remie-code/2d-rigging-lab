@@ -1,36 +1,33 @@
 import type { TrackingFrame } from "../../preload/input-tracking-frame-contract";
 import type { RuntimePlayerInputSessionNeutralSnapshot } from "../../preload/input-profile-bridge-contract";
 import type { RuntimeExportLoadedPayload } from "../../preload/runtime-export-bridge-contract";
-import type { InputProfile } from "../input-profiles/input-profile-document";
-import { registerInputBridgeHandlers as defaultRegisterInputBridgeHandlers } from "../input-bridge-handlers";
-import { registerInputProfileBridgeHandlers as defaultRegisterInputProfileBridgeHandlers } from "../input-profile-bridge-handlers";
-import { registerModelMappingBridgeHandlers as defaultRegisterModelMappingBridgeHandlers } from "../model-mapping-bridge-handlers";
-import { createAutoMappingSlots, createDirectTargetCandidates } from "../live-mapping/runtime-export-auto-mapping";
-import { RuntimePlayerControlChannelOverlayStore } from "../control-channel/control-channel-overlay-store";
+import type { InputProfile } from "../controllers/tracking/input-profiles/input-profile-document";
+import { registerInputBridgeHandlers as defaultRegisterInputBridgeHandlers } from "../controllers/tracking/input-bridge-handlers";
+import { registerInputProfileBridgeHandlers as defaultRegisterInputProfileBridgeHandlers } from "../controllers/tracking/input-profile-bridge-handlers";
+import { registerModelMappingBridgeHandlers as defaultRegisterModelMappingBridgeHandlers } from "../models/two-d/mapping/model-mapping-bridge-handlers";
+import { createAutoMappingSlots, createDirectTargetCandidates } from "../models/two-d/mapping/runtime-export-auto-mapping";
+import { RuntimePlayerControlChannelOverlayStore } from "../controllers/autonomous/control-channel/control-channel-overlay-store";
 import {
   createAutonomousFrameHeart as defaultCreateAutonomousFrameHeart,
   deriveAutonomousSessionSeed
-} from "./autonomous-frame-heart";
+} from "../models/two-d/mapping/autonomous-frame-heart";
 import type { PhysiologyConfigProvider } from "../physiology";
 import {
   deriveStagePresenceStageMotionSettings,
   type RuntimePlayerStageMotionDrive
 } from "../presence/stage-presence-drive";
-import type { RuntimePlayerBodyFollowState } from "../live-mapping/body-follow-state";
-import type { RuntimePlayerVowelLipsyncState } from "../live-mapping/vowel-lipsync-estimator";
-import type { RuntimePlayerLiveMappingState } from "../live-mapping/live-mapping-state";
+import type { RuntimePlayerBodyFollowState } from "../models/two-d/mapping/body-follow-state";
+import type { RuntimePlayerVowelLipsyncState } from "../controllers/tracking/vowel-lipsync-estimator";
+import type { RuntimePlayerLiveMappingState } from "../models/two-d/mapping/live-mapping-state";
 import type { RuntimePlayerLiveParameterBridgeRegistration } from "../live-parameter-bridge-handlers";
-import type { ModelMappingProfileStore } from "../model-mapping-profiles/model-mapping-profile-store";
+import type { ModelMappingProfileStore } from "../models/two-d/mapping/profiles/model-mapping-profile-store";
 import type { RuntimePlayerHostRole } from "../profile-slots/host-role";
 import type { RuntimePlayerWindowSet } from "../window-management/runtime-player-windows";
 
 /**
- * The seam the composition root wires the rest of the app to, regardless of
- * role. The Tracking Host builds the real input/tracking pipeline behind it; the
- * Autonomous Host builds an inert (static-display) implementation. Every method
- * the composition root needs from "the input side" lives here so there is a
- * single, role-selected object rather than scattered runtime `if (role === ...)`
- * checks.
+ * Stage keeps this role-specific subsystem across model changes. Tracking
+ * supplies observations and calibration. Autonomous supplies semantic drives
+ * from physiology and Channel. Both bind a 2D mapping only for the active model.
  */
 export type RuntimePlayerInputSubsystem = {
   /** Diagnostic marker only (never used to branch behaviour at runtime). */
@@ -118,8 +115,7 @@ export type RuntimePlayerInputSubsystemComposer = (
 ) => RuntimePlayerInputSubsystem;
 
 /**
- * Tracking Host: the current full input/tracking composition, moved verbatim
- * behind the subsystem seam. Builds the three input registrars (input,
+ * Tracking Host: builds the three input registrars (input,
  * input-profile, model-mapping) and exposes them through the shared interface.
  */
 export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemComposer =

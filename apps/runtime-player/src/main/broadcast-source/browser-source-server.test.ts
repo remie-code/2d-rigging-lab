@@ -21,6 +21,9 @@ import type {
   RuntimePlayerActiveVariantSelectionState
 } from "../../preload/runtime-variant-bridge-contract";
 import { RuntimePlayerBrowserSourceServer } from "./browser-source-server";
+import { createBrowserSourceOutput } from "../outputs/browser-source-output";
+import { createOutputManager } from "../outputs/output-manager";
+import { LocalPreviewLiveRenderSuspensionPolicy } from "./local-preview-live-render-suspension";
 import type {
   BrowserSourceStageDevAssetFetch
 } from "./browser-source-stage-client-assets";
@@ -38,6 +41,106 @@ afterEach(async () => {
 });
 
 describe("Runtime Player Browser Source server", () => {
+  it("closes idle TCP, partial requests and upgraded sockets before restarting", async () => {
+    const server = await startTestServer();
+    const port = server.getStatus().port!;
+    const open = async (data: string) => {
+      const socket = connect({ host: "127.0.0.1", port });
+      await new Promise<void>((resolve, reject) => {
+        socket.once("connect", resolve);
+        socket.on("error", reject);
+      });
+      socket.resume();
+      if (data) socket.write(data);
+      return socket;
+    };
+    const peers = await Promise.all([
+      open(""),
+      open("GET /stage HTTP/1.1\r\nHost: localhost\r\n"),
+      open(`POST /browser-source/client-diagnostics?token=${TEST_TOKEN} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 8\r\n\r\n{`),
+      open(`GET /ws?token=${TEST_TOKEN} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`)
+    ]);
+    try {
+      await waitFor(() => server.getStatus().connectedClientCount === 1);
+      await server.stop();
+      await Promise.all(peers.map(waitForSocketClose));
+      expect(server.getStatus()).toMatchObject({ state: "stopped", connectedClientCount: 0 });
+      const probe = createNetServer();
+      try {
+        expect(await listenTestNetServer(probe, port)).toBe(port);
+      } finally {
+        await closeTestNetServer(probe);
+      }
+      await Promise.all([server.start(), server.stop(), server.start()]);
+      expect(server.getStatus()).toMatchObject({ state: "running", connectedClientCount: 0 });
+    } finally {
+      peers.forEach((socket) => socket.destroy());
+    }
+  });
+
+  it("restores URL and credentials after fallback, resyncs current model and live state, resumes preview", async () => {
+    const occupied = createNetServer();
+    const preferredPort = await listenTestNetServer(occupied, 0);
+    const browser = createBrowserSourceOutput({
+      getOrCreateConfig: async () => ({ token: TEST_TOKEN, preferredPort })
+    });
+    const policy = new LocalPreviewLiveRenderSuspensionPolicy({ resumeGraceMs: 1 });
+    const unsubscribe = browser.onStatusChanged((status) => {
+      policy.updateConnectedClientCount(status.connectedClientCount);
+    });
+    let subscriptions = 0;
+    let sequence = 42;
+    const manager = createOutputManager({
+      browser,
+      spout2: { senderName: "test", start: async () => {}, stop: async () => {} },
+      settings: { load: async (kind) => kind === "browser", save: async () => {} },
+      slotUserDataPath: "unused",
+      connectOutput(sink) {
+        sink.publishRuntimeExportLoaded(createLoadedPayload());
+        sink.publishLiveParameterFrame({ ...createLiveParameterFrame(), sequence });
+        subscriptions++;
+        return () => { subscriptions--; };
+      }
+    });
+    try {
+      await manager.restore();
+      expect(browser.getStatus().statusLabel).toContain("fallback port");
+      await closeTestNetServer(occupied);
+      for (const next of [43, 44]) {
+        const socket = new WebSocket(`ws://127.0.0.1:${browser.getStatus().port}/ws?token=${TEST_TOKEN}`);
+        const messages = collectMessages(socket);
+        await waitForWebSocketOpen(socket);
+        await waitFor(() => messages.some((message) => message.type === "runtime-export-resync"));
+        expect(messages.find((message) => message.type === "runtime-export-resync")).toMatchObject({
+          runtimeExport: { summary: { packageId: "pkg_fixture" } },
+          latestFrame: { sequence }
+        });
+        expect(policy.isSuspended()).toBe(true);
+        await manager.setEnabled("browser", false);
+        expect(subscriptions).toBe(0);
+        expect(browser.getStatus()).toMatchObject({
+          connectedClientCount: 0, runtimeExport: { loaded: false }, latestFrame: null
+        });
+        await waitFor(() => socket.readyState === WebSocket.CLOSED && !policy.isSuspended());
+        sequence = next;
+        await manager.setEnabled("browser", true);
+        expect(subscriptions).toBe(1);
+        expect(browser.getStatus().browserSourceUrl).toBe(
+          `http://127.0.0.1:${preferredPort}/stage?token=${TEST_TOKEN}`
+        );
+        const unauthorized = await fetch(`http://127.0.0.1:${preferredPort}/runtime-export/payload`);
+        expect(unauthorized.status).toBe(401);
+        await unauthorized.text();
+      }
+    } finally {
+      await manager.dispose();
+      unsubscribe();
+      policy.dispose();
+      await closeTestNetServer(occupied);
+    }
+    expect(subscriptions).toBe(0);
+  });
+
   it("starts on loopback and exposes a tokenized Browser Source URL", async () => {
     const server = await startTestServer();
     const status = server.getStatus();

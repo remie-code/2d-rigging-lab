@@ -20,6 +20,7 @@ export type RuntimePlayerQuitControllerOptions = {
   readonly disconnectInput: () => Promise<unknown>;
   readonly flushModelMappingProfile: () => Promise<unknown>;
   readonly flushWindowState: () => Promise<unknown>;
+  readonly disposeOutputs?: () => Promise<unknown>;
 };
 
 export class RuntimePlayerQuitController {
@@ -72,7 +73,8 @@ export class RuntimePlayerQuitController {
     await Promise.allSettled([
       runQuitOperation(this.#options.disconnectInput),
       runQuitOperation(this.#options.flushModelMappingProfile),
-      runQuitOperation(this.#options.flushWindowState)
+      runQuitOperation(this.#options.flushWindowState),
+      this.#options.disposeOutputs && runQuitOperation(this.#options.disposeOutputs)
     ]);
   }
 }

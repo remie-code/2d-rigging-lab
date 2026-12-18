@@ -19,10 +19,10 @@ import path from "node:path";
 import { createSocket } from "node:dgram";
 import * as readline from "node:readline/promises";
 
-import { parseIFacialMocapFrame } from "../src/main/input-adapters/ifacialmocap/ifacialmocap-frame-parser";
-import { normalizeIFacialMocapParsedFrame } from "../src/main/input-adapters/ifacialmocap/ifacialmocap-normalizer";
-import { IFacialMocapUdpReceiver } from "../src/main/input-adapters/ifacialmocap/ifacialmocap-udp-receiver";
-import { IFACIALMOCAP_DEFAULT_UDP_PORT } from "../src/main/input-adapters/ifacialmocap/ifacialmocap-udp-start-request";
+import { parseIFacialMocapFrame } from "../src/main/controllers/tracking/input-adapters/ifacialmocap/ifacialmocap-frame-parser";
+import { normalizeIFacialMocapParsedFrame } from "../src/main/controllers/tracking/input-adapters/ifacialmocap/ifacialmocap-normalizer";
+import { IFacialMocapUdpReceiver } from "../src/main/controllers/tracking/input-adapters/ifacialmocap/ifacialmocap-udp-receiver";
+import { IFACIALMOCAP_DEFAULT_UDP_PORT } from "../src/main/controllers/tracking/input-adapters/ifacialmocap/ifacialmocap-udp-start-request";
 
 const captureTargets = [
   { key: "neutral", instruction: "中立（力を抜いて口を閉じる）" },

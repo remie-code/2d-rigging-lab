@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { cp, mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadSpeechMotionSnapshot } from '../../../../apps/runtime-player/src/main/control-channel/speech-motion-assets.ts';
+import { loadSpeechMotionSnapshot } from '../../../../apps/runtime-player/src/main/controllers/autonomous/control-channel/speech-motion-assets.ts';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const out = resolve(root, 'tmp/speech-motion/astra-62-library');

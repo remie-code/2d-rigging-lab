@@ -26,12 +26,12 @@ import {
   createStaticStageCanvasRenderer,
   type StaticStageCanvasRenderer,
   type StaticStageRenderMetricsSnapshot
-} from "./stage-renderer/static-stage-canvas-renderer";
+} from "../runtimes/two-d/renderer/static-stage-canvas-renderer";
 import {
   readStageViewTransform,
   serializeStageViewTransform,
   type StageViewTransform
-} from "./stage-renderer/stage-view-transform";
+} from "../runtimes/two-d/renderer/stage-view-transform";
 
 type StageRenderState = "empty" | "loaded" | "error";
 

@@ -1,4 +1,59 @@
-# Wave 1　r2242 の透過画像を Spout2 で受け取る
+# 2D Player の Spout2 送受信実験
+
+Stage Phase 2 の製品経路を試す場合は [送信ヘルパーのビルドと隔離試験](../../apps/runtime-player/native/spout2/README.md) を参照。統合試験に続く「高速化後の再計測」以降は試作用の送信経路を使う。
+
+## Stage Phase 2 Wave 3　統合済みの出力を切り替える
+
+Windows x64 で [隔離版のヘルパー、probe、watch](../../apps/runtime-player/native/spout2/README.md#隔離試験) と Runtime Player の統合ビルドを先に用意する。配信や他の GPU 試験と重ねない。リポジトリ直下から次を実行する。1 行目は CPU のみ、2 行目は Electron と GPU を使う。
+
+```powershell
+node --test experiments/player-2d-spout/stage-guards.test.mjs
+node experiments/player-2d-spout/stage-run.mjs
+```
+
+[準備処理](stage-setup.mjs)は新しい `out/stage-*/` に `apps/runtime-player/out/`、package.json、r2242 の Runtime Export を複製する。コピー先の開発用ヘルパーの位置に**隔離版だけ**を置く。通常の配布ビルドや実ユーザーの設定は使わない。専用の appData、profile、ランダムな `--profile=test-<UUID>`、`--role=trackingHost` で起動し、[試験用 main](stage-launch.mjs)が複製した main.js を読み込む。窓は非表示。フォルダ選択ダイアログはモデルのコピーを返す。UDP ソケット作成を拒否し、送信プロセスのパス、名前、寸法、実行ファイルのハッシュ、Spout2 登録表とアクティブ選択の専用名を照合する。
+
+[各回の操作](stage-main.mjs)は Control の公開 API で登録・選択、状態取得、構図変更を行い、出力の切替と再試行には Overview の実ボタンを使う。初期値の Browser 単独から両方 ON、Spout2 単独、両方 OFF、Browser 単独の順に保存して Control を閉じ、計 5 回起動する。毎回の終了後に送信元の不在と優先ポートの再利用を確認する。
+
+- Browser Source はループバックの認証付きと未認証の応答、非表示の Chromium クライアントの実接続と WebGL 描画、停止後の接続数、ポート競合時の一時 URL と解消後の元 URL を検査する。
+- Spout2 は専用名を先に占有してエラー後の再試行と Browser 継続を確認する。Browser 接続を保ったままプレビューを閉じ、構図を右に 60 px 動かして戻し、[別プロセスで受信](stage-probe.mjs)した不透明画素の重心を比較する。ポート競合中と Browser 停止中にも同じ送信プロセスから受信する。
+- 結果は `stage.json` に実行ファイルとビルドの SHA-256、`trial-0.json` から `trial-4.json` に各状態と受信記録、`results.json` に復元・保存と終了後の検査、`*.rgba` に受信画像を残す。5 回分の完了を確認する。試験ディレクトリは Git 管理外で、モデルや試験用の接続情報も含む。
+
+2026-12-18 の `stage-YCrgwP` は 5 回とも成功。接続中、構図を戻した後、再起動後、ポート競合中、Spout2 単独の標準姿勢 6 枚は Wave 2 の独立受信画像と一致した。移動時の 1 枚は不透明画素の重心が x=563.195 から 623.195 に変化。保存済みの基準画像を右へ 60 px ずらした画像と、構図変更で再描画して受信した画像を比較すると、不透明な 3 画素の RGB に最大 3 の差があり、α は一致した。再描画から転送までを含む比較で、差の発生箇所は特定していない。すべて DXGI 28、frame 0 の静止画で、連続送信の実効 fps や OBS での合成は測っていない。
+
+## Stage Phase 2　高速化後の再計測
+
+通常の Spout2 アプリの送信元一覧・アクティブ選択に触れずに計測するときは、下記の[隔離版](native/README.md)を使う。GPU は同じ実機を使うため配信中を避ける。外部 SDK とモデルの参照先、依存関係は後述の Wave 1 と同じ。
+
+```powershell
+node --test experiments/player-2d-spout/*.test.mjs
+.\experiments\player-2d-spout\native\build-watch.ps1 -Isolated -SyncSender
+.\experiments\player-2d-spout\native\build-watch.ps1 -Isolated
+node experiments/player-2d-spout/run.mjs bench 60 1080 2 sync --isolated
+node experiments/player-2d-spout/run.mjs soak 60 1080 2 sync 60 --isolated
+node experiments/player-2d-spout/run.mjs probe --isolated
+node experiments/player-2d-spout/run.mjs bench 60 1080 2 sync --isolated --compare-readback
+```
+
+`--isolated` は同期版を使う。試験ごとに `RiggingLab-Phase2-<乱数>` を生成し、動画では末尾に `-A` または `-B` を付ける。受信も専用の実行ファイルで行う。実際の OBS の送信元検索や合成、表示遅延は測れない。静止画の `probe` は乗算済み RGBA8 の転送と全画素の一致を確認する。OBS 向けのストレートαへの変換はこの試験には含めない。
+
+毎回新しい `out/<mode>-<識別子>/` に Vite でビルドする。[Phase 1.5 の検証処理](../runtime-core-performance/player/core-source.mjs)で Git の比較元から変わった Runtime Core の現行ソースを読み込み、実際に組み込んだ箇所とハッシュを `build.json` に残す。再計測では `core.changes` の 5 ファイルすべての `renderedBy` に `preload` が含まれ、`candidateSha256` と `selectedSha256` が一致することを確認する。比較元のコミットが Git に必要。検証処理が対象外とする変更やビルド中の変更があれば起動前に停止する。
+
+`--compare-readback` は短期試験を通常描画 → 実送信 → 読み戻しのみ → 読み戻しのみ → 実送信 → 通常描画の順に変更する。各 6 秒、先頭の準備 2 秒を除く。`readback` は全描画で `readPixels` と上下反転まで行い、画像 IPC、パイプ、送受信を省く。画像の読み戻し漏れや送信の混入を集計時に検査する。ここで得た fps は送信性能を表さない。実送信との差には画像 IPC のほか、送受信プロセスの負荷も含まれる。
+
+### 2026-12-18 の隔離試験
+
+`bench-u6gSSr` では通常描画が 12 秒で 608 枚（50.67 fps）、実送信が 12 秒で 388 枚（32.33 fps）。`soak-wdbxDa` では通常描画が 8 秒で 408 枚（51.00 fps）、実送信が 60 秒で 1,969 枚（32.82 fps）。両試験の単独送信では描画後の破棄、送信後の欠番、両端不一致は各 0。連続送信では 3,600 枠のうち 1,631 枠を描画前に飛ばした。静止画の `probe-wOgBUF` では送受信の全 2,073,600 画素が一致し、半透明は 19,740 画素、うち髪先の領域に 869 画素あった。
+
+追加比較 `bench-9KSPtX` は各条件を 12 秒ずつ集計した。実送信は 400 枚すべての両端が一致した。各処理時間は対象フレームの平均。IPC の応答待ちには次の描画と重なる時間がある。
+
+| 条件 | 描画枚数 | 実効 fps | 姿勢評価 ms | 読み戻し・反転 ms | 画像 IPC 呼出 ms | 画像 IPC 往復 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 通常描画 | 664 | 55.33 | 11.91 | — | — | — |
+| 読み戻しのみ | 609 | 50.75 | 12.37 | 4.73 | — | — |
+| 実送信 | 400 | 33.33 | 14.98 | 5.21 | 6.68 | 37.11 |
+
+## Wave 1　r2242 の透過画像を Spout2 で受け取る
 
 現行 Runtime Player の Electron、Runtime Export ローダー、Stage の WebGL2 描画を使い、標準姿勢の全身を独立した受信プロセスで確認する。送信名は `RiggingLab-W1-Remie2D`。OBS、Player 本体、顔入力サーバーは起動せず、既存設定や UDP 49983 を使わない。
 
@@ -29,7 +84,7 @@ node experiments/player-2d-spout/run.mjs probe
 
 ## 測定方法
 
-[loadRuntimeExportDirectory](../../apps/runtime-player/src/main/runtime-export-loader/runtime-export-directory-loader.ts) で読み込み、非表示の独立ウィンドウで [createStaticStageCanvasRenderer](../../apps/runtime-player/src/stage/stage-renderer/static-stage-canvas-renderer.ts) を使う。画面倍率は 1 に固定。保存済みの表示位置やライブ入力を適用せず、`setPayload` の同期描画と同じタスク内で `gl.readPixels` を実行する。WebGL の原点に合わせて行順を一度反転する。
+[loadRuntimeExportDirectory](../../apps/runtime-player/src/main/runtime-export-loader/runtime-export-directory-loader.ts) で読み込み、非表示の独立ウィンドウで [createStaticStageCanvasRenderer](../../apps/runtime-player/src/runtimes/two-d/renderer/static-stage-canvas-renderer.ts) を使う。画面倍率は 1 に固定。保存済みの表示位置やライブ入力を適用せず、`setPayload` の同期描画と同じタスク内で `gl.readPixels` を実行する。WebGL の原点に合わせて行順を一度反転する。
 
 Electron のメインプロセスは受け取ったバイト列を保存し、同じ内容をパイプ経由で [native の送信プロセス](native/probe.cpp) に 50 ms 間隔で繰り返し渡す。書き込み待ちの間は飛ばす。送信名と寸法を確認してから別の受信プロセスを起動し、指定した送信元の D3D11 テクスチャを 1 枚読み出す。受信側には比較元の画像を渡さない。
 

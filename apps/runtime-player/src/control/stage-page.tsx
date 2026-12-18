@@ -37,6 +37,7 @@ import type {
 import type { RuntimeExportStatus } from "../preload/runtime-export-bridge-contract";
 
 export function StagePage({
+  onOpenOverview,
   stageState,
   inputProfileStatus,
   runtimeExportStatus,
@@ -58,6 +59,7 @@ export function StagePage({
   onOpenRuntimeExport,
   onRetryRuntimeExportRestore
 }: {
+  readonly onOpenOverview: () => void;
   readonly stageState: RuntimePlayerStageStateSnapshot | null;
   readonly inputProfileStatus: RuntimePlayerInputProfileStatus | null;
   readonly runtimeExportStatus: RuntimeExportStatus | null;
@@ -66,7 +68,7 @@ export function StagePage({
    * DATA: Stage presence is driven by Physiology on this host (Autonomous Host).
    * Optional so tracking-host tests keep their call sites; defaults to tracking.
    */
-  readonly drivenByPhysiology?: boolean;
+  readonly drivenByPhysiology?: boolean | null;
   readonly stagePngCaptureBusy: boolean;
   readonly onFocusStage: () => void;
   readonly onResetView: () => void;
@@ -165,14 +167,16 @@ export function StagePage({
           </div>
         </Panel>
 
-        <StageMotionPanel
-          settings={stageMotionSettings}
-          persistenceLabel={persistence?.statusLabel ?? "Checking"}
-          inputProfileStatus={inputProfileStatus}
-          drivenByPhysiology={drivenByPhysiology}
-          onUpdateSettings={onUpdateStageMotionSettings}
-          onStartDepthScaleCalibration={onStartDepthScaleCalibration}
-        />
+        {drivenByPhysiology !== null && (
+          <StageMotionPanel
+            settings={stageMotionSettings}
+            persistenceLabel={persistence?.statusLabel ?? "Checking"}
+            inputProfileStatus={inputProfileStatus}
+            drivenByPhysiology={drivenByPhysiology}
+            onUpdateSettings={onUpdateStageMotionSettings}
+            onStartDepthScaleCalibration={onStartDepthScaleCalibration}
+          />
+        )}
       </section>
 
       <StagePngCapturePanel
@@ -185,6 +189,7 @@ export function StagePage({
 
       <BrowserSourceOutputPanel
         status={browserSourceStatus}
+        onOpenOverview={onOpenOverview}
         onCopyUrl={onCopyBrowserSourceUrl}
       />
 
@@ -258,7 +263,7 @@ export function StagePage({
         </div>
       </Panel>
 
-      <Panel title="Auto Save">
+      <Panel title="Window Auto Save">
         <StatusRow
           label="Status"
           value={persistence?.statusLabel ?? "Checking"}
@@ -279,18 +284,18 @@ export function StagePage({
         ) : null}
       </Panel>
 
-      <Panel title="Startup">
+      <Panel title="Startup &amp; Framing">
         <StatusRow
           label="Runtime Export"
           value={formatRuntimeExportStartupStatus(runtimeExportStatus)}
         />
         <StatusRow
-          label="Last Export"
+          label="Directory"
           value={getRuntimeExportDirectoryLabel(runtimeExportStatus)}
         />
         <StatusRow
           label="Storage"
-          value="startup-state/runtime-player-startup.json"
+          value="stage-selection/runtime-player.json"
         />
         {restoreFailed ? (
           <ErrorNotice

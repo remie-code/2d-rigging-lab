@@ -20,6 +20,15 @@ import {
 } from "../preload/runtime-player-bridge-contract";
 
 describe("StagePage Stage Motion", () => {
+  it("keeps framing and outputs available without exposing controls for an unknown drive", () => {
+    const markup = renderStagePageMarkup({ drivenByPhysiology: null });
+    expect(markup).toContain("Arrange Stage");
+    expect(markup).toContain("Reset View");
+    expect(markup).toContain("Browser Source Output");
+    expect(markup).not.toContain("Stage Motion Enabled");
+    expect(markup).not.toContain("Horizontal Follow");
+  });
+
   it("renders compact Stage Motion controls with auto-save status", () => {
     const markup = renderStagePageMarkup({
       inputProfileStatus: createInputProfileStatus("ready")
@@ -156,10 +165,12 @@ function renderStagePageMarkup(input: StagePageTestInput = {}): string {
 
 function createStagePageTree(input: StagePageTestInput = {}): ReactElement {
   return createElement(StagePage, {
+    drivenByPhysiology: input.drivenByPhysiology === undefined ? false : input.drivenByPhysiology,
     stageState: input.stageState ?? createStageState(),
     inputProfileStatus: input.inputProfileStatus ?? null,
     runtimeExportStatus: null,
     browserSourceStatus: null,
+    onOpenOverview: noop,
     onFocusStage: noop,
     onResetView: noop,
     onCenterModel: noop,
@@ -400,6 +411,7 @@ function createInputProfileStatus(
 }
 
 type StagePageTestInput = {
+  readonly drivenByPhysiology?: boolean | null;
   readonly stageState?: RuntimePlayerStageStateSnapshot;
   readonly inputProfileStatus?: RuntimePlayerInputProfileStatus | null;
   readonly onUpdateStageMotionSettings?: (

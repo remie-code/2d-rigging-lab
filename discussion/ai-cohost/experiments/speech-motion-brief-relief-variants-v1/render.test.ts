@@ -4,14 +4,14 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "vitest";
-import { parseSpeechMotionRequest, SpeechMotionState } from "../../../../apps/runtime-player/src/main/control-channel/speech-motion-state";
+import { parseSpeechMotionRequest, SpeechMotionState } from "../../../../apps/runtime-player/src/main/controllers/autonomous/control-channel/speech-motion-state";
 import { deriveStagePresenceStageMotionSettings } from "../../../../apps/runtime-player/src/main/presence/stage-presence-drive";
 import { loadRuntimeExportDirectory } from "../../../../apps/runtime-player/src/main/runtime-export-loader/runtime-export-directory-loader";
 import { RuntimePlayerStageMotionRuntime } from "../../../../apps/runtime-player/src/main/stage-motion/stage-motion-runtime";
 import { runtimePlayerDefaultStageMotionSettings } from "../../../../apps/runtime-player/src/main/window-state/window-state-stage-motion-settings";
-import { createEvaluatedRuntimeExportStageRenderInput } from "../../../../apps/runtime-player/src/stage/stage-renderer/evaluated-runtime-export-stage-scene";
-import { RuntimeExportEvaluationCache } from "../../../../apps/runtime-player/src/stage/stage-renderer/runtime-export-evaluation-cache";
-import { RuntimeExportRuntimeModelInstanceCache } from "../../../../apps/runtime-player/src/stage/stage-renderer/runtime-export-runtime-model-instance-cache";
+import { createEvaluatedRuntimeExportStageRenderInput } from "../../../../apps/runtime-player/src/runtimes/two-d/renderer/evaluated-runtime-export-stage-scene";
+import { RuntimeExportEvaluationCache } from "../../../../apps/runtime-player/src/runtimes/two-d/renderer/runtime-export-evaluation-cache";
+import { RuntimeExportRuntimeModelInstanceCache } from "../../../../apps/runtime-player/src/runtimes/two-d/renderer/runtime-export-runtime-model-instance-cache";
 import { renderSceneToPng } from "../../../../packages/render-software/src/render-scene-to-png";
 
 type Track = [timeMs: number, value: number][];

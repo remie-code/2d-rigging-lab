@@ -3,9 +3,9 @@ import {createHash} from 'node:crypto';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {loadRuntimeExportDirectory} from '../../../../apps/runtime-player/src/main/runtime-export-loader/runtime-export-directory-loader.ts';
-import {createEvaluatedRuntimeExportStageRenderInput} from '../../../../apps/runtime-player/src/stage/stage-renderer/evaluated-runtime-export-stage-scene.ts';
-import {RuntimeExportEvaluationCache} from '../../../../apps/runtime-player/src/stage/stage-renderer/runtime-export-evaluation-cache.ts';
-import {RuntimeExportRuntimeModelInstanceCache} from '../../../../apps/runtime-player/src/stage/stage-renderer/runtime-export-runtime-model-instance-cache.ts';
+import {createEvaluatedRuntimeExportStageRenderInput} from '../../../../apps/runtime-player/src/runtimes/two-d/renderer/evaluated-runtime-export-stage-scene.ts';
+import {RuntimeExportEvaluationCache} from '../../../../apps/runtime-player/src/runtimes/two-d/renderer/runtime-export-evaluation-cache.ts';
+import {RuntimeExportRuntimeModelInstanceCache} from '../../../../apps/runtime-player/src/runtimes/two-d/renderer/runtime-export-runtime-model-instance-cache.ts';
 import {renderSceneToPng} from '../../../../packages/render-software/src/render-scene-to-png.ts';
 
 const here=fileURLToPath(new URL('.',import.meta.url));

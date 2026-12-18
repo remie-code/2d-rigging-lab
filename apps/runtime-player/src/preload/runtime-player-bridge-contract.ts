@@ -3,6 +3,8 @@ import type {
   RuntimeExportStatus
 } from "./runtime-export-bridge-contract";
 import type { RuntimePlayerBrowserSourceApi } from "./browser-source-status-contract";
+import type { CharacterApi } from "./character-bridge-contract";
+import type { RuntimePlayerOutputApi } from "./output-bridge-contract";
 import type {
   RuntimePlayerDynamicsTuningApi
 } from "./dynamics-tuning-bridge-contract";
@@ -236,6 +238,8 @@ export type RuntimePlayerStageViewApi = {
 };
 
 export type RuntimePlayerApi = {
+  readonly characters: CharacterApi;
+  readonly outputs: RuntimePlayerOutputApi;
   readonly runtimeExport: RuntimeExportApi;
   readonly input: RuntimePlayerInputApi;
   readonly inputProfile: RuntimePlayerInputProfileApi;

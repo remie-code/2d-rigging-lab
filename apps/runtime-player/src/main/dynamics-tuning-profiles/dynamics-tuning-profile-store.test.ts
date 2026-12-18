@@ -24,7 +24,7 @@ import {
 import { DynamicsTuningProfileStore } from "./dynamics-tuning-profile-store";
 import {
   createEffectiveRuntimeExportDynamicsGroups
-} from "../../stage/runtime-evaluation/effective-dynamics-tuning";
+} from "../../runtimes/two-d/evaluation/effective-dynamics-tuning";
 
 describe("DynamicsTuningProfileStore", () => {
   it("uses the Runtime Player userData dynamics tuning profile path", async () => {

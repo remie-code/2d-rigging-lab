@@ -4,7 +4,7 @@ import type { TrackingFrame } from "../../preload/input-tracking-frame-contract"
 import type {
   RuntimePlayerStageViewTransform
 } from "../../preload/runtime-player-bridge-contract";
-import type { InputProfile } from "../input-profiles/input-profile-document";
+import type { InputProfile } from "../controllers/tracking/input-profiles/input-profile-document";
 import type {
   RuntimePlayerStageMotionSettings
 } from "../../preload/runtime-player-bridge-contract";

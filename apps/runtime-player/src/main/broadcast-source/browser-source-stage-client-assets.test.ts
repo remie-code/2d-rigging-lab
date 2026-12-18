@@ -127,6 +127,34 @@ describe("Browser Source Stage client assets", () => {
     );
   });
 
+  it.each([
+    "renderer/static-stage-canvas-renderer.ts",
+    "evaluation/runtime-export-pose-evaluator.ts"
+  ])("rewrites and serves the 2D drawing dependency %s", async (modulePath) => {
+    const rendererServerUrl = "http://127.0.0.1:5173/";
+    const dependency = `runtimes/two-d/${modulePath}`;
+    const source = await readBrowserSourceStageDevAsset({
+      requestPath: "/browser-source-dev-assets/stage/browser-source/browser-source-stage-renderer.ts",
+      requestSearch: "",
+      rendererServerUrl,
+      fetcher: async () => createFetchResponse(
+        200, "text/javascript", `import "/${dependency}?v=fixture";`
+      )
+    });
+    const requestPath = `/browser-source-dev-assets/${dependency}`;
+    expect(source?.bytes.toString("utf8")).toBe(`import "${requestPath}?v=fixture";`);
+    const asset = await readBrowserSourceStageDevAsset({
+      requestPath,
+      requestSearch: "?v=fixture",
+      rendererServerUrl,
+      fetcher: async (url) => {
+        expect(url).toBe(`${rendererServerUrl}${dependency}?v=fixture`);
+        return createFetchResponse(200, "text/javascript", "export {};");
+      }
+    });
+    expect(asset?.statusCode).toBe(200);
+  });
+
   it("rewrites nested CSS url() references to same-origin dev proxy paths", async () => {
     const asset = await readBrowserSourceStageDevAsset({
       requestPath: "/browser-source-dev-assets/styles/global.css",
@@ -319,7 +347,7 @@ describe("Browser Source Stage client assets", () => {
     const viteClientEnvPath = resolveViteClientEnvPath();
     const asset = await readBrowserSourceStageDevAsset({
       requestPath:
-        "/browser-source-dev-assets/stage/stage-renderer/stage-view-transform.ts",
+        "/browser-source-dev-assets/runtimes/two-d/renderer/stage-view-transform.ts",
       requestSearch: "",
       rendererServerUrl: "http://127.0.0.1:5173/",
       fetcher: async (url) => {
@@ -431,7 +459,7 @@ describe("Browser Source Stage client assets", () => {
     expect(runtimeVariantContractAsset?.statusCode).toBe(200);
     expect(performanceDiagnosticsContractAsset?.statusCode).toBe(200);
     expect(requestedUrls).toEqual([
-      "http://127.0.0.1:5173/stage/stage-renderer/stage-view-transform.ts",
+      "http://127.0.0.1:5173/runtimes/two-d/renderer/stage-view-transform.ts",
       `http://127.0.0.1:5173/@fs/${viteClientEnvPath}`,
       "http://127.0.0.1:5173/preload/runtime-player-bridge-contract.ts",
       "http://127.0.0.1:5173/shared/runtime-export-variant-selection.ts",
@@ -456,6 +484,12 @@ describe("Browser Source Stage client assets", () => {
       "node_modules/vite/dist/client/env.mjs"
     ));
     const rejectedPaths = [
+      "/browser-source-dev-assets/runtimes/two-d/renderer/stage-view-transform.test.ts",
+      "/browser-source-dev-assets/runtimes/two-d/other/private.ts",
+      "/browser-source-dev-assets/runtimes/other/renderer/private.ts",
+      "/browser-source-dev-assets/runtimes/two-d/evaluation/%2e%2e/private.ts",
+      "/browser-source-dev-assets/stage/stage-renderer/stage-view-transform.ts",
+      "/browser-source-dev-assets/stage/runtime-evaluation/runtime-export-pose-evaluator.ts",
       "/browser-source-dev-assets/preload/runtime-player-bridge.ts",
       "/browser-source-dev-assets/preload/model-mapping-bridge-contract.ts",
       `/browser-source-dev-assets/@fs/${vitePackageJsonPath}`,

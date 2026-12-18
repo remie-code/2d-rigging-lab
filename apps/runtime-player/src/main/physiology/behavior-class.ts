@@ -6,7 +6,7 @@
  * it owns only 振る舞いの知識A (いつ・どう瞬くか) and emits a partial map of
  * SEMANTIC slot activations. It never knows a model-specific parameterId — the
  * 身体の知識B (which parameterId a slot maps to) lives entirely in the headless
- * resolver (live-mapping/headless-slot-resolver.ts), downstream of this layer.
+ * resolver (models/two-d/mapping/headless-slot-resolver.ts), downstream of this layer.
  *
  * Adding a future behavior (breathing, gaze micro-motion, …) means implementing
  * this interface and registering an instance with the generator — the generator

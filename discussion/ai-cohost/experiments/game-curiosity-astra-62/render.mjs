@@ -11,7 +11,7 @@ import { renderSceneToPng } from '../../../../packages/render-software/src/rende
 const hooks = registerHooks({ resolve(specifier, context, next) {
   return next(specifier === './speech-motion-assets' ? specifier + '.ts' : specifier, context);
 } });
-const { SpeechMotionPlayback } = await import('../../../../apps/runtime-player/src/main/control-channel/speech-motion-playback.ts');
+const { SpeechMotionPlayback } = await import('../../../../apps/runtime-player/src/main/controllers/autonomous/control-channel/speech-motion-playback.ts');
 hooks.deregister();
 
 const read = path => JSON.parse(readFileSync(path, 'utf8'));

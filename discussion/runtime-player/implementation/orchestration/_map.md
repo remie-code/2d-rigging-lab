@@ -4,6 +4,8 @@
 
 ## Files
 
+[Phase 2　Stageと2Dの再構成](player-stage-phase2-plan.md) から [検証記録](../reviews/player-stage-phase2/_map.md) へ。
+
 | Path | Status | Content |
 |---|---|---|
 | [player-stage-roadmap.md](player-stage-roadmap.md) | 全体計画 | 3Dの成立性、2D高速化、Stageへの再構成、3D統合、配信確認 |

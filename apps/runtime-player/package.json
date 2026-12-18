@@ -56,6 +56,14 @@
       "out/**",
       "package.json"
     ],
+    "beforePack": "./scripts/check-spout2-resources.mjs",
+    "extraResources": [
+      {
+        "from": "native/spout2/out/production",
+        "to": "spout2",
+        "filter": ["spout2-sender.exe", "Spout2-LICENSE.txt"]
+      }
+    ],
     "npmRebuild": false,
     "win": {
       "target": [

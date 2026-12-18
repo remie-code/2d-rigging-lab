@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rmdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -14,6 +14,24 @@ const TEST_TOKEN = "stable_browser_source_token_123456";
 const REPLACEMENT_TOKEN = "replacement_browser_source_token_123456";
 
 describe("RuntimePlayerBrowserSourceConfigStore", () => {
+  it("does not issue replacement credentials on a filesystem read error", async () => {
+    const configFilePath = await mkdtemp(path.join(os.tmpdir(), "browser-source-unreadable-"));
+    let generated = false;
+    const store = new RuntimePlayerBrowserSourceConfigStore({
+      configFilePath,
+      createToken: () => {
+        generated = true;
+        return TEST_TOKEN;
+      }
+    });
+    try {
+      await expect(store.getOrCreateConfig()).rejects.toThrow();
+      expect(generated).toBe(false);
+    } finally {
+      await rmdir(configFilePath);
+    }
+  });
+
   it("uses the Runtime Player userData Browser Source config path", async () => {
     const userDataPath = await mkdtemp(
       path.join(os.tmpdir(), "runtime-player-browser-source-config-")
