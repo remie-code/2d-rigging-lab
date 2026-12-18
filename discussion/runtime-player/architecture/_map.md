@@ -10,8 +10,12 @@
 
 ## 2. Files
 
+技術検証の対象と本人に判断をお願いする時期は [player-feasibility-scope.md](player-feasibility-scope.md) に記録した。
+
 | Path | Status | Content |
 |---|---|---|
+| [stage-and-runtime-boundaries.md](stage-and-runtime-boundaries.md) | 2026-12-18・構成方針合意、成立性未検証 | 一つのPlayerに一つのStage。3D単体と2DのSpout2送信を先に検証する理由、本人確認の粒度 |
+| [character-2d-3d-concept.md](character-2d-3d-concept.md) | 2026-12-18・棚卸し前の概念合意 | 同じキャラクターの2D・3D切替、OBS、身体表現、専用Exporterの境界。[両Playerの調査](../research/_map.md)と併読 |
 | [technology-stack-decision.md](technology-stack-decision.md) | Accepted baseline | Electron固定後のRuntime Player技術スタック、採用理由、app構成、非採用技術、未決事項 |
 | [runtime-player-development-policy.md](runtime-player-development-policy.md) | Accepted baseline | Runtime Player固有のprocess boundary、ディレクトリ粒度、ファイル分割、IPC、runtime loop、state ownership、test方針 |
 | [workspace-package-bundling-decision.md](workspace-package-bundling-decision.md) | Accepted short-term / long-term migration required | 開発中はworkspace packageをElectron bundleへ含め、長期的にはbuild済みJS exportsへ移行する判断 |

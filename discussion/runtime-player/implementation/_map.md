@@ -18,6 +18,8 @@ Editor本体の実装waveは `discussion/implementation/` に残し、Runtime Pl
 
 ## 3. Key Files
 
+2026-12-18　[2D・3Dの全体計画](orchestration/player-stage-roadmap.md)と[最初の技術検証](orchestration/player-3d-feasibility-plan.md)。既存2DのWave番号とは別に管理する。[各検証の結果](reviews/player-3d-feasibility/_map.md)を参照。
+
 | Path | Status | Content |
 |---|---|---|
 | [orchestration/player-wave1-plan.md](orchestration/player-wave1-plan.md) | Completed / final pass | Runtime Player Wave1: Electron app shell + Control/Stage placeholder screen |

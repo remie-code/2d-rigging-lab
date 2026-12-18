@@ -14,7 +14,7 @@ Editor本体のauthoring UX、Workspace Save、Portable JSON、Texture Atlas aut
 
 | Path | Role | Status |
 |---|---|---|
-| [research/](research/) | 外部入力ソース、通信仕様、成立性調査 | Created |
+| [research/](research/_map.md) | 現行2Dと旧3Dの責務比較、外部入力ソース、通信仕様、成立性調査 | Created |
 | [screens/](screens/) | Runtime Playerの画面責務、初期画面、Live/Setup UX | Created |
 | [architecture/](architecture/) | Runtime Playerの技術スタック、process/window/package境界、runtime data flow | Created |
 | [implementation/](implementation/) | Runtime Player専用の実装wave計画、domain report、review記録 | Created |
@@ -22,6 +22,7 @@ Editor本体のauthoring UX、Workspace Save、Portable JSON、Texture Atlas aut
 
 ## 3. Reading Routes
 
+- 2026-12-18・一つのPlayerに一つのStageを置く構成方針は [architecture の地図](architecture/_map.md)、現行2Dと旧3Dの責務比較は [research の地図](research/_map.md) から読む。[実装の地図](implementation/_map.md)に全体計画と技術検証を記録。髪の振り子版まで本人が実機確認済み。[Spout2の単独・同時送信の結果](implementation/reviews/player-3d-feasibility/_map.md)では3Dが約60 fps。2Dの姿勢計算に課題が残る。既存Playerの統合前。
 - Runtime Playerの技術判断やprocess/window/package境界を確認する場合は [architecture/](architecture/) を読む。
 - Runtime Playerの画面UXを確認する場合は [screens/](screens/) を読む。
 - iFacialMocapなど外部入力仕様を確認する場合は [research/](research/) を読む。
@@ -63,7 +64,7 @@ Editor本体のauthoring UX、Workspace Save、Portable JSON、Texture Atlas aut
 - Wave10後もBrowser Sourceがfixed primary broadcast pathであり、native Stage Windowはlocal preview/fallbackである。Browser Source client接続中はnative local preview live renderingだけをsuspendし、Browser Source rendering、input processing、mapping、body follow、dynamics、Runtime Export state、Stage transform syncは止めない。
 - Controlはlocal preview suspension statusを表示し、Browser Source live-frame status/repeated renderer diagnosticsを約500msでsampleする。server/client/export/renderの重要transitionは即時反映する。
 - Browser Source startup/resyncは同一Runtime Export payload適用をde-duplicateし、reload/reconnectとreplacement payload適用は維持する。
-- Spout2 sender、obs-websocket、automatic OBS source creation、automatic OBS capture verificationは引き続きout of scope / future。
+- 既存2DではSpout2送信は未実装。2D・3Dの共通出力として検証対象に加えた。obs-websocket、OBSソース自動作成、自動キャプチャ検証は従来の対象外。
 - Runtime Player Wave11 final integration and clean review are `pass`: [implementation/waves/wave11/runtime-player-wave11-final-integration-report.md](implementation/waves/wave11/runtime-player-wave11-final-integration-report.md), [implementation/reviews/wave11/_map.md](implementation/reviews/wave11/_map.md)。Real iFacialMocap/OBS calibration and Stage Motion product checks remain separate gates。
 - Wave11でInput Profile near/far calibrationを追加済み。既存profile without near/farは読み込み可能で、near/far missingはInput calibrationから回復できる。
 - Wave11でStage Motion / Head Position FollowをStage pageへ実装済み: [screens/stage-motion-head-position-follow.md](screens/stage-motion-head-position-follow.md)。manual Stage pan/zoomをbase transformにし、calibrated head positionから一時的なhorizontal offset / depth scale offsetを合成する。
