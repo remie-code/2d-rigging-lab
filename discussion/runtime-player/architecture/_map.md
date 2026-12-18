@@ -10,6 +10,8 @@
 
 ## 2. Files
 
+[Phase 5 の決定事項](stage-phase5-decisions.md)で小窓・設定・Stageの役割、自動接続、人物管理、左右反転を整理。
+
 [Phase 4 の決定事項](stage-phase4-decisions.md)で普段の設定と試用結果の引き継ぎ、OBSの初回設定、本人確認の範囲を整理。
 
 [Phase 3 の決定事項](stage-phase3-decisions.md)で描く範囲、解像度、2Dと3Dを切り替える時の出力を整理。

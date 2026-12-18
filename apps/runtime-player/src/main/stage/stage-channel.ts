@@ -1,5 +1,6 @@
 import type { RuntimeExportLoadedPayload } from "../../preload/runtime-export-bridge-contract";
 import { registerControlChannelBridgeHandlers } from "../controllers/autonomous/channel-bridge-handlers";
+import { createChannelAutoOpenStore } from "../controllers/autonomous/control-channel/channel-auto-open";
 import { RuntimePlayerControlChannelConfigStore } from "../controllers/autonomous/control-channel/channel-config-store";
 import { NeutralChannelState } from "../controllers/autonomous/control-channel/channel-neutral-state";
 import { RuntimePlayerControlChannelServer } from "../controllers/autonomous/control-channel/channel-server";
@@ -27,10 +28,10 @@ export async function createStageChannel(input: {
     slots: ReturnType<typeof createAutoMappingSlots>;
     parameters: ReturnType<typeof createDirectTargetCandidates>;
   } | null = null;
-  let server: RuntimePlayerControlChannelServer | null = null;
+  let startup;
 
-  // Only the autonomous input subsystem provides an overlay store. The
-  // Channel starts closed and is opened explicitly through the bridge.
+  // Only the autonomous input subsystem provides an overlay store.
+  signal.throwIfAborted();
   if (overlayStore !== null) {
     const diagnosticSink = await RuntimePlayerControlChannelDiagnosticLog.create({ userDataPath });
     signal.throwIfAborted();
@@ -51,36 +52,48 @@ export async function createStageChannel(input: {
         ? runtimePlayerControlChannelDefaultPort
         : findFreeLoopbackPort()
     });
-    const config = await configStore.getOrCreateConfig();
+    const createServer = async () => {
+      const config = await configStore.getOrCreateConfig(signal);
+      signal.throwIfAborted();
+      return new RuntimePlayerControlChannelServer({
+        overlayStore,
+        token: config.token,
+        port: config.preferredPort,
+        getCurrentSlots: () => targets?.slots ?? null,
+        getMotionParameters: () => targets?.parameters ?? null,
+        speechMotionSnapshot,
+        neutral,
+        diagnosticSink
+      });
+    };
+    const preferences = createChannelAutoOpenStore(userDataPath);
+    // Keep the Stage usable even if either file needs repair. An explicit
+    // open retries the failed read without regenerating existing credentials.
+    const autoOpen = await preferences.load().catch(() => null);
     signal.throwIfAborted();
-    server = new RuntimePlayerControlChannelServer({
-      overlayStore,
-      token: config.token,
-      port: config.preferredPort,
-      getCurrentSlots: () => targets?.slots ?? null,
-      getMotionParameters: () => targets?.parameters ?? null,
-      speechMotionSnapshot,
-      neutral,
-      diagnosticSink
-    });
+    startup = { autoOpen, preferences, createServer };
   }
 
-  const bridge = registerControlChannelBridgeHandlers({ windows, server, overlayStore });
+  const bridge = registerControlChannelBridgeHandlers({
+    windows, server: null, overlayStore, ...(startup && { startup })
+  });
+  const abort = () => { void bridge.dispose().catch(() => undefined); };
+  signal.addEventListener("abort", abort, { once: true });
   return {
     setChannelModel(payload: RuntimeExportLoadedPayload | null): void {
       if (payload === null) {
         targets = null;
         bridge.publishStatus();
-      } else if (server !== null) {
+      } else if (overlayStore !== null) {
         targets = {
           slots: createAutoMappingSlots(payload),
           parameters: createDirectTargetCandidates(payload)
         };
       }
     },
-    dispose(): void {
-      bridge.dispose();
-      void server?.close().catch(() => undefined);
+    dispose(): Promise<void> {
+      signal.removeEventListener("abort", abort);
+      return bridge.dispose();
     }
   };
 }

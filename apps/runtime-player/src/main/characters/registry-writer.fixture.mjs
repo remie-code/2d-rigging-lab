@@ -22,10 +22,17 @@ syncBuiltinESMExports();
 try {
   const registry = createCharacterRegistry(directory);
   const operation = JSON.parse(input);
-  const result = "expectedRevision" in operation
-    ? await registry.renameCharacter(operation)
-    : await registry.register(operation);
-  process.send({ result });
+  if (phase === "reading") {
+    const lease = await registry.acquireUse("2d", operation.directoryPath);
+    process.send({ paused: phase });
+    await once(process, "message");
+    lease.release();
+  } else {
+    const result = "expectedRevision" in operation
+      ? await registry.renameCharacter(operation)
+      : await registry.register(operation);
+    process.send({ result });
+  }
 } catch (error) {
   process.send({ error: error.message });
 } finally {

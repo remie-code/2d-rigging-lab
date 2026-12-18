@@ -65,6 +65,9 @@ namespace RiggingLab.Stage3D.Motion
             QualitySettings.vSyncCount = 0;
             Application.targetFrameRate = 60;
             var root = Argument("-stageMotionReplay");
+            bool mirror = Array.IndexOf(Environment.GetCommandLineArgs(), "-stageMotionMirror") >= 0;
+            bool probe = Array.IndexOf(Environment.GetCommandLineArgs(), "-stageMotionProbe") >= 0;
+            Debug.Log($"[MotionReplay] motionMirror={mirror} synthetic={probe}");
             var run = Path.Combine(root, "dynamics-pendulum");
             var held = Path.Combine(root, "pendulum-hold");
             if (!File.Exists(Path.Combine(root, "prepared"))) throw new InvalidDataException("Prepare a fresh replay first");
@@ -83,7 +86,7 @@ namespace RiggingLab.Stage3D.Motion
             using (var profile = Output(run, "profile.csv"))
             {
                 int last = 0;
-                foreach (var row in Read(run))
+                foreach (var row in Read(run, mirror, probe))
                 {
                     if (last != row.Segment)
                     {
@@ -108,7 +111,14 @@ namespace RiggingLab.Stage3D.Motion
                     if (backs.Remove($"{last},{row.Index}")) rear.Capture(run, "pendulum-" + id);
                     profile.WriteLine($"{last},{row.Index},{row.Stamp}," + motion.Tie.ProjectionRow);
                 }
-                if (last != 7 || backs.Count != 0) throw new InvalidDataException("Incomplete replay");
+                if (last == 0 || (!probe && last != 7) || backs.Count != 0) throw new InvalidDataException("Incomplete replay");
+            }
+
+            if (probe)
+            {
+                using var finished = Output(root, "completed");
+                finished.WriteLine(avatar.Model.sha256);
+                yield break;
             }
 
             // Restart from the start of the recorded tilt each time. Only hair moves after the stop.
@@ -165,13 +175,17 @@ namespace RiggingLab.Stage3D.Motion
         }
 
         // The prepared tables have numeric cells and unquoted channel names only.
-        static IEnumerable<Observation> Read(string run)
+        static IEnumerable<Observation> Read(string run, bool mirror, bool probe)
         {
             Vector3 Vector(string[] r, int i) => new Vector3(float.Parse(r[i]), float.Parse(r[i + 1]), float.Parse(r[i + 2]));
             var n = File.ReadLines(Path.Combine(run, "neutral.csv")).Skip(1).Single().Split(',');
             var calibration = new StageInputCalibration(1, true, Vector(n, 3), Vector(n, 6), Vector(n, 9), Vector(n, 12));
             using var input = File.OpenText(Path.Combine(run, "input.csv"));
             string[] names = input.ReadLine().Split(',');
+            // Synthetic runs may reverse on a specified tick. Keep the extra column
+            // separate from raw observations and facial weights.
+            bool switches = probe && names[names.Length - 1] == "reverseDirection";
+            if (switches) Array.Resize(ref names, names.Length - 1);
             string channels = string.Join(",", names, 4, names.Length - 4);
             int previousSegment = 0, index = 0;
             float previous = 0, missing = 0;
@@ -179,6 +193,8 @@ namespace RiggingLab.Stage3D.Motion
             while ((line = input.ReadLine()) != null)
             {
                 var fields = line.Split(',');
+                bool reverse = switches && fields[names.Length] == "1";
+                if (switches) Array.Resize(ref fields, names.Length);
                 int segment = int.Parse(fields[1]);
                 if (segment != previousSegment)
                 {
@@ -195,7 +211,8 @@ namespace RiggingLab.Stage3D.Motion
                 var weights = new Dictionary<string, float>();
                 for (int j = 16; j < names.Length; j++) weights.Add(names[j], float.Parse(fields[j]));
                 var sample = new StageInputSample(index + 1, double.Parse(fields[2]) * 1000, tracked,
-                    Vector(fields, 4), Vector(fields, 7), Vector(fields, 10), Vector(fields, 13), weights, calibration);
+                    Vector(fields, 4), Vector(fields, 7), Vector(fields, 10), Vector(fields, 13), weights, calibration,
+                    mirror ^ reverse);
                 var state = tracked ? StageInputState.Tracking : StageInputState.Untracked;
                 yield return new Observation {
                     Segment = segment, Index = index++, Time = stamp, Stamp = fields[2], Dt = dt,
@@ -217,7 +234,7 @@ namespace RiggingLab.Stage3D.Motion
             {
                 tick++;
                 current = new StageInputSample(tick, tick * 1000.0 / 60, true, pose.HeadDeg, pose.PositionM,
-                    pose.LeftEyeDeg, pose.RightEyeDeg, pose.Weights, calibration);
+                    pose.LeftEyeDeg, pose.RightEyeDeg, pose.Weights, calibration, pose.MotionMirror);
                 motion.Tick(new StageInputFrame(StageInputState.Tracking, true, 0, current), dt);
             }
             for (int i = 0; i < 60; i++) Track(pose.Calibration);

@@ -1,6 +1,7 @@
-import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { ipcMain, type BrowserWindow } from "electron";
+import { assertControlSender, sendControlEvent } from "../window-management/control-ipc";
 import { outputBridgeChannels as channels } from "../../preload/output-bridge-channels";
-import type { OutputKind } from "../../preload/output-bridge-contract";
+import type { OutputKind, RuntimePlayerOutputStatus } from "../../preload/output-bridge-contract";
 import type { OutputManager } from "./output-manager";
 
 function outputKind(value: unknown): OutputKind {
@@ -13,39 +14,48 @@ export function registerOutputBridgeHandlers(input: {
   readonly manager: OutputManager;
 }) {
   const { controlWindow, manager } = input;
-  function requireControl(event: IpcMainInvokeEvent) {
-    if (controlWindow.isDestroyed() || controlWindow.webContents.isDestroyed() ||
-        event.sender !== controlWindow.webContents || !event.senderFrame ||
-        event.senderFrame !== controlWindow.webContents.mainFrame) {
-      throw new Error("出力操作は Control 画面でのみ使用できます。");
+  function safe(status: RuntimePlayerOutputStatus) {
+    const clean = (message: string | null) => message && /(?:https?|wss?):\/\/|token=/i.test(message)
+      ? "出力に失敗しました。接続設定を確認してください。" : message;
+    const route = (item: RuntimePlayerOutputStatus["browser"]) => ({
+      ...item, error: clean(item.error), settingsError: clean(item.settingsError)
+    });
+    return { ...status, browser: route(status.browser), spout2: route(status.spout2), frameError: clean(status.frameError) };
+  }
+  async function command(action: () => Promise<RuntimePlayerOutputStatus>) {
+    try {
+      return safe(await action());
+    } catch {
+      throw new Error("出力の操作に失敗しました。状態を再取得してください。");
     }
   }
 
   ipcMain.handle(channels.getStatus, (event) => {
-    requireControl(event);
-    return manager.getStatus();
+    assertControlSender(event, controlWindow, "both");
+    return safe(manager.getStatus());
   });
   ipcMain.handle(channels.setFrame, (event, frame: unknown) => {
-    requireControl(event);
-    return manager.setFrame(frame);
+    assertControlSender(event, controlWindow, "settings");
+    return command(() => manager.setFrame(frame));
   });
   ipcMain.handle(channels.retryFrame, (event) => {
-    requireControl(event);
-    return manager.retryFrame();
+    assertControlSender(event, controlWindow, "settings");
+    return command(() => manager.retryFrame());
   });
   ipcMain.handle(channels.setEnabled, (event, kind: unknown, enabled: unknown) => {
-    requireControl(event);
+    assertControlSender(event, controlWindow, "settings");
     if (typeof enabled !== "boolean") throw new Error("出力設定が正しくありません。");
-    return manager.setEnabled(outputKind(kind), enabled);
+    const target = outputKind(kind);
+    return command(() => manager.setEnabled(target, enabled));
   });
   ipcMain.handle(channels.retry, (event, kind: unknown) => {
-    requireControl(event);
-    return manager.retry(outputKind(kind));
+    assertControlSender(event, controlWindow, "both");
+    const target = outputKind(kind);
+    return command(() => manager.retry(target));
   });
 
   const unsubscribe = manager.onStatusChanged((status) => {
-    if (controlWindow.isDestroyed() || controlWindow.webContents.isDestroyed()) return;
-    controlWindow.webContents.send(channels.statusChanged, status);
+    sendControlEvent(controlWindow, channels.statusChanged, safe(status));
   });
   return {
     dispose() {

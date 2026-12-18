@@ -1,4 +1,5 @@
 import { registerPlaceholderBridgeHandlers } from "../placeholder-bridge-handlers";
+import { registerControlWindows } from "../window-management/settings-window";
 import { runtimePlayerHostRoleLabels, type RuntimePlayerHostRole } from "../profile-slots/host-role";
 import type { RuntimePlayerStageViewBridgeRegistration } from "../stage-view-bridge-handlers";
 import {
@@ -25,15 +26,18 @@ export function createStageWindows(input: {
   readonly role: RuntimePlayerHostRole;
   readonly windowState: RuntimePlayerWindowStateController;
   readonly quitController: RuntimePlayerQuitController;
+  readonly getCapabilities: Parameters<typeof registerControlWindows>[1];
 }) {
   const { role, windowState, quitController } = input;
   const windows = createRuntimePlayerWindows({
     windowState: windowState.getDocument(),
     getWindowStateDocument: () => windowState.getDocument(),
+    controlWindowHeight: { trackingHost: 332, autonomousHost: 256 }[role],
     controlWindowTitle: composeRuntimePlayerControlWindowTitle({ role }),
     stageWindowTitle: composeRuntimePlayerStageWindowTitle({ role })
   });
   attachRuntimePlayerWindowStateTracking({ windows, windowState });
+  const controls = registerControlWindows(windows.controlWindow, input.getCapabilities);
   registerPlaceholderBridgeHandlers({
     windows,
     role: { id: role, label: runtimePlayerHostRoleLabels[role] }
@@ -62,6 +66,7 @@ export function createStageWindows(input: {
   return {
     windows,
     showControl,
+    stopControls: controls.dispose,
     applyWindowTitles,
     applyRecoveredEnvironment(): void {
       // Keep the current desktop layout until windows are reopened.
@@ -93,6 +98,7 @@ export function createStageWindows(input: {
       });
     },
     dispose(): void {
+      controls.dispose();
       tray?.dispose();
       tray = undefined;
     }

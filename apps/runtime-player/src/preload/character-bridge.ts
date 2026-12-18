@@ -5,6 +5,12 @@ import type { CharacterApi, CharacterSelectionStatus } from "./character-bridge-
 
 export function createCharacterBridge(): CharacterApi {
   return {
+    edit: request => ipcRenderer.invoke(channels.edit, request),
+    onListChanged(callback) {
+      const listener = () => callback();
+      ipcRenderer.on(channels.listChanged, listener);
+      return () => { ipcRenderer.removeListener(channels.listChanged, listener); };
+    },
     read: () => ipcRenderer.invoke(channels.read),
     register: (request) => ipcRenderer.invoke(channels.register, request),
     select: (modelId) => ipcRenderer.invoke(channels.select, modelId),

@@ -1,8 +1,9 @@
-import { ipcMain, type BrowserWindow } from "electron";
+import { ipcMain } from "electron";
+import type { InputPreferencesStatus } from "../../../preload/input-preferences-bridge-contract";
+import { assertControlSender, sendControlEvent } from "../../window-management/control-ipc";
 
 import { inputBridgeChannels } from "../../../preload/input-bridge-channels";
 import type {
-  RuntimePlayerInputDiagnosticsSnapshot,
   RuntimePlayerInputHandshakeDiagnostics,
   RuntimePlayerInputRemoteEndpoint,
   RuntimePlayerInputStatus
@@ -43,6 +44,7 @@ export type RuntimePlayerInputReceiverFactory = (
 
 export interface RegisterInputBridgeHandlersInput {
   readonly windows: RuntimePlayerWindowSet;
+  readonly getPreferences?: () => Promise<InputPreferencesStatus>;
   readonly state?: RuntimePlayerInputSessionState;
   readonly createReceiver?: RuntimePlayerInputReceiverFactory;
   readonly nowMs?: () => number;
@@ -52,6 +54,7 @@ export interface RegisterInputBridgeHandlersInput {
 
 export type RuntimePlayerInputBridgeHandlersRegistration = {
   readonly state: RuntimePlayerInputSessionState;
+  readonly startAutoReceive: () => Promise<void>;
   readonly disconnect: () => Promise<RuntimePlayerInputStatus>;
 };
 
@@ -68,6 +71,9 @@ export function registerInputBridgeHandlers(
   });
   let receiver: RuntimePlayerInputReceiver | null = null;
   let generation = 0;
+  let stopping = Promise.resolve();
+  let starting: { manual: boolean; result: Promise<RuntimePlayerInputStatus> } | undefined;
+  let closed = false;
   let staleTimer: NodeJS.Timeout | undefined;
 
   function publishSnapshot(): void {
@@ -88,7 +94,7 @@ export function registerInputBridgeHandlers(
       const current = state.getStatus();
       if (current.connectionState === "stale") {
         throttle.cancel();
-        sendToControlWindow(input.windows.controlWindow, inputBridgeChannels.statusChanged, current);
+        sendControlEvent(input.windows.controlWindow, inputBridgeChannels.statusChanged, current);
       } else {
         watchSilence(current);
       }
@@ -103,59 +109,85 @@ export function registerInputBridgeHandlers(
     const receiverToStop = receiver;
     receiver = null;
 
-    if (receiverToStop === null) {
-      return;
-    }
-
-    await receiverToStop.stop();
+    if (receiverToStop) stopping = receiverToStop.stop();
+    await stopping;
   }
 
-  async function connect(request: unknown): Promise<RuntimePlayerInputStatus> {
-    const config = readInputConnectRequest(request);
+  async function connect(request: unknown, automatic = false): Promise<RuntimePlayerInputStatus> {
+    if (closed || (automatic && generation !== 0)) return state.getStatus();
+    if (request === undefined) {
+      if (starting) {
+        // A manual start during the initial settings read overrides opt-out
+        // without binding twice or resetting a calibration in progress.
+        if (!automatic) starting.manual = true;
+        return starting.result;
+      }
+      if (receiver && state.getStatus().connectionState !== "error") return state.getStatus();
+    }
+    const config = request === undefined ? undefined : readInputConnectRequest(request);
+    const attempt = { manual: !automatic, result: Promise.resolve(state.getStatus()) };
+    starting = attempt;
+    try {
+      attempt.result = beginReceive(attempt, config);
+      return await attempt.result;
+    } finally {
+      if (starting === attempt) starting = undefined;
+    }
+  }
+
+  async function beginReceive(
+    attempt: { manual: boolean }, config?: RuntimePlayerInputSessionConfig
+  ): Promise<RuntimePlayerInputStatus> {
     const current = ++generation;
+    if (!config) {
+      const prefs = await input.getPreferences?.();
+      if (current !== generation) return state.getStatus();
+      if (prefs?.saveState === "read-error" || (!attempt.manual && prefs?.preferences.autoReceive === false)) {
+        return state.getStatus();
+      }
+      config = readInputConnectRequest(prefs?.preferences);
+    }
     await stopReceiver();
     if (current !== generation) return state.getStatus();
     await input.onInputReset?.();
     if (current !== generation) return state.getStatus();
 
-    const nextReceiver = createReceiver({
-      config,
-      handlers: {
-        onListening: () => {
-          if (current !== generation) return;
-          state.setListening(config);
-          publishSnapshot();
-        },
-        onMessage: (rawFrame, remote) => {
-          if (current !== generation) return;
-          const observedMs = performance.now();
-          state.recordReceivedFrame({ rawFrame, remote });
-          void input.onTrackingFrame?.(rawFrame, observedMs);
-          throttle.request();
-        },
-        onError: (error) => {
-          if (current !== generation) return;
-          state.setError(error.message);
-          publishSnapshot();
-        },
-        onStartRequestChanged: (diagnostics) => {
-          if (current !== generation) return;
-          state.setHandshakeDiagnostics(diagnostics);
-          publishSnapshot();
-        }
-      }
-    });
-
-    receiver = nextReceiver;
-
+    state.setIdle();
     try {
-      await nextReceiver.start();
+      receiver = createReceiver({
+        config,
+        handlers: {
+          onListening: () => {
+            if (current !== generation) return;
+            state.setListening(config);
+            publishSnapshot();
+          },
+          onMessage: (rawFrame, remote) => {
+            if (current !== generation) return;
+            const observedMs = performance.now();
+            state.recordReceivedFrame({ rawFrame, remote });
+            void input.onTrackingFrame?.(rawFrame, observedMs);
+            throttle.request();
+          },
+          onError: (error) => {
+            if (current !== generation) return;
+            state.setError(error.message, undefined, config);
+            publishSnapshot();
+          },
+          onStartRequestChanged: (diagnostics) => {
+            if (current !== generation) return;
+            state.setHandshakeDiagnostics(diagnostics);
+            publishSnapshot();
+          }
+        }
+      });
+      await receiver.start();
     } catch (error) {
       if (current !== generation) return state.getStatus();
       const failed = ++generation;
       await stopReceiver();
       if (failed !== generation) return state.getStatus();
-      state.setError(toErrorMessage(error));
+      state.setError(toErrorMessage(error), undefined, config);
       publishSnapshot();
     }
 
@@ -163,6 +195,7 @@ export function registerInputBridgeHandlers(
   }
 
   async function disconnect(): Promise<RuntimePlayerInputStatus> {
+    starting = undefined;
     const current = ++generation;
     await stopReceiver();
     if (current !== generation) return state.getStatus();
@@ -173,21 +206,34 @@ export function registerInputBridgeHandlers(
     return status;
   }
 
-  ipcMain.handle(inputBridgeChannels.getStatus, () => state.getStatus());
-  ipcMain.handle(inputBridgeChannels.connect, (_event, request: unknown) =>
-    connect(request)
-  );
-  ipcMain.handle(inputBridgeChannels.disconnect, () => disconnect());
-  ipcMain.handle(inputBridgeChannels.getDiagnostics, () =>
-    state.getDiagnostics()
-  );
-  ipcMain.handle(inputBridgeChannels.copyDiagnostics, () =>
-    state.createDiagnosticsCopyPayload()
-  );
+  ipcMain.handle(inputBridgeChannels.getStatus, event => {
+    assertControlSender(event, input.windows.controlWindow, "both");
+    return state.getStatus();
+  });
+  ipcMain.handle(inputBridgeChannels.connect, (event, request: unknown) => {
+    assertControlSender(event, input.windows.controlWindow, request === undefined ? "both" : "settings");
+    return connect(request);
+  });
+  ipcMain.handle(inputBridgeChannels.disconnect, event => {
+    assertControlSender(event, input.windows.controlWindow, "both");
+    return disconnect();
+  });
+  ipcMain.handle(inputBridgeChannels.getDiagnostics, event => {
+    assertControlSender(event, input.windows.controlWindow, "settings");
+    return state.getDiagnostics();
+  });
+  ipcMain.handle(inputBridgeChannels.copyDiagnostics, event => {
+    assertControlSender(event, input.windows.controlWindow, "settings");
+    return state.createDiagnosticsCopyPayload();
+  });
 
   return {
     state,
-    disconnect
+    startAutoReceive: async () => { await connect(undefined, true); },
+    disconnect: () => {
+      closed = true;
+      return disconnect();
+    }
   };
 }
 
@@ -209,29 +255,18 @@ function broadcastInputSnapshot(
 ): RuntimePlayerInputStatus {
   const status = state.getStatus();
 
-  sendToControlWindow(
+  sendControlEvent(
     windows.controlWindow,
     inputBridgeChannels.statusChanged,
     status
   );
-  sendToControlWindow(
+  sendControlEvent(
     windows.controlWindow,
     inputBridgeChannels.diagnosticsChanged,
-    state.getDiagnostics()
+    state.getDiagnostics(),
+    "settings"
   );
   return status;
-}
-
-function sendToControlWindow(
-  window: BrowserWindow,
-  channel: string,
-  payload: RuntimePlayerInputStatus | RuntimePlayerInputDiagnosticsSnapshot
-): void {
-  if (window.isDestroyed() || window.webContents.isDestroyed()) {
-    return;
-  }
-
-  window.webContents.send(channel, payload);
 }
 
 function toErrorMessage(error: unknown): string {

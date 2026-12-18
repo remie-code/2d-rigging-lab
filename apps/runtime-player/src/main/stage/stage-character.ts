@@ -2,7 +2,7 @@ import type { CharacterSelectionStatus } from "../../preload/character-bridge-co
 import type { RuntimeExportLoadOperation, RuntimeExportStatus } from "../../preload/runtime-export-bridge-contract";
 import type { RuntimePlayerStageViewTransform } from "../../preload/runtime-player-bridge-contract";
 import { stageViewBridgeChannels } from "../../preload/stage-view-bridge-channels";
-import type { CharacterRegistry } from "../characters/character-registry";
+import { RegistryConflict, type CharacterRegistry } from "../characters/character-registry";
 import { resolveStage3dModel } from "../models/three-d/stage3d-manifest";
 import type { registerRuntimeExportBridgeHandlers } from "../runtime-export-loader/runtime-export-bridge-handlers";
 import type { RuntimeExportDirectoryLoadResult } from "../runtime-export-loader/runtime-export-directory-loader";
@@ -15,7 +15,7 @@ import { assertStageModelMatches, type ResolvedStageModel, type StageSelection }
 
 export type StageCharacterInput = {
   readonly windows: RuntimePlayerWindowSet;
-  readonly registry: Pick<CharacterRegistry, "register" | "read">;
+  readonly registry: Pick<CharacterRegistry, "register" | "read" | "acquireUse" | "edit" | "subscribe">;
   readonly selection: StageSelection;
   readonly windowState: Pick<RuntimePlayerWindowStateController,
     "getStageViewTransform" | "updateStageViewTransform" | "subscribe"
@@ -46,6 +46,7 @@ export function createStageCharacter(
   // Keep an unregistered picker target private to this Stage. A failed open
   // must never make Retry display the previously saved character instead.
   let manualDirectory: string | null = null;
+  let retryUse = false;
   let errorMessage: string | null = null;
   let inputWarning: string | null = null;
   let loading = false;
@@ -53,6 +54,7 @@ export function createStageCharacter(
   let unregistered: { loaded: RuntimeExportDirectoryLoadResult; edited: boolean } | null = null;
   let lastView = windowState.getStageViewTransform();
   let publishStatus = () => {};
+  let unsubscribeRegistry = () => {};
   let unsubscribeStatus = () => {};
 
   const unsubscribeView = windowState.subscribe(() => {
@@ -90,6 +92,7 @@ export function createStageCharacter(
       warningMessage: "This model is displayed but could not be registered. Check the shared list and retry."
     } : selection.getStatus();
     return {
+      recent: selection.getRecent(),
       selectedModelId: base.selectedModelId,
       warningMessage: base.warningMessage,
       requestedModelId,
@@ -230,7 +233,8 @@ export function createStageCharacter(
     if (operation === "retry-restore") await retrySettings();
     if (disposed) return null;
     const { status } = getSessionStatus();
-    if (displayed || loading || status === "loaded" || status === "loading") return null;
+    if (loading || status === "loading") return null;
+    if ((displayed || status === "loaded") && !(retryUse && operation === "retry-restore")) return null;
     if (manualDirectory !== null) return manualTarget(manualDirectory);
     const id = requestedModelId ?? selection.getSelectedModelId();
     const { warningMessage, pendingDirectoryPath } = selection.getStatus();
@@ -258,6 +262,37 @@ export function createStageCharacter(
         }
       },
       getStatus,
+      async edit(request, stopModelId) {
+        if (disposed) throw new Error("Stage closed.");
+        const current = displayed;
+        const use = session.getUse();
+        const removal = request.action === "removeModel" || request.action === "removeCharacter";
+        const stopping = removal && current && use && current.model.modelId === stopModelId
+          ? {
+            use, modelId: current.model.modelId,
+            async stop() {
+              if (loading || current !== displayed || disposed) throw new RegistryConflict("表示中のモデルが変わりました。");
+              await session.stop(use);
+              retryUse = false;
+              requestedModelId = null;
+              errorMessage = null;
+              publishStatus();
+            }
+          } : undefined;
+        const id = await registry.edit(request, stopping);
+        if (removal) {
+          const { retired = [], models } = await registry.read();
+          const removed = new Set(retired.map(r => r.modelId).filter(id => !models.some(m => m.modelId === id)));
+          if (requestedModelId && removed.has(requestedModelId)) {
+            requestedModelId = null;
+            errorMessage = null;
+          }
+          if (removed.has(selection.getSelectedModelId() ?? "") ||
+              selection.getRecent().some(m => removed.has(m.modelId))) await selection.forget(removed);
+          publishStatus();
+        }
+        return id;
+      },
       async retry() {
         await session.restore("retry-restore");
         return getStatus();
@@ -265,6 +300,7 @@ export function createStageCharacter(
       selectModel: (id) => session.select(() => registeredTarget(id), "manual-open")
     });
     publishStatus = bridge.publishStatus;
+    unsubscribeRegistry = registry.subscribe(bridge.publishList);
     unsubscribeStatus = selection.subscribe(publishStatus);
   }
 
@@ -278,12 +314,36 @@ export function createStageCharacter(
 
   return {
     manualTarget, restoreTarget, connect, detach,
+    async acquireUse(target: RuntimeExportTarget) {
+      const kind = "prepareThreeD" in target ? "3d" : "2d";
+      const use = await registry.acquireUse(kind, target.directoryPath);
+      try {
+        if (target.modelId) {
+          const current = await selection.resolve(target.modelId);
+          if (current.kind !== kind || current.directoryPath !== target.directoryPath) {
+            throw new Error("Registration changed.");
+          }
+        }
+        return use;
+      } catch (error) {
+        use.release();
+        throw error;
+      }
+    },
     begin(target: RuntimeExportTarget) {
+      retryUse = false;
       ++retrySequence;
       requestedModelId = target.modelId ?? null;
       manualDirectory = !target.modelId && "prepare" in target ? target.directoryPath : null;
       loading = true;
       errorMessage = null;
+      publishStatus();
+    },
+    useDeclined(target: RuntimeExportTarget, message: string) {
+      retryUse = true;
+      requestedModelId = target.modelId ?? null;
+      manualDirectory = target.modelId ? null : target.directoryPath;
+      errorMessage = message;
       publishStatus();
     },
     restoreDeclined(modelId: string, message: string) {
@@ -307,14 +367,15 @@ export function createStageCharacter(
         : null;
       publishStatus();
     },
-    async flush() {
+    async flush(checkpoint = false) {
       await lastSave;
-      await selection.flush();
+      await selection.flush(checkpoint);
     },
     dispose() {
       disposed = true;
       unsubscribeView();
       unsubscribeStatus();
+      unsubscribeRegistry();
       publishStatus = () => {};
       detach();
     }

@@ -413,6 +413,29 @@ describe("Stage output manager", () => {
     await manager.dispose();
   });
 
+  it("reports a pending setting across subscriptions until the newest write settles", async () => {
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const save = vi.fn<OutputSettings["save"]>().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const { manager } = fixture({ settings: { load: async () => false, save } });
+    await manager.restore();
+    const on = manager.setEnabled("spout2", true);
+    await vi.waitFor(() => expect(manager.getStatus().spout2).toMatchObject({ state: "running", saving: true }));
+    const off = manager.setEnabled("spout2", false);
+    const notified = vi.fn();
+    const unsubscribe = manager.onStatusChanged(notified);
+    first.resolve();
+    await on;
+    expect(manager.getStatus().spout2.saving).toBe(true);
+    second.resolve();
+    await off;
+    expect(notified).toHaveBeenLastCalledWith(expect.objectContaining({
+      spout2: expect.objectContaining({ enabled: false, saving: false, settingsError: null })
+    }));
+    unsubscribe();
+    await manager.dispose();
+  });
+
   it("drains ordered saves on shutdown, retries failed writes without restarting", async () => {
     const gate = deferred<void>();
     const save = vi.fn<OutputSettings["save"]>().mockResolvedValue(undefined)

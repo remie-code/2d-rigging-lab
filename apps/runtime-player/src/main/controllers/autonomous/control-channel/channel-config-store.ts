@@ -77,7 +77,8 @@ export class RuntimePlayerControlChannelConfigStore {
     return this.#configFilePath;
   }
 
-  async getOrCreateConfig(): Promise<RuntimePlayerControlChannelConfig> {
+  async getOrCreateConfig(signal?: AbortSignal): Promise<RuntimePlayerControlChannelConfig> {
+    signal?.throwIfAborted();
     if (this.#document !== null) {
       return toConfig(this.#document);
     }
@@ -88,8 +89,9 @@ export class RuntimePlayerControlChannelConfigStore {
       return toConfig(persisted);
     }
 
+    signal?.throwIfAborted();
     const document = await this.#createDocument();
-    await this.#saveDocument(document);
+    await this.#saveDocument(document, signal);
     return toConfig(document);
   }
 
@@ -99,18 +101,14 @@ export class RuntimePlayerControlChannelConfigStore {
 
     try {
       fileText = await readFile(this.#configFilePath, "utf8");
-    } catch {
-      return null;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
     }
 
-    let parsedJson: unknown;
-    try {
-      parsedJson = JSON.parse(fileText);
-    } catch {
-      return null;
-    }
-
-    return parseRuntimePlayerControlChannelConfigDocument(parsedJson);
+    const document = parseRuntimePlayerControlChannelConfigDocument(JSON.parse(fileText));
+    if (!document) throw new Error("Channel の接続設定を確認してください。");
+    return document;
   }
 
   async #createDocument(): Promise<RuntimePlayerControlChannelConfigDocument> {
@@ -124,13 +122,15 @@ export class RuntimePlayerControlChannelConfigStore {
   }
 
   async #saveDocument(
-    document: RuntimePlayerControlChannelConfigDocument
+    document: RuntimePlayerControlChannelConfigDocument, signal?: AbortSignal
   ): Promise<void> {
+    signal?.throwIfAborted();
     await mkdir(path.dirname(this.#configFilePath), { recursive: true });
+    signal?.throwIfAborted();
     await writeFile(
       this.#configFilePath,
       `${JSON.stringify(document, null, 2)}\n`,
-      "utf8"
+      { encoding: "utf8", flag: "wx" }
     );
     this.#document = document;
   }
@@ -148,7 +148,8 @@ export function parseRuntimePlayerControlChannelConfigDocument(
   }
 
   const token = parseToken(value.token);
-  if (token === null) {
+  const port = value.preferredPort;
+  if (token === null || typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
     return null;
   }
 
@@ -162,7 +163,7 @@ export function parseRuntimePlayerControlChannelConfigDocument(
     schemaVersion: runtimePlayerControlChannelConfigSchemaVersion,
     updatedAtIso,
     token,
-    preferredPort: parsePort(value.preferredPort)
+    preferredPort: port
   };
 }
 
@@ -182,15 +183,6 @@ function parseToken(value: unknown): string | null {
 
   const token = value.trim();
   return /^[A-Za-z0-9_-]{24,128}$/.test(token) ? token : null;
-}
-
-function parsePort(value: unknown): number {
-  return typeof value === "number" &&
-    Number.isInteger(value) &&
-    value >= 1 &&
-    value <= 65535
-    ? value
-    : runtimePlayerControlChannelDefaultPort;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

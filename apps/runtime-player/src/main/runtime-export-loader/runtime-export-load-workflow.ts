@@ -1,3 +1,6 @@
+import { sendControlEvent } from "../window-management/control-ipc";
+import { profileSaveDeclined } from "../../preload/character-bridge-contract";
+import type { ModelUse } from "../characters/character-registry";
 import type { BrowserWindow } from "electron";
 
 import { runtimeExportBridgeChannels } from "../../preload/runtime-export-bridge-channels";
@@ -46,7 +49,12 @@ export type RuntimeExportTarget = {
   | { readonly prepareThreeD: () => Promise<ThreeDAttachment> });
 
 export type RuntimeExportLifecycleCallbacks = {
+  readonly acquireUse?: (target: RuntimeExportTarget) => Promise<ModelUse>;
+  readonly onStop?: () => Promise<void>;
+  readonly prepareRelease?: () => Promise<() => void>;
+  readonly canReleaseUse?: () => boolean;
   readonly onRequest?: (target: RuntimeExportTarget) => void;
+  readonly onUseDeclined?: (target: RuntimeExportTarget, message: string) => void;
   readonly onRestoreDeclined?: (modelId: string, message: string) => void;
   readonly onTwoDPresented?: () => MaybePromise<void>;
   readonly onFailure?: (error: unknown, threeD: boolean) => string;
@@ -72,7 +80,18 @@ export function createRuntimeExportLoadWorkflow(input: RuntimeExportLifecycleCal
   let disposed = false;
   let issued = 0;
   let current = 0;
+  // A newer accepted request invalidates unfinished loads synchronously. A
+  // presented runtime stays live until its replacement owns a read lock.
+  let presented: number | undefined;
   let pending = Promise.resolve();
+  let active: ModelUse | undefined;
+  let stopping = false;
+
+  function releaseUse() {
+    presented = undefined;
+    active?.release();
+    active = undefined;
+  }
 
   // Directory reads may overlap. Only one request at a time can change the
   // attached model, its profiles or the saved selection.
@@ -86,7 +105,7 @@ export function createRuntimeExportLoadWorkflow(input: RuntimeExportLifecycleCal
     resolveDirectory: () => MaybePromise<RuntimeExportTarget | null>,
     operation: RuntimeExportLoadOperation
   ): Promise<StageLoadResult | null> {
-    if (disposed) return superseded;
+    if (disposed || stopping) return superseded;
 
     // Preserve invocation order even when a dialog or registry read is
     // slow. Canceling a dialog does not invalidate an in-flight load.
@@ -95,10 +114,10 @@ export function createRuntimeExportLoadWorkflow(input: RuntimeExportLifecycleCal
     try {
       target = await resolveDirectory();
     } catch (error) {
-      if (disposed || request < current) return superseded;
+      if (disposed || stopping || request < current) return superseded;
       throw error;
     }
-    if (disposed || request < current) return superseded;
+    if (disposed || stopping || request < current) return superseded;
     if (target === null) return null;
     if ("declined" in target) {
       if (operation !== "manual-open" && target.modelId) {
@@ -108,14 +127,15 @@ export function createRuntimeExportLoadWorkflow(input: RuntimeExportLifecycleCal
     }
     const { directoryPath } = target;
 
+    let loadingUse: ModelUse | undefined;
     current = request;
-    const isCurrent = () => !disposed && current === request;
+    const isCurrent = () => !disposed && (current === request || presented === request);
     const { windows, session } = input;
-    input.onRequest?.(target);
     const threeD = "prepareThreeD" in target;
     const fail = async (error: unknown): Promise<StageLoadResult> => {
       if (!isCurrent()) return superseded;
       await input.onRuntimeExportCleared?.();
+      if (input.canReleaseUse?.() !== false) releaseUse();
       if (!isCurrent()) return superseded;
       const message = input.onFailure?.(error, threeD) ?? "Could not load the model.";
       if (threeD) {
@@ -132,23 +152,64 @@ export function createRuntimeExportLoadWorkflow(input: RuntimeExportLifecycleCal
       return { result: "error", runtimeExport: status };
     };
     try {
-      await exclusive(async () => {
+      let useFailed = false;
+      if (!("error" in target) && input.acquireUse) {
+        try {
+          loadingUse = await input.acquireUse(target);
+        } catch {
+          useFailed = true;
+        }
+        if (!isCurrent() || stopping) return superseded;
+      }
+      if (presented !== undefined && (useFailed || "error" in target)) {
+        const message = "モデルの使用を開始できませんでした。登録内容を確認して再試行してください。";
+        input.onUseDeclined?.(target, message);
+        return { result: "error", message };
+      }
+      // Cancel an unfinished 3D start immediately, even if it owns the queue.
+      // A presented model, however, must remain live until its writes succeed.
+      const replacing = presented !== undefined;
+      if (!replacing) input.onRequest?.(target);
+      const declined = await exclusive(async () => {
         if (!isCurrent()) return;
-        await input.onRuntimeExportChanging?.();
-        if (isCurrent()) {
-          broadcastStatus(windows, threeD ? session.clear() : session.setLoading(directoryPath, operation));
+        let resume: (() => void) | undefined;
+        try {
+          resume = await input.prepareRelease?.();
+        } catch (error) {
+          if (!isCurrent()) return;
+          if (!replacing) throw error;
+          const message = profileSaveDeclined;
+          input.onUseDeclined?.(target, message);
+          return { result: "error", message } as const;
+        }
+        try {
+          if (!isCurrent()) return;
+          presented = undefined;
+          if (replacing) input.onRequest?.(target);
+          await input.onRuntimeExportChanging?.();
+          if (!disposed) releaseUse();
+          if (isCurrent()) {
+            broadcastStatus(windows, threeD ? session.clear() : session.setLoading(directoryPath, operation));
+          }
+        } finally {
+          resume?.();
         }
       });
       if (!isCurrent()) return superseded;
+      if (declined) return declined;
+      if (useFailed) throw new Error("Could not lock the model.");
       if ("error" in target) throw target.error;
       if ("prepareThreeD" in target) {
         const attachment = await target.prepareThreeD();
         return await exclusive(async (): Promise<StageLoadResult> => {
           if (!isCurrent()) return superseded;
           if (!input.onThreeDLoaded) throw new Error("3D is unavailable.");
+          active = loadingUse;
+          loadingUse = undefined;
           await input.onThreeDLoaded(attachment, isCurrent, error => {
             void exclusive(() => fail(error));
           });
+          if (isCurrent()) presented = request;
           return isCurrent() ? { result: "loaded" } : superseded;
         });
       }
@@ -161,6 +222,9 @@ export function createRuntimeExportLoadWorkflow(input: RuntimeExportLifecycleCal
         await input.onRuntimeExportLoaded?.(loaded.payload, isCurrent, attachment.applyView);
         if (!isCurrent()) return superseded;
 
+        active = loadingUse;
+        loadingUse = undefined;
+        presented = request;
         const status = session.setLoaded({ ...loaded, operation });
         broadcastStatus(windows, status);
         sendToWindow(windows.stageWindow, runtimeExportBridgeChannels.loadedPayload, loaded.payload);
@@ -169,12 +233,29 @@ export function createRuntimeExportLoadWorkflow(input: RuntimeExportLifecycleCal
         return isCurrent() ? { result: "loaded", runtimeExport: status } : superseded;
       });
     } catch (error) {
-      return exclusive(() => fail(error));
+      return await exclusive(() => fail(error));
+    } finally {
+      loadingUse?.release();
     }
   }
 
   return {
-    select,
+    select, releaseUse, getUse: () => active,
+    async stop(use: ModelUse) {
+      if (disposed || stopping || active !== use || !input.onStop) throw new Error("Model changed.");
+      stopping = true;
+      try {
+        await exclusive(async () => {
+          if (disposed || active !== use) throw new Error("Model changed.");
+          await input.onStop!();
+          current = ++issued;
+          releaseUse();
+          broadcastStatus(input.windows, input.session.clear());
+        });
+      } finally {
+        stopping = false;
+      }
+    },
     drain: () => pending,
     dispose: () => { disposed = true; }
   };
@@ -184,10 +265,10 @@ function broadcastStatus(
   windows: RuntimePlayerWindowSet,
   status: RuntimeExportStatus
 ): void {
-  sendToWindow(
+  sendControlEvent(
     windows.controlWindow,
     runtimeExportBridgeChannels.statusChanged,
-    status
+    status, "settings"
   );
   sendToWindow(
     windows.stageWindow,

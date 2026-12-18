@@ -46,6 +46,17 @@ describe("Runtime Player BrowserWindow options", () => {
     });
   });
 
+  it("restores only the position of old Control windows and clamps the compact role sizes to the display", () => {
+    const old = { x: -120, y: 850, width: 1040, height: 760 };
+    const workArea = { x: 0, y: 0, width: 1280, height: 720 };
+    for (const height of [332, 256]) {
+      expect(createControlWindowOptions("preload.mjs", old, { height, workArea })).toMatchObject({
+        x: 0, y: 720 - height, width: 440, height, frame: false, resizable: false, maximizable: false,
+        thickFrame: false, useContentSize: true
+      });
+    }
+  });
+
   it("applies restored Stage bounds before the window is shown", () => {
     const options = createStageWindowOptions(
       "preload-placeholder.mjs",

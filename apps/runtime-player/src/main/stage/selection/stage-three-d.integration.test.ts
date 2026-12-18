@@ -90,6 +90,19 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+it("retains registration and usage until the current 3D owner confirms exit", async () => {
+  const stage = await launchStage(root);
+  const modelId = await stage.register(manifest, "Avatar", "3d");
+  await stage.select(modelId);
+  const remove = { action: "removeModel" as const, modelId, expectedRevision: 1, stopModelId: modelId };
+  children[0]!.runtime.stop.mockRejectedValueOnce(new Error("still running"));
+  expect(await stage.edit(remove)).toMatchObject({ result: "error" });
+  expect((await stage.read()).list?.models[0]?.modelId).toBe(modelId);
+  expect(await stage.edit(remove)).toMatchObject({ result: "saved" });
+  expect(children[0]!.runtime.stop).toHaveBeenCalledTimes(2);
+  expect((await stage.read()).list?.models).toHaveLength(0);
+});
+
 it("exchanges 2D and 3D, drains each pending view and restores the 3D selection after quit", async () => {
   const bind = vi.spyOn(ThreeDTracking.prototype, "bind");
   await writeStageExport(flat);
@@ -303,6 +316,7 @@ it("never attaches or saves a late 3D child after a newer 2D selection", async (
   const stage = await launchStage(root);
   const a = await stage.register(flat, "Portrait");
   const b = await stage.register(manifest, "Avatar", "3d");
+  const peer = await launchStage(root, "autonomousHost");
   const ready = gate();
   start.mockImplementationOnce(async options => {
     await ready.promise;
@@ -312,6 +326,8 @@ it("never attaches or saves a late 3D child after a newer 2D selection", async (
   let latest;
   try {
     await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    expect(await peer.edit({ action: "removeModel", modelId: b, expectedRevision: 2 }))
+      .toMatchObject({ result: "error", message: expect.stringContaining("使用中") });
     expect((await stage.read()).status).toMatchObject({
       requestedModelId: b, displayedModelId: null, savedModelId: null, loading: true
     });
@@ -328,6 +344,7 @@ it("never attaches or saves a late 3D child after a newer 2D selection", async (
   const saved = await createStageFramingStore(stage.slot).read();
   expect(saved.selectedModelId).toBe(a);
   expect(saved.framing.has(b)).toBe(false);
+  expect(await peer.edit({ action: "removeModel", modelId: b, expectedRevision: 2 })).toMatchObject({ result: "saved" });
 });
 
 it("waits for the same child stop when quit interrupts an exchange", async () => {

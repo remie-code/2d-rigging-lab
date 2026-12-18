@@ -42,7 +42,7 @@ function matches(sample: Sent, segment: number, ms: number, row: number[], weigh
     row.length === expected.length + 1 && expected.every((value, i) => value === row[i + 1]);
 }
 
-it.skipIf(!required && !available)("matches every recorded observation at the Stage write boundary", async () => {
+it.skipIf(!required && !available).each([false, true])("preserves recorded observations at the Stage write boundary (mirror %s)", async mirror => {
   const userDataPath = await mkdtemp(join(tmpdir(), "stage3d-replay-"));
   try {
     const hashes = JSON.parse(readFileSync(join(reference, "sources.json"), "utf8"));
@@ -54,7 +54,7 @@ it.skipIf(!required && !available)("matches every recorded observation at the St
     for (let segment = 1; segment <= 7; segment++) {
       const take = readTake(segment, hashes);
       let now = 0;
-      const tracker = new ThreeDTracking({ userDataPath, nowMs: () => now });
+      const tracker = new ThreeDTracking({ userDataPath, nowMs: () => now, getMotionMirror: () => mirror });
       await tracker.setProfile(null);
       const sent: Sent[] = [];
       const delivery = new InputDelivery(sample => sent.push(sample), () => now, 2000);
@@ -68,7 +68,8 @@ it.skipIf(!required && !available)("matches every recorded observation at the St
           tracker.observe(Buffer.from(frame.raw, "base64").toString("utf8"));
           const sample = sent[index];
           const previous = sent[index - 1];
-          if (!sample || !matches(sample, segment, now, rows[++count]!.split(",").map(Number), weights)
+          if (!sample || sample.motionMirror !== mirror ||
+            !matches(sample, segment, now, rows[++count]!.split(",").map(Number), weights)
             || (previous && (now <= previous.observedMs || sample.sampleSeq <= previous.sampleSeq))) {
             throw new Error("Observation mismatch in segment " + segment + " at index " + index);
           }

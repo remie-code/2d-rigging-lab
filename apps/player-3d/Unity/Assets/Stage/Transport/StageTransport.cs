@@ -143,7 +143,8 @@ namespace RiggingLab.Stage3D.Transport
             {
                 try
                 {
-                    if (message.Count != 14) throw new InvalidDataException("Unexpected input fields");
+                    int expectedFields = message["motionMirror"] == null ? 14 : 15;
+                    if (message.Count != expectedFields) throw new InvalidDataException("Unexpected input fields");
                     input.Accept(message, receivedMs);
                 }
                 catch (Exception) { Disconnect("INPUT_INVALID"); return; }

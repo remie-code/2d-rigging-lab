@@ -228,4 +228,46 @@ describe("3D tracking lifetime and front calibration", () => {
       delivery.suspend();
     }
   });
+
+  it("replaces only the queued direction, preserving raw axes, calibration and observation age", async () => {
+    let mirror = false;
+    tracker = new ThreeDTracking({ userDataPath, nowMs: () => now, getMotionMirror: () => mirror });
+    const wire: Array<ThreeDInputSample & { ageMs: number }> = [];
+    const delivery = new InputDelivery(input => wire.push(input), () => now, 1000);
+    const unbind = tracker.bind({
+      sendInput: sample => delivery.submit(sample),
+      discardPendingInput: () => delivery.discardPending()
+    });
+    try {
+      expect((await capture()).result).toBe("ok");
+      delivery.acknowledge(1);
+      expect(wire[1]?.motionMirror).toBe(false);
+      const calibration = wire[1]!.calibration;
+      tracker.observe(other);
+      const observedMs = now;
+      now += 24;
+      mirror = true;
+      tracker.refreshMotionMirror();
+      tracker.refreshMotionMirror();
+      delivery.acknowledge(2);
+      expect(wire[2]).toEqual({ ...parseObservation(other), observedMs, sampleSeq: 12, calibration,
+        ageMs: 24, motionMirror: true });
+      tracker.observe(packet);
+      now += 101;
+      mirror = false;
+      tracker.refreshMotionMirror();
+      delivery.acknowledge(3);
+      expect(wire).toHaveLength(3);
+      tracker.observe(packet);
+      expect(wire[3]).toMatchObject({ motionMirror: false, calibration });
+      tracker.reset();
+      mirror = true;
+      tracker.refreshMotionMirror();
+      delivery.acknowledge(4);
+      expect(wire).toHaveLength(4);
+    } finally {
+      unbind();
+      delivery.suspend();
+    }
+  });
 });

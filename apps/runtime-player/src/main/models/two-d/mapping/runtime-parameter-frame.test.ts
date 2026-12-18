@@ -14,6 +14,46 @@ import { createRuntimeParameterFrame } from "./runtime-parameter-frame";
 import vowelCaptures from "../../../../../../../test_data/iFaceMocap/vowels/vowel-captures.json";
 
 describe("Runtime Player parameter frame mapping", () => {
+  it("changes only lateral activations after calibration and per-component body inversion", () => {
+    const input = {
+      runtimeExportPayload: createPayload(),
+      trackingFrame: createTrackingFrame({
+        headY: -15, headX: 5, headZ: -8, headPositionX: 0.1, eyeY: -7.5, eyeBlinkLeft: 1, jawOpen: 0.4
+      }),
+      sessionNeutral: null, inputProfile: createBodyPositionProfile(),
+      slots: [
+        createSlot("head-horizontal", target("yaw", -20, 40, 0), { invert: true }),
+        createSlot("head-vertical", target("pitch", -20, 40, 0)),
+        createSlot("head-tilt", target("roll", -1, 1, 0)),
+        createSlot("gaze-horizontal", target("eyes", -1, 1, 0)),
+        createSlot("body-x", target("turn", -1, 1, 0)),
+        createSlot("body-z", target("lean", -1, 1, 0), {
+          bodyPositionStrength: 0.7, bodyPositionInvert: true, bodyRotationStrength: 0.5
+        }),
+        createSlot("eye-blink-left", target("blink", 0, 1, 1), { invert: true }),
+        createSlot("mouth-open", target("mouth", 0, 1, 0))
+      ], sequence: 1, producedAtMs: 1000
+    };
+    const legacy = createRuntimeParameterFrame(input);
+    expect(createRuntimeParameterFrame({ ...input, motionMirror: true })).toEqual(legacy);
+    const before = legacy.parameterValues;
+    expect(before.yaw).toBe(-10);
+    for (const key of ["roll", "eyes", "turn", "lean"]) expect(before[key]).not.toBe(0);
+    expect(createRuntimeParameterFrame({ ...input, motionMirror: false }).parameterValues).toEqual({
+      ...before, yaw: 20, roll: -before.roll!, eyes: -before.eyes!, turn: -before.turn!, lean: -before.lean!
+    });
+  });
+  it("uses the learned asymmetric positive range even when direction is reversed", () => {
+    const frame = createRuntimeParameterFrame({
+      runtimeExportPayload: createPayload(), trackingFrame: createTrackingFrame({ headX: 20 }),
+      sessionNeutral: { headRotationEulerDeg: { x: 5, y: 0, z: 0 }, capturedAtIso: "2026-01-01", frameTimestampMs: 900 },
+      inputProfile: createCustomSignProfile(), motionMirror: false,
+      slots: [createSlot("head-horizontal", target("yaw", -30, 30, 0)),
+        createSlot("gaze-horizontal", target("gaze", -1, 1, 0))], sequence: 1
+    });
+    expect(frame.parameterValues).toEqual({ yaw: -15 });
+  });
+
   it("creates finite sanitized values from tracking frame, neutral, profile, and slots", () => {
     const frame = createRuntimeParameterFrame({
       runtimeExportPayload: createPayload(),

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   RuntimePlayerInputCalibrationMode,
   RuntimePlayerInputCalibrationSectionKey
@@ -155,7 +156,7 @@ function createFullCalibrationSession(input: {
   readonly mode?: "full" | "missing-only";
 }): InputProfileCalibrationSession {
   return new InputProfileCalibrationSession({
-    sessionId: `calibration_${input.startedAtMs}`,
+    sessionId: randomUUID(),
     displayName: input.displayName,
     mode: input.mode ?? "full",
     startedAtMs: input.startedAtMs
@@ -169,7 +170,7 @@ function createHeadPositionCalibrationSession(input: {
   readonly startedAtMs: number;
 }): InputProfileCalibrationSession {
   return new InputProfileCalibrationSession({
-    sessionId: `calibration_${input.startedAtMs}`,
+    sessionId: randomUUID(),
     displayName: input.profile.displayName,
     mode: input.mode,
     ...(input.sections.length === 1 ? { section: input.sections[0] } : {}),

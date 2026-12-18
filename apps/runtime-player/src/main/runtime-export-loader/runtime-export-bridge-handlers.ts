@@ -1,3 +1,4 @@
+import { assertControlSender, isWindowSender } from "../window-management/control-ipc";
 import { dialog, ipcMain } from "electron";
 
 import { runtimeExportBridgeChannels } from "../../preload/runtime-export-bridge-channels";
@@ -42,15 +43,23 @@ export function registerRuntimeExportBridgeHandlers(
   const restore = (operation: RuntimeExportLoadOperation) =>
     workflow.select(() => input.restoreTarget(operation, getStatus), operation);
 
-  ipcMain.handle(runtimeExportBridgeChannels.getStatus, getStatus);
-  ipcMain.handle(runtimeExportBridgeChannels.getLoadedPayload, getLoadedPayload);
-  ipcMain.handle(runtimeExportBridgeChannels.openDirectory, async (): Promise<RuntimeExportOpenDirectoryResult> => {
+  const { controlWindow } = input.windows;
+  ipcMain.handle(runtimeExportBridgeChannels.getStatus, event => {
+    if (!isWindowSender(event, input.windows.stageWindow)) assertControlSender(event, controlWindow, "settings");
+    return getStatus();
+  });
+  ipcMain.handle(runtimeExportBridgeChannels.getLoadedPayload, event => {
+    if (!isWindowSender(event, input.windows.stageWindow)) throw new Error("このウィンドウでは操作できません。");
+    return getLoadedPayload();
+  });
+  ipcMain.handle(runtimeExportBridgeChannels.openDirectory, async (event): Promise<RuntimeExportOpenDirectoryResult> => {
     const result = await workflow.select(async () => {
-      const selection = await dialog.showOpenDialog(input.windows.controlWindow, {
-        title: "Open Runtime Export",
-        buttonLabel: "Open Runtime Export",
+      const selection = await dialog.showOpenDialog(assertControlSender(event, controlWindow, "settings"), {
+        title: "2D書き出しフォルダーを選択",
+        buttonLabel: "2Dを開く",
         properties: ["openDirectory"]
       });
+      assertControlSender(event, controlWindow, "settings");
       const directory = selection.filePaths[0];
       return selection.canceled || !directory ? null : input.manualTarget(directory);
     }, "manual-open");
@@ -59,9 +68,11 @@ export function registerRuntimeExportBridgeHandlers(
       ? result : { result: "canceled", runtimeExport: getStatus() };
   });
   ipcMain.handle(runtimeExportBridgeChannels.restoreLastDirectory, async (
-    _event, request
+    event, request
   ): Promise<RuntimeExportRestoreLastDirectoryResult> => {
-    const result = await restore(readRestoreOperation(request));
+    const operation = readRestoreOperation(request);
+    assertControlSender(event, controlWindow, operation === "startup-restore" ? "control" : "both");
+    const result = await restore(operation);
 
     // 3D has its own status on the character bridge and no 2D payload.
     return result && (result.result === "superseded" || "runtimeExport" in result)

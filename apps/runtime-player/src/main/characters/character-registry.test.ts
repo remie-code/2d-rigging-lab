@@ -128,7 +128,7 @@ it("keeps a bounded file set after many updates", async () => {
   expect(await registry.read()).toMatchObject({ revision: 51, characters: [{ name: "50" }] });
 });
 
-function startWriter(input: object, phase: "before" | "after" | "failure") {
+function startWriter(input: object, phase: "before" | "after" | "failure" | "reading") {
   const child = fork(
     new URL("./registry-writer.fixture.mjs", import.meta.url),
     [userData, JSON.stringify(input), phase],
@@ -264,6 +264,78 @@ describe("first 3D registration", () => {
 });
 
 describe("independent Player processes", () => {
+  it("persists a thumbnail across a restart and rename, and allows the next owner to clear it", async () => {
+    const characterId = await registry.edit({ action: "addCharacter", name: "Alice" });
+    const thumbnail = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    await registry.edit({ action: "setThumbnail", characterId, expectedRevision: 1, thumbnail });
+    const next = createCharacterRegistry(userData);
+    expect((await next.read()).characters).toEqual([{ characterId, name: "Alice", thumbnail }]);
+    await next.renameCharacter({ characterId, name: "Bob", expectedRevision: 2 });
+    expect((await registry.read()).characters).toEqual([{ characterId, name: "Bob", thumbnail }]);
+    await next.edit({ action: "setThumbnail", characterId, expectedRevision: 3, thumbnail: null });
+    expect((await createCharacterRegistry(userData).read()).characters).toEqual([{ characterId, name: "Bob" }]);
+  });
+  it.each(["2d", "3d"] as const)("rejects stale character removal after a peer adds another %s model", async kind => {
+    const { characterId } = await registry.register({ ...model("A"), kind });
+    await createCharacterRegistry(userData).register({ ...model("B"), kind, characterId });
+    await expect(registry.edit({ action: "removeCharacter", characterId, expectedRevision: 1 })).rejects.toThrow("更新");
+    expect((await registry.read()).models).toHaveLength(2);
+  });
+
+  it("checks one location only once when removing multiple package IDs owned by this Stage", async () => {
+    const { characterId, modelId } = await registry.register(model("A"));
+    await registry.register({ ...model("A"), characterId, packageId: "other" });
+    const use = await registry.acquireUse("2d", model("A").directoryPath);
+    try {
+      await registry.edit({ action: "removeCharacter", characterId, expectedRevision: 2 },
+        { use, modelId, async stop() { use.release(); } });
+      expect((await registry.read()).models).toHaveLength(0);
+    } finally {
+      use.release();
+    }
+  });
+
+  it("suppresses a retired package and an unverified path but permits a previously verified other package", async () => {
+    const { modelId } = await registry.register(model("A"));
+    await registry.edit({ action: "removeModel", modelId, expectedRevision: 1 });
+    const other = { ...model("A"), packageId: "separate" };
+    expect(await registry.registerLegacy(model("A"))).toBeNull();
+    expect(await registry.registerLegacy(other, null)).toBeNull();
+    expect(await registry.registerLegacy(other, other.packageId)).toMatchObject({ packageId: other.packageId });
+  });
+  it("blocks relocation and removal across processes until even a crashed reader is gone", async () => {
+    const { modelId } = await registry.register(model("A"));
+    const child = startWriter(model("A"), "reading");
+    expect((await once(child, "message"))[0]).toEqual({ paused: "reading" });
+    const move = { action: "relocate" as const, kind: "2d" as const, modelId,
+      directoryPath: model("B").directoryPath, packageId: "package", expectedRevision: 1 };
+    await expect(registry.edit(move)).rejects.toThrow("使用中");
+    await expect(registry.edit({ action: "removeModel", modelId, expectedRevision: 1 })).rejects.toThrow("使用中");
+    const exited = once(child, "exit");
+    child.kill("SIGKILL");
+    await exited;
+    await registry.edit(move);
+    expect((await registry.read()).models[0]).toMatchObject({ modelId, directoryPath: await realpath(move.directoryPath) });
+    expect(await registry.registerLegacy(model("A"))).toBeNull();
+  });
+
+  it("supports empty registries and backs up v2 exactly before the first v3 edit", async () => {
+    const first = await registry.register({ ...model("A"), kind: "3d" });
+    const original = await readFile(filePath);
+    const backup = filePath + ".v2.bak";
+    await writeFile(backup, "different");
+    const operation = { action: "renameModel" as const, modelId: first.modelId, expectedRevision: 1, name: "衣装" };
+    await expect(registry.edit(operation)).rejects.toThrow("backup");
+    expect(await readFile(filePath)).toEqual(original);
+    await writeFile(backup, original);
+    await registry.edit(operation);
+    await expect(registry.edit(operation)).rejects.toThrow("更新");
+    await registry.edit({ action: "removeCharacter", characterId: first.characterId, expectedRevision: 2 });
+    expect(await registry.read()).toMatchObject({ characters: [], models: [] });
+    const id = await registry.edit({ action: "addCharacter", name: "人物" });
+    expect(await registry.read()).toMatchObject({ characters: [{ characterId: id, name: "人物" }], models: [] });
+    expect(await readFile(backup)).toEqual(original);
+  });
   it("keeps readers on the committed snapshot while another writer waits for the owner", async () => {
     const first = await registry.register(model("A"));
     const pending = await pausedWriter(model("B"));

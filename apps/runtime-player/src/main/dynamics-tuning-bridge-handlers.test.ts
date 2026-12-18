@@ -1,4 +1,5 @@
-import { mkdtemp } from "node:fs/promises";
+import { bindSettingsWindow } from "./window-management/control-ipc";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -50,6 +51,71 @@ afterEach(() => {
 });
 
 describe("registerDynamicsTuningBridgeHandlers", () => {
+  it("blocks every write after a failed read and leaves the original file intact", async () => {
+    const userDataPath = await mkdtemp(path.join(os.tmpdir(), "motion-dynamics-tuning-"));
+    const profileStore = new DynamicsTuningProfileStore({ userDataPath });
+    const payload = createPayload();
+    const registration = registerDynamicsTuningBridgeHandlers({
+      windows: createFakeWindows(), tuningState: new RuntimePlayerDynamicsTuningState(), profileStore
+    });
+    const { profileFilePath } = await profileStore.loadProfile(payload);
+    await mkdir(path.dirname(profileFilePath), { recursive: true });
+    await writeFile(profileFilePath, "invalid JSON");
+    const save = vi.spyOn(profileStore, "saveProfile");
+    const current = await registration.setRuntimeExportPayload(payload);
+    expect(current.profileStatus.kind).toBe("load-warning");
+    for (const channel of [dynamicsTuningBridgeChannels.updateGroup,
+      dynamicsTuningBridgeChannels.resetGroup,
+      dynamicsTuningBridgeChannels.retryProfileSave]) {
+      await expect(Promise.resolve().then(() => invokeHandler(channel, current.runtimeExport))).rejects.toThrow("読み込めなかった");
+    }
+    await registration.flushPendingProfileSave();
+    expect(save).not.toHaveBeenCalled();
+    expect(await readFile(profileFilePath, "utf8")).toBe("invalid JSON");
+  });
+
+  it("retains unsaved changes after a failed pre-switch flush and retries on the same export", async () => {
+    const userDataPath = await mkdtemp(path.join(os.tmpdir(), "motion-dynamics-tuning-"));
+    const profileStore = new DynamicsTuningProfileStore({ userDataPath });
+    const payload = createPayload();
+    const registration = registerDynamicsTuningBridgeHandlers({
+      windows: createFakeWindows(), tuningState: new RuntimePlayerDynamicsTuningState(), profileStore
+    });
+    const save = vi.spyOn(profileStore, "saveProfile").mockRejectedValueOnce(new Error("write failed"));
+    await registration.setRuntimeExportPayload(payload);
+    await invokeHandler(dynamicsTuningBridgeChannels.updateGroup, { groupId: "dyn_hair_sway", outputScale: .42 });
+    registration.setProfileWritesBlocked!(true);
+    await expect(registration.flushPendingProfileSave()).rejects.toThrow("write failed");
+    expect(invokeHandler(dynamicsTuningBridgeChannels.getStatus)).toMatchObject({ profileStatus: { kind: "save-failed" } });
+    registration.setProfileWritesBlocked!(false);
+    expect(await invokeHandler(dynamicsTuningBridgeChannels.retryProfileSave)).toMatchObject({ result: "ok" });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(invokeHandler(dynamicsTuningBridgeChannels.getStatus)).toMatchObject({ profileStatus: { kind: "saved" } });
+    expect((await profileStore.loadProfile(payload)).profile?.groups.dyn_hair_sway).toMatchObject({ outputScale: .42 });
+  });
+
+  it("requires the settings frame and rejects edits, resets and retries from a previous load", async () => {
+    const registration = registerDynamicsTuningBridgeHandlers({
+      windows: createFakeWindows(), tuningState: new RuntimePlayerDynamicsTuningState()
+    });
+    await registration.setRuntimeExportPayload(createPayload());
+    const main = controlWindow.webContents;
+    expect(() => handlers.get(dynamicsTuningBridgeChannels.getStatus)!({ sender: main, senderFrame: main.mainFrame })).toThrow();
+    const sender = settingsWindow.webContents;
+    const event = { sender, senderFrame: sender.mainFrame };
+    const status = handlers.get(dynamicsTuningBridgeChannels.getStatus)!(event) as { runtimeExport: object };
+    const stale = { ...status.runtimeExport, loadedAtIso: "previous" };
+    for (const channel of [dynamicsTuningBridgeChannels.updateGroup,
+      dynamicsTuningBridgeChannels.resetGroup,
+      dynamicsTuningBridgeChannels.retryProfileSave]) {
+      const handler = handlers.get(channel)!;
+      await expect(Promise.resolve().then(() => handler(event, stale, stale))).rejects.toThrow("モデル");
+      registration.setProfileWritesBlocked!(true);
+      await expect(Promise.resolve().then(() => handler(event, status.runtimeExport, status.runtimeExport))).rejects.toThrow("切替中");
+      registration.setProfileWritesBlocked!(false);
+    }
+  });
+
   it("update and reset handlers debounce profile persistence after mutating tuning state", async () => {
     vi.useFakeTimers();
 
@@ -149,12 +215,25 @@ function invokeHandler<TResult>(
 ): TResult {
   const handler = handlers.get(channel);
   expect(handler).toBeTypeOf("function");
-  return handler?.({}, ...args) as TResult;
+  const sender = settingsWindow.webContents;
+  const event = { sender, senderFrame: sender.mainFrame };
+  if (channel !== dynamicsTuningBridgeChannels.getStatus) {
+    const status = handlers.get(dynamicsTuningBridgeChannels.getStatus)!(event) as { runtimeExport: unknown };
+    args.push(status.runtimeExport);
+  }
+  return handler?.(event, ...args) as TResult;
 }
 
+let controlWindow: ReturnType<typeof createFakeWindow>;
+let settingsWindow: ReturnType<typeof createFakeWindow>;
+
 function createFakeWindows(): RuntimePlayerWindowSet {
+  controlWindow = createFakeWindow();
+  settingsWindow = createFakeWindow();
+  bindSettingsWindow(controlWindow as unknown as RuntimePlayerWindowSet["controlWindow"],
+    settingsWindow as unknown as RuntimePlayerWindowSet["controlWindow"]);
   return {
-    controlWindow: createFakeWindow() as unknown as RuntimePlayerWindowSet["controlWindow"],
+    controlWindow: controlWindow as unknown as RuntimePlayerWindowSet["controlWindow"],
     stageWindow: createFakeWindow() as unknown as RuntimePlayerWindowSet["stageWindow"]
   };
 }
@@ -162,6 +241,7 @@ function createFakeWindows(): RuntimePlayerWindowSet {
 function createFakeWindow() {
   return {
     webContents: {
+      mainFrame: {},
       isDestroyed: vi.fn(() => false),
       send: vi.fn()
     },

@@ -5,7 +5,9 @@ import type {
   CharacterApi, CharacterSelectionStatus, RegisterCharacterRequest
 } from "../../../preload/character-bridge-contract";
 import type { RuntimeExportLoadResult } from "../../../preload/runtime-export-bridge-contract";
-import type { CharacterRegistry } from "../../characters/character-registry";
+import { handleCharacterEdit } from "./character-edit";
+import { assertControlSender, sendControlEvent } from "../../window-management/control-ipc";
+import type { CharacterRegistry, RegistryEdit } from "../../characters/character-registry";
 import { readStage3dManifest } from "../../models/three-d/stage3d-manifest";
 import { loadRuntimeExportDirectory } from "../../runtime-export-loader/runtime-export-directory-loader";
 import { toRuntimeExportLoadError } from "../../runtime-export-loader/runtime-export-errors";
@@ -39,6 +41,7 @@ function parseRegistration(input: unknown): RegisterCharacterRequest {
 export function registerCharacterBridgeHandlers(input: {
   readonly controlWindow: BrowserWindow;
   readonly registry: Pick<CharacterRegistry, "read" | "register">;
+  readonly edit?: (request: RegistryEdit, stopModelId?: string) => Promise<string>;
   readonly getStatus: () => CharacterSelectionStatus;
   readonly retry: () => Promise<CharacterSelectionStatus>;
   readonly selectModel: (modelId: string) => Promise<
@@ -47,20 +50,17 @@ export function registerCharacterBridgeHandlers(input: {
 }) {
   const { controlWindow, registry } = input;
 
-  function assertControl(event: IpcMainInvokeEvent): void {
-    if (controlWindow.isDestroyed() || event.sender !== controlWindow.webContents ||
-        event.sender.isDestroyed() || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
-      throw new Error("Only the Control window can manage characters.");
-    }
+  function assertControl(event: IpcMainInvokeEvent) {
+    return assertControlSender(event, controlWindow, "both");
   }
 
   function status(): CharacterSelectionStatus {
     const {
-      selectedModelId, warningMessage, requestedModelId, displayedModelId, displayedKind,
+      recent, selectedModelId, warningMessage, requestedModelId, displayedModelId, displayedKind,
       savedModelId, supports3d, loading, errorMessage, inputWarning, previewVisible
     } = input.getStatus();
     return {
-      selectedModelId, warningMessage,
+      selectedModelId, warningMessage, ...(recent && { recent }),
       ...(requestedModelId !== undefined && { requestedModelId }),
       ...(displayedModelId !== undefined && { displayedModelId }),
       ...(displayedKind !== undefined && { displayedKind }),
@@ -77,30 +77,44 @@ export function registerCharacterBridgeHandlers(input: {
     assertControl(event);
     try {
       const snapshot = await registry.read();
-      const characters = snapshot.characters.map(({ characterId, name }) => ({ characterId, name }));
+      const characters = snapshot.characters.map(({ characterId, name, thumbnail }) => ({ characterId, name, ...(thumbnail && { thumbnail }) }));
       const models = snapshot.models.map(({ modelId, characterId, name, kind }) => ({
         modelId, characterId, name, kind: kind ?? "2d"
       }));
-      return { list: { characters, models }, status: status() };
+      return { list: { characters, models, revision: snapshot.revision }, status: status() };
     } catch {
       return { list: null, status: status() };
     }
   });
 
+  function publishList() {
+    sendControlEvent(controlWindow, channels.listChanged, null);
+  }
+
+  ipcMain.handle(channels.edit, async (event, raw: unknown) => {
+    const assertSettings = () => assertControlSender(event, controlWindow, "settings");
+    assertSettings();
+    if (!input.edit) throw new Error("Stage closed.");
+    const result = await handleCharacterEdit(raw, assertSettings, registry, input.edit);
+    if (result.result === "saved") publishList();
+    return result;
+  });
+
   ipcMain.handle(channels.register, async (event, request: unknown): ReturnType<CharacterApi["register"]> => {
-    assertControl(event);
+    assertControlSender(event, controlWindow, "settings");
     const registration = parseRegistration(request);
     const is3d = registration.kind === "3d";
-    const choice = await dialog.showOpenDialog(controlWindow, is3d ? {
-      title: "Register 3D Model (model.stage3d.json)",
-      buttonLabel: "Register Model",
+    const choice = await dialog.showOpenDialog(assertControlSender(event, controlWindow, "settings"), is3d ? {
+      title: "3Dモデルを登録（model.stage3d.json）",
+      buttonLabel: "モデルを登録",
       properties: ["openFile"],
       filters: [{ name: "3D model manifest", extensions: ["json"] }]
     } : {
-      title: "Register 2D Runtime Export",
-      buttonLabel: "Register Model",
+      title: "2D書き出しフォルダーを選択",
+      buttonLabel: "モデルを登録",
       properties: ["openDirectory"]
     });
+    assertControlSender(event, controlWindow, "settings");
     const picked = choice.filePaths[0];
     if (choice.canceled || !picked) return { result: "canceled" };
 
@@ -117,21 +131,26 @@ export function registerCharacterBridgeHandlers(input: {
     } catch (error) {
       if (is3d) return {
         result: "error",
-        message: "Choose a valid model.stage3d.json with its matching avatar.bundle."
+        message: "対応する avatar.bundle と同じフォルダーにある正しい model.stage3d.json を選んでください。"
       };
       return {
         result: "error",
-        message: `Choose a valid Runtime Export folder (${toRuntimeExportLoadError(error).code}).`
+        message: `正しい2D書き出しフォルダーを選んでください（${toRuntimeExportLoadError(error).code}）。`
       };
     }
-    assertControl(event);
+    assertControlSender(event, controlWindow, "settings");
     try {
       const model = await registry.register({ ...registration, directoryPath, packageId });
+      publishList();
+      // Another Stage can add this export after the dialog's list snapshot.
+      if (model.name !== registration.modelName) {
+        return { result: "registered", modelId: model.modelId, existingName: model.name };
+      }
       return { result: "registered", modelId: model.modelId };
     } catch {
       return {
         result: "error",
-        message: "Could not register this model. Refresh the list and check if another character already uses it."
+        message: "モデルを登録できません。保存先と、ほかの人物に登録済みではないかを確認してください。"
       };
     }
   });
@@ -161,10 +180,9 @@ export function registerCharacterBridgeHandlers(input: {
   });
 
   return {
+    publishList,
     publishStatus() {
-      if (!controlWindow.isDestroyed() && !controlWindow.webContents.isDestroyed()) {
-        controlWindow.webContents.send(channels.statusChanged, status());
-      }
+      sendControlEvent(controlWindow, channels.statusChanged, status());
     }
   };
 }

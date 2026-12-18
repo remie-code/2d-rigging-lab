@@ -15,6 +15,7 @@ import type {
   RuntimePlayerControlChannelApi
 } from "./channel-bridge-contract";
 import type { RuntimePlayerInputApi } from "./input-bridge-contract";
+import type { InputPreferencesApi } from "./input-preferences-bridge-contract";
 import type { RuntimePlayerInputProfileApi } from "./input-profile-bridge-contract";
 import type { RuntimePlayerLiveParameterApi } from "./live-parameter-bridge-contract";
 import type { RuntimePlayerModelMappingApi } from "./model-mapping-bridge-contract";
@@ -167,6 +168,7 @@ export type RuntimePlayerStageStateSnapshot = {
   };
   readonly persistence: {
     readonly status: RuntimePlayerStageStatePersistenceStatus;
+    readonly readFailed?: boolean;
     readonly statusLabel: string;
     readonly storageLabel: "window-state/runtime-player.json";
     readonly updatedAtIso: string;
@@ -189,7 +191,7 @@ export type RuntimePlayerStageArrangeState = {
 export type RuntimePlayerStageCaptureState = RuntimePlayerStageArrangeState & {
   readonly clickThroughEnabled: boolean;
   readonly alwaysOnTopEnabled: boolean;
-  readonly windowTitle: typeof runtimePlayerStageWindowTitle;
+  readonly windowTitle: string;
   readonly background: "transparent";
   readonly stageUi: "hidden" | "arrange-overlay-visible";
 };
@@ -205,6 +207,7 @@ export type RuntimePlayerStageViewApi = {
   ) => Promise<RuntimePlayerStageStateSnapshot>;
   readonly focusStage: () => Promise<RuntimePlayerStageViewActionResult>;
   readonly resetView: () => Promise<RuntimePlayerStageViewActionResult>;
+  readonly retryWindowSave: () => Promise<RuntimePlayerStageStateSnapshot>;
   readonly centerModel: () => Promise<RuntimePlayerStageViewActionResult>;
   readonly setArrangeMode: (
     enabled: boolean
@@ -229,7 +232,7 @@ export type RuntimePlayerStageViewApi = {
     callback: (status: RuntimePlayerStageStateSnapshot) => void
   ) => () => void;
   readonly onRenderMetricsChanged: (
-    callback: (snapshot: RuntimePlayerStageRenderMetricsSnapshot) => void
+    callback: (snapshot: RuntimePlayerStageRenderMetricsSnapshot | null) => void
   ) => () => void;
   readonly onApplyViewTransformRequested: (
     callback: (transform: RuntimePlayerStageViewTransform) => void
@@ -237,7 +240,19 @@ export type RuntimePlayerStageViewApi = {
   readonly onResetViewRequested: (callback: () => void) => () => void;
 };
 
+export type RuntimePlayerWindowContext = {
+  readonly surface: "control" | "settings";
+  readonly capabilities: { readonly tracking: boolean; readonly channel: boolean };
+};
+
 export type RuntimePlayerApi = {
+  readonly windows: {
+    getContext(): Promise<RuntimePlayerWindowContext>;
+    openSettings(): Promise<void>;
+    minimize(): Promise<void>;
+    close(): Promise<void>;
+  };
+  readonly inputPreferences: InputPreferencesApi;
   readonly characters: CharacterApi;
   readonly outputs: RuntimePlayerOutputApi;
   readonly runtimeExport: RuntimeExportApi;

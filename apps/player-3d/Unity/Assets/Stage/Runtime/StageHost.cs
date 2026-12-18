@@ -210,6 +210,7 @@ namespace RiggingLab.Stage3D.Runtime
             var state = Reply("ready", configureSeq);
             state["modelId"] = avatar.Model.modelId;
             state["sha256"] = avatar.Model.sha256;
+            state["supportsMotionMirror"] = true;
             state["pixelWidth"] = Output.width;
             state["pixelHeight"] = Output.height;
             state["enabled"] = false;

@@ -1,91 +1,40 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { PlayerSwitch, SaveStatus, SettingsPage } from "./control-window-components";
 
-import type { CharacterSelectionStatus } from "../preload/character-bridge-contract";
-import { ControlWindowRoleBadge, ControlWindowShell } from "./control-window-shell";
-
-describe("Control Window model switching", () => {
-  function button(markup: string, label: string) {
-    const match = markup.match(/<button\b.*?<\/button>/g)?.find(item => item.includes(`>${label}<`));
-    expect(match).toBeDefined();
-    return match;
-  }
-
-  function render(selectionStatus: CharacterSelectionStatus) {
-    return renderToStaticMarkup(createElement(ControlWindowShell, {
-      selectionStatus, activePage: "overview", children: null,
-      runtimeExportLabel: "Old 2D", runtimeExportTone: "teal", runtimeExportBusy: false,
-      inputLabel: "Connected", inputTone: "teal", profileLabel: "Profile", profileTone: "teal",
-      liveLabel: "Ready", lookForwardDisabled: false, onSelectPage: vi.fn(),
-      onOpenRuntimeExport: vi.fn(), onLookForward: vi.fn(), onFocusStage: vi.fn()
+describe("Settings page shell", () => {
+  it("keeps the heading, actions, tabs and save status out of the scrolling body", () => {
+    const html = renderToStaticMarkup(createElement(SettingsPage, {
+      title: "動きの調整", actions: "操作", tabs: "タブ", children: "調整内容",
+      footer: createElement(SaveStatus, { state: "saving" })
     }));
-  }
-
-  it("keeps the preview reachable from the header and restores 2D navigation on return", () => {
-    const threeD: CharacterSelectionStatus = {
-      selectedModelId: "sky", warningMessage: null, displayedModelId: "sky", displayedKind: "3d",
-      previewVisible: false
-    };
-    const hidden = render(threeD);
-    expect(hidden).toContain("Model 3D");
-    expect(button(hidden, "Show 3D Preview")).not.toContain('disabled=""');
-    expect(hidden).toContain("Open 2D Export");
-    expect(hidden).toContain("Live Controller");
-    expect(hidden).toContain(">Input<");
-    expect(hidden).not.toContain("Old 2D");
-    expect(hidden).not.toContain(">Mapping<");
-    expect(hidden).not.toContain(">Channel<");
-    const visible = render({ ...threeD, previewVisible: true });
-    expect(button(visible, "3D Preview Visible")).toContain('disabled=""');
-    expect(visible).not.toContain("Focus 3D Preview");
-
-    const twoD = render({ selectedModelId: "day", warningMessage: null, displayedKind: "2d" });
-    expect(twoD).toContain("Focus Stage");
-    expect(twoD).toContain(">Mapping<");
-    expect(twoD).toContain(">Channel<");
-    expect(twoD).not.toContain("3D Preview");
+    expect(html).toMatch(/<h1>動きの調整<\/h1>.*操作.*<\/header>タブ.*settings-scroll.*調整内容<\/div><footer>.*保存中/);
+    expect(html).not.toContain("保存済み");
   });
 
-  it("does not label the previous model as active during a switch or after the target failed", () => {
-    const empty = {
-      selectedModelId: "day", warningMessage: null, requestedModelId: "sky",
-      displayedModelId: null, displayedKind: null, savedModelId: "day"
-    };
-    const loading = render({ ...empty, loading: true });
-    expect(loading).toContain("Model Loading");
-    for (const label of ["Opening", "Focus Stage"]) {
-      expect(button(loading, label)).toContain('disabled=""');
-    }
-    const failed = render({ ...empty, errorMessage: "3D runtime missing." });
-    expect(failed).toContain("Model Unavailable");
-    expect(failed).not.toContain("Old 2D");
-  });
-});
-
-describe("Control Window role badge", () => {
-  it("renders the Tracking Host label with its accent colour", () => {
-    const markup = renderToStaticMarkup(
-      createElement(ControlWindowRoleBadge, {
-        role: { id: "trackingHost", label: "Tracking Host" }
-      })
-    );
-
-    expect(markup).toContain("Tracking Host");
-    // Text + colour double-encoding: the teal accent class is present.
-    expect(markup).toContain("text-teal-200");
+  it.each([
+    ["dirty", "未適用"], ["saving", "保存中"], ["saved", "保存済み"],
+    ["save-error", "未保存"], ["read-error", "読込失敗"], ["apply-error", "未反映"]
+  ] as const)("distinguishes %s from other save states and exposes retry only on failure", (state, label) => {
+    const html = renderToStaticMarkup(createElement(SaveStatus, {
+      state, message: "対象 https://localhost/?token=private", onRetry: vi.fn()
+    }));
+    expect(html).toContain(label);
+    expect(html).toContain("対象");
+    expect(html).not.toContain("private");
+    expect(html.includes("再試行")).toBe(state.endsWith("error"));
+    expect(html.includes('role="alert"')).toBe(state.endsWith("error"));
+    expect(html.includes("保存済み")).toBe(state === "saved");
   });
 
-  it("renders the Autonomous Host label with a distinct accent colour", () => {
-    const markup = renderToStaticMarkup(
-      createElement(ControlWindowRoleBadge, {
-        role: { id: "autonomousHost", label: "Autonomous Host" }
-      })
-    );
-
-    expect(markup).toContain("Autonomous Host");
-    expect(markup).toContain("text-violet-200");
-    // The two roles do not share an accent colour.
-    expect(markup).not.toContain("text-teal-200");
+  it.each([true, false])("labels the current switch state for keyboard users, checked=%s", checked => {
+    const html = renderToStaticMarkup(createElement(PlayerSwitch, {
+      checked, label: "自動受信", onChange: vi.fn(), disabled: true
+    }));
+    expect(html).toContain('role="switch"');
+    expect(html).toContain('aria-label="自動受信"');
+    expect(html).toContain(`aria-checked="${checked}"`);
+    expect(html).toContain('disabled=""');
   });
 });

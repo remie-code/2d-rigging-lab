@@ -120,12 +120,14 @@ export type RuntimePlayerDynamicsTuningActionResult = {
 export type RuntimePlayerDynamicsTuningApi = {
   readonly getStatus: () => Promise<RuntimePlayerDynamicsTuningStatus>;
   readonly updateGroup: (
-    request: RuntimePlayerDynamicsTuningGroupUpdateRequest
+    request: RuntimePlayerDynamicsTuningGroupUpdateRequest,
+    expected: RuntimePlayerDynamicsTuningRuntimeExportRef
   ) => Promise<RuntimePlayerDynamicsTuningActionResult>;
   readonly resetGroup: (
-    request: RuntimePlayerDynamicsTuningGroupResetRequest
+    request: RuntimePlayerDynamicsTuningGroupResetRequest,
+    expected: RuntimePlayerDynamicsTuningRuntimeExportRef
   ) => Promise<RuntimePlayerDynamicsTuningActionResult>;
-  readonly retryProfileSave: () => Promise<RuntimePlayerDynamicsTuningActionResult>;
+  readonly retryProfileSave: (expected: RuntimePlayerDynamicsTuningRuntimeExportRef) => Promise<RuntimePlayerDynamicsTuningActionResult>;
   readonly onStatusChanged: (
     callback: (status: RuntimePlayerDynamicsTuningStatus) => void
   ) => () => void;

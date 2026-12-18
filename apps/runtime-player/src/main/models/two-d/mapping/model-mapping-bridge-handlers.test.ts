@@ -1,4 +1,5 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { bindSettingsWindow } from "../../../window-management/control-ipc";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -46,6 +47,87 @@ beforeEach(() => {
 });
 
 describe("registerModelMappingBridgeHandlers", () => {
+  it("blocks every write after a failed read and leaves the original file intact", async () => {
+    const userDataPath = await mkdtemp(path.join(os.tmpdir(), "motion-model-mapping-"));
+    const profileStore = new ModelMappingProfileStore({ userDataPath });
+    const payload = createModelMappingProfileTestPayload();
+    const registration = registerModelMappingBridgeHandlers({
+      windows: createFakeWindows(), mappingState: new RuntimePlayerLiveMappingState(), profileStore,
+      inputState: createFakeInputState(), liveParameters: createFakeLiveParameters(), getActiveInputProfile: async () => null
+    });
+    const { profileFilePath } = await profileStore.loadProfile(payload);
+    await mkdir(path.dirname(profileFilePath), { recursive: true });
+    await writeFile(profileFilePath, "invalid JSON");
+    const save = vi.spyOn(profileStore, "saveProfile");
+    const current = await registration.setRuntimeExportPayload(payload);
+    expect(current.profileStatus.kind).toBe("load-warning");
+    for (const channel of [modelMappingBridgeChannels.regenerateAutoMapping,
+      modelMappingBridgeChannels.resetToAutoMap,
+      modelMappingBridgeChannels.retryProfileSave,
+      modelMappingBridgeChannels.updateSlot,
+      modelMappingBridgeChannels.setVowelLipsyncEnabled]) {
+      await expect(Promise.resolve().then(() => invokeHandler(channel, current.runtimeExport))).rejects.toThrow("読み込めなかった");
+    }
+    await registration.flushPendingProfileSave();
+    expect(save).not.toHaveBeenCalled();
+    expect(await readFile(profileFilePath, "utf8")).toBe("invalid JSON");
+  });
+
+  it("retains unsaved changes after a failed pre-switch flush and retries on the same export", async () => {
+    const userDataPath = await mkdtemp(path.join(os.tmpdir(), "motion-model-mapping-"));
+    const profileStore = new ModelMappingProfileStore({ userDataPath });
+    const payload = createModelMappingProfileTestPayload();
+    const registration = registerModelMappingBridgeHandlers({
+      windows: createFakeWindows(), mappingState: new RuntimePlayerLiveMappingState(), profileStore,
+      inputState: createFakeInputState(), liveParameters: createFakeLiveParameters(), getActiveInputProfile: async () => null
+    });
+    const save = vi.spyOn(profileStore, "saveProfile").mockRejectedValueOnce(new Error("write failed"));
+    await registration.setRuntimeExportPayload(payload);
+    await invokeHandler(modelMappingBridgeChannels.updateSlot, { slotId: "body-z", smoothing: .25 });
+    registration.setProfileWritesBlocked!(true);
+    await expect(registration.flushPendingProfileSave()).rejects.toThrow("write failed");
+    expect(invokeHandler(modelMappingBridgeChannels.getStatus)).toMatchObject({ profileStatus: { kind: "save-failed" } });
+    registration.setProfileWritesBlocked!(false);
+    expect(await invokeHandler(modelMappingBridgeChannels.retryProfileSave)).toMatchObject({ result: "ok" });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(invokeHandler(modelMappingBridgeChannels.getStatus)).toMatchObject({ profileStatus: { kind: "saved" } });
+    expect((await profileStore.loadProfile(payload)).profile?.slots.find(slot => slot.slotId === "body-z")).toMatchObject({ smoothing: .25 });
+  });
+
+  it("restores only the selected slot", async () => {
+    const { bridge } = createFrameHarness();
+    await bridge.setRuntimeExportPayload(createModelMappingProfileTestPayload());
+    await invokeHandler(modelMappingBridgeChannels.updateSlot, { slotId: "body-z", smoothing: .2, bodyPositionStrength: 1 });
+    await invokeHandler(modelMappingBridgeChannels.updateSlot, { slotId: "body-x", smoothing: .3 });
+    const result = await invokeHandler<Promise<RuntimePlayerMappingActionResult>>(modelMappingBridgeChannels.updateSlot,
+      { slotId: "body-z", reset: true });
+    expect(result.result).toBe("ok");
+    expect(result.status.slots.find(s => s.slotId === "body-z")).toMatchObject({ smoothing: .75, bodyPositionStrength: .4 });
+    expect(result.status.slots.find(s => s.slotId === "body-x")).toMatchObject({ smoothing: .3 });
+  });
+
+  it("requires the settings frame and rejects edits, resets and retries from a previous load", async () => {
+    const { bridge } = createFrameHarness();
+    await bridge.setRuntimeExportPayload(createModelMappingProfileTestPayload());
+    const main = controlWindow.webContents;
+    expect(() => handlers.get(modelMappingBridgeChannels.getStatus)!({ sender: main, senderFrame: main.mainFrame })).toThrow();
+    const sender = settingsWindow.webContents;
+    const event = { sender, senderFrame: sender.mainFrame };
+    const status = handlers.get(modelMappingBridgeChannels.getStatus)!(event) as { runtimeExport: object };
+    const stale = { ...status.runtimeExport, loadedAtIso: "previous" };
+    for (const channel of [modelMappingBridgeChannels.regenerateAutoMapping,
+      modelMappingBridgeChannels.resetToAutoMap,
+      modelMappingBridgeChannels.retryProfileSave,
+      modelMappingBridgeChannels.updateSlot,
+      modelMappingBridgeChannels.setVowelLipsyncEnabled]) {
+      const handler = handlers.get(channel)!;
+      await expect(Promise.resolve().then(() => handler(event, stale, stale))).rejects.toThrow("モデル");
+      bridge.setProfileWritesBlocked!(true);
+      await expect(Promise.resolve().then(() => handler(event, status.runtimeExport, status.runtimeExport))).rejects.toThrow("切替中");
+      bridge.setProfileWritesBlocked!(false);
+    }
+  });
+
   it("clears once across unconfigured packets, resumes immediately and clears on the next loss", async () => {
     const { bridge, readProfile, observe, live, smooth } = createFrameHarness();
     await bridge.setRuntimeExportPayload(createModelMappingProfileTestPayload());
@@ -277,12 +359,25 @@ function invokeHandler<TResult>(
 ): TResult {
   const handler = handlers.get(channel);
   expect(handler).toBeTypeOf("function");
-  return handler?.({}, ...args) as TResult;
+  const sender = settingsWindow.webContents;
+  const event = { sender, senderFrame: sender.mainFrame };
+  if (channel !== modelMappingBridgeChannels.getStatus) {
+    const status = handlers.get(modelMappingBridgeChannels.getStatus)!(event) as { runtimeExport: unknown };
+    args.push(status.runtimeExport);
+  }
+  return handler?.(event, ...args) as TResult;
 }
 
+let controlWindow: ReturnType<typeof createFakeWindow>;
+let settingsWindow: ReturnType<typeof createFakeWindow>;
+
 function createFakeWindows(): RuntimePlayerWindowSet {
+  controlWindow = createFakeWindow();
+  settingsWindow = createFakeWindow();
+  bindSettingsWindow(controlWindow as unknown as RuntimePlayerWindowSet["controlWindow"],
+    settingsWindow as unknown as RuntimePlayerWindowSet["controlWindow"]);
   return {
-    controlWindow: createFakeWindow() as unknown as RuntimePlayerWindowSet["controlWindow"],
+    controlWindow: controlWindow as unknown as RuntimePlayerWindowSet["controlWindow"],
     stageWindow: createFakeWindow() as unknown as RuntimePlayerWindowSet["stageWindow"]
   };
 }
@@ -290,6 +385,7 @@ function createFakeWindows(): RuntimePlayerWindowSet {
 function createFakeWindow() {
   return {
     webContents: {
+      mainFrame: {},
       isDestroyed: vi.fn(() => false),
       send: vi.fn()
     },

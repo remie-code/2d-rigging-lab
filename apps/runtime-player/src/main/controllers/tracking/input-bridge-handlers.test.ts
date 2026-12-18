@@ -2,6 +2,7 @@ import { ipcMain } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { inputBridgeChannels } from "../../../preload/input-bridge-channels";
+import { bindSettingsWindow } from "../../window-management/control-ipc";
 import type { RuntimePlayerInputStatus } from "../../../preload/input-bridge-contract";
 import { registerInputBridgeHandlers, type RuntimePlayerInputReceiverFactory } from "./input-bridge-handlers";
 import { RuntimePlayerInputSessionState } from "./input-session-state";
@@ -15,12 +16,15 @@ function setup() {
   const controlWindow = {
     isDestroyed: () => false,
     webContents: {
+      mainFrame: {},
       isDestroyed: () => false,
       send: (channel: string, status: RuntimePlayerInputStatus) => {
         if (channel === inputBridgeChannels.statusChanged) updates.push(status);
       }
     }
   };
+  const settings = { ...controlWindow, webContents: { ...controlWindow.webContents, mainFrame: {}, send: vi.fn() } };
+  bindSettingsWindow(controlWindow as never, settings as never);
   let current!: Handlers;
   const registration = registerInputBridgeHandlers({
     windows: { controlWindow } as never,
@@ -32,7 +36,8 @@ function setup() {
   });
   async function connect() {
     const handler = vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === inputBridgeChannels.connect)!;
-    await handler[1]({} as never, { receivePort: 52123 });
+    const sender = settings.webContents;
+    await handler[1]({ sender, senderFrame: sender.mainFrame } as never, { receivePort: 52123 });
     return current;
   }
   return { ...registration, connect, updates };

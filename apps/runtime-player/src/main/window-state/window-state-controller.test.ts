@@ -10,14 +10,80 @@ import {
   type RuntimePlayerWindowStateDocument
 } from "./window-state-document";
 import { runtimePlayerDefaultStageMotionSettings } from "./window-state-stage-motion-settings";
-import type {
+import {
   RuntimePlayerWindowStateStore,
-  RuntimePlayerWindowStateStoreSnapshot
+  type RuntimePlayerWindowStateStoreSnapshot
 } from "./window-state-store";
 
 describe("RuntimePlayerWindowStateController", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps unreadable settings intact until manual retry, merging only user changes into a fresh read", async () => {
+    const invalid = {
+      document: createEmptyRuntimePlayerWindowStateDocument(),
+      state: "read-failed", warningMessages: ["read error"]
+    } as const;
+    const store = new RuntimePlayerWindowStateStore({ windowStateFilePath: "fixture.json" });
+    const save = vi.spyOn(store, "saveDocument").mockResolvedValue(repairedSnapshot());
+    const reload = vi.spyOn(RuntimePlayerWindowStateStore.prototype, "getSnapshot")
+      .mockResolvedValueOnce(invalid).mockResolvedValueOnce(repairedSnapshot());
+    const controller = new RuntimePlayerWindowStateController({ store, snapshot: invalid, debounceMs: 0 });
+    expect(controller.getPersistenceSnapshot()).toMatchObject({ readFailed: true, status: "save-failed" });
+    controller.updateWindowBounds("stage", { x: 0, y: 0, width: 640, height: 480 }, "initial");
+    controller.updateStageMotionSettings({ reaction: 4 });
+    await controller.flush();
+    expect(reload).not.toHaveBeenCalled();
+    await controller.retrySave();
+    expect(save).not.toHaveBeenCalled();
+    expect(controller.getPersistenceSnapshot()).toMatchObject({ readFailed: true, status: "save-failed" });
+    const retry = controller.retrySave();
+    controller.updateStageAlwaysOnTop(false);
+    await controller.finish();
+    await retry;
+    expect(reload).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenCalledExactlyOnceWith({
+      ...repairedSnapshot().document, updatedAtIso: expect.any(String),
+      stageEnvironment: { alwaysOnTop: false },
+      stageMotion: { settings: { ...repairedSnapshot().document.stageMotion.settings, reaction: 4 } }
+    });
+    expect(controller.getPersistenceSnapshot()).toMatchObject({ status: "saved", warningMessages: [] });
+  });
+
+  it("does not use window retry to bypass the protected legacy import or overwrite the file at shutdown", async () => {
+    const store = new RuntimePlayerWindowStateStore({ windowStateFilePath: "fixture.json" });
+    const save = vi.spyOn(store, "saveDocument").mockResolvedValue(repairedSnapshot());
+    const reload = vi.spyOn(RuntimePlayerWindowStateStore.prototype, "getSnapshot").mockResolvedValue(repairedSnapshot());
+    const controller = new RuntimePlayerWindowStateController({
+      store, snapshot: { ...repairedSnapshot(), state: "read-failed" }, protectLegacyWindowState: () => true
+    });
+    await controller.retrySave();
+    await controller.finish();
+    expect(reload).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("an older write (success %s) cannot finish a newer pending edit", async success => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const save = vi.fn().mockImplementationOnce(async () => {
+      await gate;
+      if (!success) throw new Error("stale write");
+    }).mockRejectedValueOnce(new Error("disk full")).mockResolvedValueOnce(undefined);
+    const { controller } = createController({ saveDocument: save });
+    const first = controller.flush();
+    await Promise.resolve();
+    controller.updateStageAlwaysOnTop(true);
+    release();
+    await first;
+    expect(controller.getPersistenceSnapshot()).toMatchObject({ status: "saving", warningMessages: [] });
+    await controller.flush();
+    expect(controller.getPersistenceSnapshot().status).toBe("save-failed");
+    await controller.retrySave();
+    expect(controller.getPersistenceSnapshot()).toMatchObject({ status: "saved", warningMessages: [] });
+    expect(save).toHaveBeenLastCalledWith(controller.getDocument());
   });
 
   it("collapses repeated updates into one debounced save with the latest state", async () => {

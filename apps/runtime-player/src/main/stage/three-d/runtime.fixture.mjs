@@ -74,10 +74,10 @@ for await (const text of lines) {
       }
       const wrong = {
         model: { modelId: "old" }, hash: { sha256: "0".repeat(64) },
-        size: { pixelHeight: 1 }, sending: { enabled: true }
+        size: { pixelHeight: 1 }, sending: { enabled: true }, legacy: { supportsMotionMirror: undefined }
       }[mode];
       socket.write(line("ready", {
-        replyTo, modelId: config.modelId, sha256: config.sha256, enabled,
+        replyTo, modelId: config.modelId, sha256: config.sha256, enabled, supportsMotionMirror: true,
         pixelWidth: frame.pixelWidth, pixelHeight: frame.pixelHeight, ...wrong
       }));
       break;

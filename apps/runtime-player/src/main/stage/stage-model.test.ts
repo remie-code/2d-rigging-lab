@@ -8,6 +8,7 @@ import type { RuntimeExportOpenDirectoryResult } from "../../preload/runtime-exp
 import { stageViewBridgeChannels } from "../../preload/stage-view-bridge-channels";
 import { createModelMappingProfileTestPayload } from "../models/two-d/mapping/profiles/model-mapping-profile-test-fixtures.test-support";
 import * as loader from "../runtime-export-loader/runtime-export-directory-loader";
+import { bindSettingsWindow } from "../window-management/control-ipc";
 import type { RuntimePlayerWindowSet } from "../window-management/runtime-player-windows";
 import { createResetRuntimePlayerStageViewTransform } from "../window-state/window-state-document";
 import type { ResolvedStageModel, StageSelection } from "./selection/stage-selection";
@@ -33,15 +34,21 @@ function createFixture() {
   }));
   const send = vi.fn();
   const window = { isDestroyed: () => false, webContents: { isDestroyed: () => false, send, mainFrame: {} } };
-  const invoke = (channel: string, request?: unknown) => handlers.get(channel)!({
-    sender: window.webContents, senderFrame: window.webContents.mainFrame
-  }, request);
+  const settings = { ...window, webContents: { ...window.webContents, send: vi.fn(), mainFrame: {} } };
+  bindSettingsWindow(window as unknown as RuntimePlayerWindowSet["controlWindow"],
+    settings as unknown as RuntimePlayerWindowSet["controlWindow"]);
+  const invoke = (channel: string, request?: unknown) => {
+    const sender = [runtimeExportBridgeChannels.openDirectory, characterBridgeChannels.register,
+      characterBridgeChannels.edit].some(name => name === channel) ? settings.webContents : window.webContents;
+    return handlers.get(channel)!({ sender, senderFrame: sender.mainFrame }, request);
+  };
   let transform = view(1);
   let notify = () => {};
   const unsubscribeView = vi.fn();
   const unsubscribeStatus = vi.fn();
   const selection = {
     initialize: vi.fn(),
+    getRecent: vi.fn(() => []), forget: vi.fn(),
     getSelectedModelId: vi.fn<StageSelection["getSelectedModelId"]>(() => null),
     getSavedModelId: vi.fn<StageSelection["getSavedModelId"]>(() => null),
     getStatus: vi.fn<StageSelection["getStatus"]>(() => ({
@@ -59,12 +66,13 @@ function createFixture() {
     setRuntimeExportPayload: vi.fn(),
     clearRuntimeExport: vi.fn(),
     flushPendingProfileSave: vi.fn(),
+    setProfileWritesBlocked: vi.fn(),
     publishStatus: vi.fn()
   });
   const input = {
     windows: { controlWindow: window, stageWindow: window } as unknown as RuntimePlayerWindowSet,
     selection,
-    registry: { read: vi.fn(), register: vi.fn().mockRejectedValue(new Error("read only")) },
+    registry: { edit: vi.fn(), subscribe: vi.fn(() => vi.fn()), acquireUse: vi.fn(async () => ({ release: vi.fn() })), read: vi.fn(), register: vi.fn().mockRejectedValue(new Error("read only")) },
     windowState: {
       subscribe: (listener: () => void) => { notify = listener; return unsubscribeView; },
       getStageViewTransform: () => transform,
@@ -112,6 +120,47 @@ function createFixture() {
 }
 
 describe("Stage model exchange", () => {
+  it("keeps the current display and lock when a refused selection is gone on retry", async () => {
+    const f = createFixture();
+    const current = await f.register();
+    await f.select(current.directoryPath);
+    const lease = await f.registry.acquireUse.mock.results[0]!.value;
+    vi.clearAllMocks();
+    f.selection.resolve.mockResolvedValueOnce({ ...current, modelId: "other" })
+      .mockRejectedValueOnce(new Error("Removed by another Stage"));
+    f.registry.acquireUse.mockRejectedValueOnce(new Error("busy"));
+    expect(await f.invoke(characterBridgeChannels.select, "other")).toMatchObject({ result: "error" });
+    expect(await f.invoke(characterBridgeChannels.retry)).toMatchObject({
+      displayedModelId: current.modelId, requestedModelId: "other", errorMessage: expect.any(String), loading: false
+    });
+    expect(f.selection.resolve.mock.calls).toEqual([["other"], ["other"]]);
+    expect(f.registry.acquireUse).toHaveBeenCalledOnce();
+    expect(f.model.getStatus()).toMatchObject({ status: "loaded", directoryPath: current.directoryPath });
+    expect(f.inputSubsystem.clearRuntimeExport).not.toHaveBeenCalled();
+    expect(f.stageOutput.clearRuntimeExport).not.toHaveBeenCalled();
+    expect(lease.release).not.toHaveBeenCalled();
+  });
+
+  it("leaves the displayed model, pending profiles and lock intact if the next acquisition fails", async () => {
+    const f = createFixture();
+    const current = await f.register();
+    await f.select(current.directoryPath);
+    const lease = await f.registry.acquireUse.mock.results[0]!.value;
+    vi.clearAllMocks();
+    f.windowState.updateStageViewTransform(view(3));
+    f.registry.acquireUse.mockRejectedValueOnce(new Error("busy"));
+    await f.select("busy");
+    expect(f.model.getStatus()).toMatchObject({ status: "loaded", directoryPath: current.directoryPath });
+    expect(f.inputSubsystem.clearRuntimeExport).not.toHaveBeenCalled();
+    expect(f.stageOutput.clearRuntimeExport).not.toHaveBeenCalled();
+    expect(lease.release).not.toHaveBeenCalled();
+    expect(f.send).toHaveBeenCalledWith(characterBridgeChannels.statusChanged,
+      expect.objectContaining({ displayedModelId: current.modelId, loading: false, errorMessage: expect.any(String) }));
+    await f.invoke(characterBridgeChannels.retry);
+    expect(f.load).toHaveBeenCalledWith("busy");
+    expect(f.inputSubsystem.flushPendingProfileSave).toHaveBeenCalledBefore(lease.release);
+    expect(f.selection.flush).toHaveBeenCalledBefore(lease.release);
+  });
   it("applies the verified base view to the Stage and records only new base view edits", async () => {
     const f = createFixture();
     const model = await f.register();
@@ -336,26 +385,79 @@ describe("Stage model exchange", () => {
     expect(f.windowState.getStageViewTransform()).toEqual(model.transform);
   });
 
-  it("detaches the old model even when a pending profile save rejects", async () => {
+  it.each(["inputSubsystem", "dynamicsTuningBridge", "physiologyBridge"] as const)(
+    "preserves the displayed model and releases write guards after a %s save failure", async source => {
+      const f = createFixture();
+      const current = await f.register();
+      await f.select(current.directoryPath);
+      const lease = await f.registry.acquireUse.mock.results[0]!.value;
+      vi.clearAllMocks();
+      f[source].flushPendingProfileSave.mockRejectedValueOnce(new Error("save failed"));
+      await f.select("next");
+      expect(f.model.getStatus()).toMatchObject({ status: "loaded", directoryPath: current.directoryPath });
+      expect(f.send).toHaveBeenCalledWith(characterBridgeChannels.statusChanged,
+        expect.objectContaining({ loading: false, displayedModelId: "id", errorMessage: expect.stringContaining("保存") }));
+      expect(f.load).not.toHaveBeenCalled();
+      for (const profile of [f.inputSubsystem, f.dynamicsTuningBridge, f.physiologyBridge]) {
+        expect(profile.setProfileWritesBlocked.mock.calls).toEqual([[true], [false]]);
+        expect(profile.flushPendingProfileSave).toHaveBeenCalledOnce();
+        expect(profile.clearRuntimeExport).not.toHaveBeenCalled();
+      }
+      expect(f.stageOutput.clearRuntimeExport).not.toHaveBeenCalled();
+      expect(f.setChannelModel).not.toHaveBeenCalled();
+      expect(lease.release).not.toHaveBeenCalled();
+      expect((await f.registry.acquireUse.mock.results[0]!.value).release).toHaveBeenCalledOnce();
+      await f.invoke(characterBridgeChannels.retry);
+      expect(f.load).toHaveBeenCalledWith("next");
+      expect(lease.release).toHaveBeenCalledOnce();
+      expect(f[source].setProfileWritesBlocked.mock.calls).toEqual([[true], [false], [true], [false]]);
+    }
+  );
+
+  it("blocks all profile edits during a delayed save, then only the newest request can detach", async () => {
     const f = createFixture();
-    expect(await f.select("old")).toMatchObject({ result: "loaded" });
+    await f.select("old");
     vi.clearAllMocks();
-    f.inputSubsystem.flushPendingProfileSave.mockRejectedValueOnce(new Error("save failed"));
-    expect(await f.select("next")).toMatchObject({
-      result: "error", runtimeExport: { error: { message: "save failed" } }
+    let finish!: () => void;
+    f.inputSubsystem.flushPendingProfileSave.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    const obsolete = f.select("old-request");
+    await setImmediate();
+    const latest = f.select("new-request");
+    await setImmediate();
+    for (const profile of [f.inputSubsystem, f.dynamicsTuningBridge, f.physiologyBridge]) {
+      expect(profile.setProfileWritesBlocked.mock.calls).toEqual([[true]]);
+    }
+    expect(f.stageOutput.clearRuntimeExport).not.toHaveBeenCalled();
+    finish();
+    expect(await obsolete).toMatchObject({ result: "superseded" });
+    expect(await latest).toMatchObject({ result: "loaded" });
+    expect(f.stageOutput.clearRuntimeExport).toHaveBeenCalledOnce();
+    expect(f.inputSubsystem.setProfileWritesBlocked.mock.calls).toEqual([[true], [false], [true], [false]]);
+  });
+
+  it("protects profile writes through an explicit stop and resumes after rejection or success", async () => {
+    const f = createFixture();
+    const current = await f.register();
+    await f.select(current.directoryPath);
+    const lease = await f.registry.acquireUse.mock.results[0]!.value;
+    vi.clearAllMocks();
+    f.registry.edit.mockImplementation(async (_request, own) => { await own.stop(); return "id"; });
+    f.registry.read.mockResolvedValue({ retired: [], models: [] });
+    const remove = () => f.invoke(characterBridgeChannels.edit, {
+      action: "removeModel", modelId: "id", expectedRevision: 1, stopModelId: "id"
     });
-    expect(f.load).not.toHaveBeenCalled();
-    expect(f.dynamicsTuningBridge.flushPendingProfileSave).toHaveBeenCalledOnce();
-    expect(f.physiologyBridge.flushPendingProfileSave).toHaveBeenCalledOnce();
-    expect(f.setChannelModel).toHaveBeenCalledWith(null);
-    expect(f.inputSubsystem.clearRuntimeExport).toHaveBeenCalledOnce();
-    expect(f.inputSubsystem.clearLiveParameterFrame).toHaveBeenCalledOnce();
-    expect(f.dynamicsTuningBridge.clearRuntimeExport).toHaveBeenCalledOnce();
-    expect(f.physiologyBridge.clearRuntimeExport).toHaveBeenCalledOnce();
-    expect(f.runtimeVariantBridge.clearRuntimeExport).toHaveBeenCalledOnce();
-    expect(f.stageOutput.clearRuntimeExport).toHaveBeenCalledWith("No Runtime Export loaded");
-    expect(f.setLoadedModelName).toHaveBeenCalledWith(null);
-    expect(await f.select("retry")).toMatchObject({ result: "loaded" });
+    f.physiologyBridge.flushPendingProfileSave.mockRejectedValueOnce(new Error("profile"));
+    expect(await remove()).toMatchObject({ result: "error" });
+    expect(f.stageOutput.clearRuntimeExport).not.toHaveBeenCalled();
+    expect(lease.release).not.toHaveBeenCalled();
+    f.selection.flush.mockImplementationOnce(async () => {
+      expect(f.inputSubsystem.setProfileWritesBlocked).toHaveBeenLastCalledWith(true);
+    });
+    expect(await remove()).toMatchObject({ result: "saved" });
+    expect(lease.release).toHaveBeenCalledOnce();
+    for (const profile of [f.inputSubsystem, f.dynamicsTuningBridge, f.physiologyBridge]) {
+      expect(profile.setProfileWritesBlocked.mock.calls).toEqual([[true], [false], [true], [false]]);
+    }
   });
 
   it("revokes the targets and clears a partially attached model on failure", async () => {

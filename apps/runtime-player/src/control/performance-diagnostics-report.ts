@@ -29,7 +29,8 @@ export type PerformanceDiagnosticsStageSample = {
 };
 
 export type PerformanceDiagnosticsBrowserSourceSample = {
-  readonly connectedClientCount: number;
+  readonly connectedClientCount: number | null;
+  readonly clientId: number | null;
   readonly liveFrameSourceTimestampFpsLatest: number | null;
   readonly renderMetrics: RuntimePlayerStageRenderMetricsSnapshot | null;
 };
@@ -157,13 +158,14 @@ export function createPerformanceDiagnosticsCaptureSample(input: {
       estimatedFps: input.inputStatus?.estimatedFps ?? null
     },
     stage: {
-      windowState: input.stageState?.stageWindow.windowState ?? null,
+      windowState: input.stageState?.stageWindow?.windowState ?? null,
       stageMotionEnabled:
-        input.stageState?.stageMotion.settings.enabled ?? null
+        input.stageState?.stageMotion?.settings?.enabled ?? null
     },
     nativeStageMetrics: copyRenderMetricsSnapshot(input.nativeStageMetrics),
     browserSource: {
-      connectedClientCount: input.browserSourceStatus?.connectedClientCount ?? 0,
+      connectedClientCount: input.browserSourceStatus?.connectedClientCount ?? null,
+      clientId: latestBrowserDiagnostics?.clientId ?? null,
       liveFrameSourceTimestampFpsLatest: latestBrowserDiagnostics?.sourceFps ??
         latestBrowserDiagnostics?.fps ??
         null,
@@ -294,10 +296,10 @@ export function formatPerformanceDiagnosticsReport(
     ...formatTargetReport("Browser Source", report.browserSource),
     "",
     "[Comparison Notes]",
-    "nativeStageOnly: run target Native Stage with no Browser Source client connected.",
-    "browserSourceConnected: run target Browser Source or Both after OBS Browser Source connects.",
-    "stageMotionOffOn: capture once with Stage Motion off and once with it on.",
-    "obsCustomFps: record OBS custom FPS off/30/60 as manual observation.",
+    "nativeStageOnly: Browser Sourceを切断してステージを計測します。",
+    "browserSourceConnected: OBSの接続後はBrowser Sourceまたは両方を選択します。",
+    "stageMotionOffOn: ステージの動きのオンとオフを比較します。",
+    "obsCustomFps: OBSのカスタムFPS（オフ・30・60）を記録します。",
     "",
     "[Privacy]",
     `excludes: ${report.privacy.excludes.join(", ")}`
@@ -326,7 +328,8 @@ function createNativeStageReport(input: {
     return createUnavailableTargetReport("no-stage");
   }
 
-  if (metrics.length === 0) {
+  if (metrics.length < 2 || countersReset(metrics) ||
+    input.samples.some(sample => sample.stage.windowState === "destroyed")) {
     return createUnavailableTargetReport("metrics-unavailable", {
       stageMotionEnabled: latestStageState?.stageMotionEnabled ?? null
     });
@@ -365,7 +368,7 @@ function createBrowserSourceReport(input: {
   const liveFrameSourceTimestampFpsLatest =
     latestBrowserSource?.liveFrameSourceTimestampFpsLatest ?? null;
 
-  if ((browserSourceClientCount ?? 0) <= 0) {
+  if (browserSourceClientCount === 0) {
     return createUnavailableTargetReport("no-browser-source-client", {
       liveFrameSourceTimestampFpsLatest,
       browserSourceClientCount,
@@ -373,7 +376,9 @@ function createBrowserSourceReport(input: {
     });
   }
 
-  if (metrics.length === 0) {
+  const changedClient = input.samples.some(({ browserSource }) =>
+    browserSource.clientId !== latestBrowserSource?.clientId || browserSource.connectedClientCount === 0);
+  if (browserSourceClientCount === null || changedClient || metrics.length < 2 || countersReset(metrics)) {
     return createUnavailableTargetReport("metrics-unavailable", {
       liveFrameSourceTimestampFpsLatest,
       browserSourceClientCount,
@@ -388,6 +393,16 @@ function createBrowserSourceReport(input: {
     liveFrameSourceTimestampFpsLatest,
     browserSourceClientCount,
     stageMotionEnabled: latestStageState?.stageMotionEnabled ?? null
+  });
+}
+
+function countersReset(metrics: readonly RuntimePlayerStageRenderMetricsSnapshot[]) {
+  return metrics.some((current, i) => {
+    const previous = metrics[i - 1];
+    return previous && (current.renderCount < previous.renderCount ||
+      current.liveFrameMessageCount < previous.liveFrameMessageCount ||
+      (current.liveRenderInputEvaluationDurationSampleCount ?? Infinity) <
+        (previous.liveRenderInputEvaluationDurationSampleCount ?? 0));
   });
 }
 
@@ -725,7 +740,7 @@ function readMetricDelta(
     return null;
   }
 
-  return Math.max(0, endValue - startValue);
+  return endValue < startValue ? null : endValue - startValue;
 }
 
 function readInputPacketDelta(
@@ -737,9 +752,9 @@ function readInputPacketDelta(
   const start = packetCounts[0];
   const end = packetCounts.at(-1);
 
-  return start === undefined || end === undefined
+  return packetCounts.length < 2 || start === undefined || end === undefined || end < start
     ? null
-    : Math.max(0, end - start);
+    : end - start;
 }
 
 function readLatestInputFps(
@@ -833,7 +848,21 @@ function copyRenderMetricsSnapshot(
     return null;
   }
 
+  // Copy only known counters. An absent counter from an older renderer is not
+  // evidence that zero evaluations, compilations or cache misses occurred.
+  const counters: Partial<Record<keyof RuntimePlayerStageRenderMetricsSnapshot, number>> = {};
+  for (const key of [
+    "liveRenderInputEvaluationDurationSampleCount", "evaluationCacheHitCount",
+    "evaluationCacheMissCount", "evaluationCacheInvalidationCount", "compiledEvaluatorFrameCount",
+    "compiledRenderFrameCount", "transientCompileCount", "transientInstanceCount",
+    "publicSnapshotMaterializationCount", "runtimeModelInstanceCacheHitCount",
+    "runtimeModelInstanceCacheMissCount", "runtimeModelInstanceCacheInvalidationCount"
+  ] as const) {
+    const value = snapshot[key];
+    if (typeof value === "number") counters[key] = value;
+  }
   return {
+    ...counters,
     renderCount: snapshot.renderCount,
     scheduledRenderCount: snapshot.scheduledRenderCount,
     immediateRenderCount: snapshot.immediateRenderCount,
@@ -865,26 +894,6 @@ function copyRenderMetricsSnapshot(
     renderDurationSampleCount: snapshot.renderDurationSampleCount,
     lastLiveRenderInputEvaluationDurationMs:
       snapshot.lastLiveRenderInputEvaluationDurationMs ?? null,
-    liveRenderInputEvaluationDurationSampleCount:
-      snapshot.liveRenderInputEvaluationDurationSampleCount ?? 0,
-    evaluationCacheHitCount: snapshot.evaluationCacheHitCount ?? 0,
-    evaluationCacheMissCount: snapshot.evaluationCacheMissCount ?? 0,
-    evaluationCacheInvalidationCount:
-      snapshot.evaluationCacheInvalidationCount ?? 0,
-    compiledEvaluatorFrameCount:
-      snapshot.compiledEvaluatorFrameCount ?? 0,
-    compiledRenderFrameCount:
-      snapshot.compiledRenderFrameCount ?? 0,
-    transientCompileCount: snapshot.transientCompileCount ?? 0,
-    transientInstanceCount: snapshot.transientInstanceCount ?? 0,
-    publicSnapshotMaterializationCount:
-      snapshot.publicSnapshotMaterializationCount ?? 0,
-    runtimeModelInstanceCacheHitCount:
-      snapshot.runtimeModelInstanceCacheHitCount ?? 0,
-    runtimeModelInstanceCacheMissCount:
-      snapshot.runtimeModelInstanceCacheMissCount ?? 0,
-    runtimeModelInstanceCacheInvalidationCount:
-      snapshot.runtimeModelInstanceCacheInvalidationCount ?? 0,
     lastRuntimeModelCompileDurationMs:
       snapshot.lastRuntimeModelCompileDurationMs ?? null,
     runtimeModelCompileDurationSampleCount:

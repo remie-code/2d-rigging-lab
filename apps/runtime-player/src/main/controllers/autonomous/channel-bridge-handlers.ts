@@ -1,4 +1,4 @@
-import { ipcMain, type BrowserWindow } from "electron";
+import { ipcMain } from "electron";
 
 import { channelBridgeChannels } from "../../../preload/channel-bridge-channels";
 import type {
@@ -17,144 +17,179 @@ import type {
   RuntimePlayerControlChannelOverlayStore
 } from "./control-channel/control-channel-overlay-store";
 import type { RuntimePlayerWindowSet } from "../../window-management/runtime-player-windows";
-
-/**
- * Control Channel bridge (C4 Domain C). Registered on BOTH roles from main
- * (outside the input subsystem, like the Physiology bridge). The role difference
- * is NOT branched here: `getStatus` reports「チャネルサブシステムの有無」as DATA
- * (`available`), sourced from whether a channel server was wired in (Autonomous
- * only, 裁定2). On the Tracking Host `server` is null → `available:false`, and the
- * renderer shows the one-line empty page — no `if (role === ...)` anywhere.
- *
- * The Recent Events log (C4 §1) is SESSION-ONLY: a ring buffer kept here in the
- * main-process channel state, never persisted, capped at `maxRecentEvents`. Only
- * diagnostic DATA crosses to the renderer — the Endpoint URL is the sole surface
- * the token appears on (a URL構成要素 for the 魂側 one-line setup); no seed, raw
- * slot, or other secret is exposed.
- */
+import { assertControlSender, sendControlEvent } from "../../window-management/control-ipc";
+import type { createChannelAutoOpenStore } from "./control-channel/channel-auto-open";
 
 export const runtimePlayerControlChannelMaxRecentEvents = 20;
+const configFailure = "Channel の接続設定を読み込めません。設定ファイルを確認して再試行してください。";
+const preferenceFailure = "Channel の起動設定を読み込めません。設定ファイルを確認して再試行してください。";
 
 export type RegisterControlChannelBridgeHandlersInput = {
   readonly windows: RuntimePlayerWindowSet;
-  /** The Autonomous Host's channel server, or null on the Tracking Host. */
   readonly server: RuntimePlayerControlChannelServer | null;
-  /** The Autonomous Host's overlay store (same instance), or null on tracking. */
+  readonly startup?: {
+    readonly autoOpen: boolean | null;
+    readonly preferences: ReturnType<typeof createChannelAutoOpenStore>;
+    readonly createServer: () => Promise<RuntimePlayerControlChannelServer>;
+  };
   readonly overlayStore: RuntimePlayerControlChannelOverlayStore | null;
   readonly maxRecentEvents?: number;
   readonly nowMs?: () => number;
   readonly nowIso?: () => string;
 };
 
-export type RuntimePlayerControlChannelBridgeRegistration = {
-  readonly publishStatus: () => void;
-  readonly dispose: () => void;
-};
-
-export function registerControlChannelBridgeHandlers(
-  input: RegisterControlChannelBridgeHandlersInput
-): RuntimePlayerControlChannelBridgeRegistration {
-  const maxRecentEvents =
-    input.maxRecentEvents ?? runtimePlayerControlChannelMaxRecentEvents;
-  const nowMs = input.nowMs ?? (() => Date.now());
+export function registerControlChannelBridgeHandlers(input: RegisterControlChannelBridgeHandlersInput) {
+  const maxRecentEvents = input.maxRecentEvents ?? runtimePlayerControlChannelMaxRecentEvents;
+  const nowMs = input.nowMs ?? Date.now;
   const nowIso = input.nowIso ?? (() => new Date().toISOString());
-
-  const recentEvents: RuntimePlayerControlChannelEvent[] = [];
-  let nextEventId = 1;
+  const { controlWindow } = input.windows;
+  const { startup } = input;
+  const available = input.overlayStore !== null;
+  let server = input.server;
+  let autoOpen = startup?.autoOpen ?? null;
+  let settingsError = startup && autoOpen === null ? preferenceFailure : null;
+  let error: string | null = null;
   let revision = 0;
+  let nextEventId = 1;
+  const recentEvents: RuntimePlayerControlChannelEvent[] = [];
+  const unsubscribers: Array<() => void> = [];
+  let pending = 0;
+  let tail = Promise.resolve();
+  let disposal: Promise<void> | undefined;
 
-  const recordEvent = (
-    event: RuntimePlayerControlChannelServerEvent
-  ): void => {
-    recentEvents.push(toRendererEvent(event, nextEventId));
-    nextEventId += 1;
-    if (recentEvents.length > maxRecentEvents) {
-      recentEvents.splice(0, recentEvents.length - maxRecentEvents);
-    }
-  };
-
-  const buildStatus = (): RuntimePlayerControlChannelStatus => {
-    revision += 1;
-    const server = input.server;
-    const state = server?.getState() ?? { kind: "closed" };
-
+  function buildStatus(): RuntimePlayerControlChannelStatus {
+    const state: RuntimePlayerControlChannelServerState = server?.getState() ?? { kind: "closed" };
     return {
-      available: server !== null,
+      available, autoOpen, busy: pending > 0, error, settingsError,
+      temporaryPort: state.kind !== "closed" && !!server && server.preferredPort !== state.port,
       connection: toConnectionState(state),
       endpointUrl: buildEndpointUrl(server, state),
       activeOverlays: input.overlayStore?.activeOverlays(nowMs()) ?? [],
-      // Most recent first (C4 §1 「直近イベント」).
-      recentEvents: [...recentEvents].reverse(),
-      revision,
+      recentEvents: [...recentEvents],
+      revision: ++revision,
       updatedAtIso: nowIso()
     };
-  };
-
-  const publishStatus = (): void => {
-    sendStatusToControlWindow(input.windows.controlWindow, buildStatus());
-  };
-
-  const unsubscribers: Array<() => void> = [];
-  if (input.server !== null) {
-    unsubscribers.push(input.server.onStateChanged(() => publishStatus()));
-    unsubscribers.push(
-      input.server.onEvent((event) => {
-        recordEvent(event);
-        publishStatus();
-      })
-    );
   }
 
-  ipcMain.handle(channelBridgeChannels.getStatus, () => buildStatus());
-  ipcMain.handle(channelBridgeChannels.openChannel, async () => {
-    if (input.server === null) {
-      return buildActionResult(
-        "unavailable",
-        "This host has no control channel.",
-        buildStatus()
-      );
-    }
+  function publishStatus(): void {
+    if (disposal) return;
+    const status = buildStatus();
+    sendControlEvent(controlWindow, channelBridgeChannels.statusChanged, { ...status, endpointUrl: null }, "control");
+    sendControlEvent(controlWindow, channelBridgeChannels.statusChanged, status, "settings");
+  }
 
+  function subscribe(current: RuntimePlayerControlChannelServer) {
+    unsubscribers.push(current.onStateChanged(publishStatus), current.onEvent(event => {
+      recentEvents.unshift(toRendererEvent(event, nextEventId++));
+      if (recentEvents.length > maxRecentEvents) recentEvents.pop();
+      publishStatus();
+    }));
+  }
+  if (server) subscribe(server);
+
+  // One queue per Stage. In particular close cannot race a partially bound socket,
+  // and shutdown drains accepted preference writes before releasing the slot.
+  type Operation = "open" | "close" | boolean;
+  async function perform(operation: Operation): Promise<string | null> {
+    if (typeof operation === "boolean" && startup) {
+      try {
+        await startup.preferences.save(operation);
+        autoOpen = operation;
+        settingsError = null;
+      } catch {
+        settingsError = "Channel の起動設定を保存できません。設定ファイルを確認して再試行してください。";
+      }
+      return settingsError;
+    }
+    if (disposal) return "Channel を終了しています。";
+    if (operation === "close") {
+      if (server) {
+        try {
+          await server.close();
+          error = null;
+        } catch {
+          error = "Channel の停止に失敗しました。もう一度停止してください。";
+        }
+      }
+      return error;
+    }
+    if (startup && autoOpen === null) {
+      try {
+        autoOpen = await startup.preferences.load();
+        settingsError = null;
+      } catch {
+        settingsError = preferenceFailure;
+        return settingsError;
+      }
+    }
+    if (startup && !server) {
+      try {
+        server = await startup.createServer();
+        if (!disposal) subscribe(server);
+      } catch {
+        error = configFailure;
+        return error;
+      }
+    }
+    if (!server || disposal) return "Channel を終了しています。";
     try {
-      await input.server.open();
-    } catch (error) {
-      return buildActionResult(
-        "error",
-        toErrorMessage(error),
-        buildStatus()
-      );
+      await server.open();
+      error = null;
+    } catch {
+      error = "Channel の待受を開始できません。再試行してください。";
     }
+    return error;
+  }
 
-    return buildActionResult("ok", "Control channel opened.", buildStatus());
+  function enqueue(operation: Operation): Promise<RuntimePlayerControlChannelActionResult> {
+    if (!available || disposal || (typeof operation === "boolean" && !startup)) {
+      return Promise.resolve(buildActionResult("unavailable", "Channel は利用できません。", buildStatus()));
+    }
+    pending++;
+    publishStatus();
+    const completed = tail.then(() => perform(operation)).finally(() => {
+      pending--;
+      publishStatus();
+    });
+    tail = completed.then(() => undefined, () => undefined);
+    return completed.then(failure => buildActionResult(failure ? "error" : "ok",
+      failure ?? (operation === "open" ? "Channel の待受を開始しました。" :
+        operation === "close" ? "Channel を停止しました。" : "次回の起動設定を保存しました。"),
+      buildStatus()));
+  }
+
+  ipcMain.handle(channelBridgeChannels.getStatus, event => {
+    const sender = assertControlSender(event, controlWindow, "both");
+    const status = buildStatus();
+    return sender === controlWindow ? { ...status, endpointUrl: null } : status;
   });
-  ipcMain.handle(channelBridgeChannels.closeChannel, async () => {
-    if (input.server === null) {
-      return buildActionResult(
-        "unavailable",
-        "This host has no control channel.",
-        buildStatus()
-      );
-    }
-
-    try {
-      await input.server.close();
-    } catch (error) {
-      return buildActionResult(
-        "error",
-        toErrorMessage(error),
-        buildStatus()
-      );
-    }
-
-    return buildActionResult("ok", "Control channel closed.", buildStatus());
+  for (const [channel, operation] of [[channelBridgeChannels.openChannel, "open"],
+    [channelBridgeChannels.closeChannel, "close"]] as const) {
+    ipcMain.handle(channel, event => {
+      const sender = assertControlSender(event, controlWindow, "both");
+      return enqueue(operation).then(result => sender === controlWindow
+        ? { ...result, status: { ...result.status, endpointUrl: null } } : result);
+    });
+  }
+  ipcMain.handle(channelBridgeChannels.setAutoOpen, (event, enabled: unknown) => {
+    assertControlSender(event, controlWindow, "settings");
+    if (typeof enabled !== "boolean") throw new Error("起動設定が正しくありません。");
+    return enqueue(enabled);
   });
+
+  if (autoOpen) void enqueue("open");
 
   return {
     publishStatus,
-    dispose: () => {
-      for (const unsubscribe of unsubscribers) {
-        unsubscribe();
+    dispose(): Promise<void> {
+      if (disposal) return disposal;
+      disposal = tail.then(async () => { await server?.close(); });
+      for (const unsubscribe of unsubscribers) unsubscribe();
+      for (const channel of [channelBridgeChannels.getStatus, channelBridgeChannels.openChannel,
+        channelBridgeChannels.closeChannel, channelBridgeChannels.setAutoOpen]) {
+        ipcMain.removeHandler(channel);
       }
+      return disposal;
     }
   };
 }
@@ -210,19 +245,4 @@ function buildActionResult(
   status: RuntimePlayerControlChannelStatus
 ): RuntimePlayerControlChannelActionResult {
   return { result, message, status };
-}
-
-function sendStatusToControlWindow(
-  window: BrowserWindow,
-  payload: RuntimePlayerControlChannelStatus
-): void {
-  if (window.isDestroyed() || window.webContents.isDestroyed()) {
-    return;
-  }
-
-  window.webContents.send(channelBridgeChannels.statusChanged, payload);
-}
-
-function toErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

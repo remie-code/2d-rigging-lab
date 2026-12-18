@@ -91,6 +91,7 @@ export type RuntimePlayerInputCalibrationPromptStatus =
   | "ok";
 
 export type RuntimePlayerInputCalibrationPromptSnapshot = {
+  readonly rejection?: "missing-frame" | "missing-position" | "insufficient-movement" | "missing-neutral" | undefined;
   readonly key: RuntimePlayerInputCalibrationPromptKey;
   readonly label: string;
   readonly status: RuntimePlayerInputCalibrationPromptStatus;
@@ -159,12 +160,14 @@ export type RuntimePlayerInputProfileActionResult = {
 };
 
 export type RuntimePlayerInputProfileStartCalibrationRequest = {
+  readonly profileId?: string | null;
   readonly displayName?: string;
   readonly mode?: RuntimePlayerInputCalibrationMode;
   readonly section?: RuntimePlayerInputCalibrationSectionKey;
 };
 
 export type RuntimePlayerInputProfileFinishCalibrationRequest = {
+  readonly sessionId?: string;
   readonly displayName?: string;
 };
 
@@ -172,19 +175,23 @@ export type RuntimePlayerInputProfileSetActiveRequest = {
   readonly profileId: string;
 };
 
+export type RuntimePlayerLookForwardRequest =
+  | { readonly kind: "2d"; readonly profileId: string | null }
+  | { readonly kind: "3d"; readonly profileId: string | null; readonly generation: number };
+
 export type RuntimePlayerInputProfileApi = {
   readonly getStatus: () => Promise<RuntimePlayerInputProfileStatus>;
   readonly setActiveProfile: (
     request: RuntimePlayerInputProfileSetActiveRequest
   ) => Promise<RuntimePlayerInputProfileActionResult>;
   readonly useTemporaryDefaults: () => Promise<RuntimePlayerInputProfileActionResult>;
-  readonly lookForward: () => Promise<RuntimePlayerInputProfileActionResult>;
+  readonly lookForward: (request?: RuntimePlayerLookForwardRequest) => Promise<RuntimePlayerInputProfileActionResult>;
   readonly startCalibration: (
     request?: RuntimePlayerInputProfileStartCalibrationRequest
   ) => Promise<RuntimePlayerInputProfileActionResult>;
-  readonly cancelCalibration: () => Promise<RuntimePlayerInputProfileActionResult>;
-  readonly recordCalibrationSample: () => Promise<RuntimePlayerInputProfileActionResult>;
-  readonly advanceCalibrationPrompt: () => Promise<RuntimePlayerInputProfileActionResult>;
+  readonly cancelCalibration: (request?: { sessionId: string }) => Promise<RuntimePlayerInputProfileActionResult>;
+  readonly recordCalibrationSample: (request?: { sessionId: string }) => Promise<RuntimePlayerInputProfileActionResult>;
+  readonly advanceCalibrationPrompt: (request?: { sessionId: string }) => Promise<RuntimePlayerInputProfileActionResult>;
   readonly finishCalibration: (
     request?: RuntimePlayerInputProfileFinishCalibrationRequest
   ) => Promise<RuntimePlayerInputProfileActionResult>;

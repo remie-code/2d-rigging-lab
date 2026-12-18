@@ -13,7 +13,7 @@ import { createEmptyRuntimePlayerWindowStateDocument } from "../window-state/win
 import { RuntimePlayerWindowStateStore } from "../window-state/window-state-store";
 import { createStageOutput, type StageOutputSink } from "./stage-output";
 
-const handlers = new Map<string, () => unknown>();
+const handlers = new Map<string, (event?: unknown) => unknown>();
 vi.mock("electron", () => ({
   get ipcMain() { return { handle: handlers.set.bind(handlers) }; }
 }));
@@ -51,7 +51,7 @@ function setup(getFrame: () => StageFrame = () => defaultStageFrame) {
   const stageWindow = {
     isDestroyed: () => closed,
     getBounds: () => ({ x: 1, y: 2, width: 640, height: 480 }),
-    webContents: { isDestroyed: () => closed, send },
+    webContents: { isDestroyed: () => closed, mainFrame: {}, send },
     isMinimized: () => false,
     setIgnoreMouseEvents: vi.fn(),
     setAlwaysOnTop: vi.fn(),
@@ -80,6 +80,7 @@ function setup(getFrame: () => StageFrame = () => defaultStageFrame) {
   const browser = new RuntimePlayerBrowserSourceSession({ token: "fixture" });
   const variants = registerRuntimeVariantBridgeHandlers({ windows });
   const getActiveInputProfile = vi.fn(async () => null);
+  const getMotionMirror = vi.fn(() => true);
   const onStageWindowReopened = vi.fn();
   let offset = 0;
   const output = createStageOutput({
@@ -91,6 +92,7 @@ function setup(getFrame: () => StageFrame = () => defaultStageFrame) {
     onStageWindowReopened,
     getInputSubsystem: () => ({
       getLatestTrackingFrame: () => null,
+      getMotionMirror,
       getSessionNeutral: () => null,
       getActiveInputProfile,
       getStageMotionDrive: () => ({
@@ -106,7 +108,8 @@ function setup(getFrame: () => StageFrame = () => defaultStageFrame) {
   output.publishRuntimeExportLoaded(model);
   send.mockClear();
   return {
-    output, browser, variants, send, onStageWindowReopened, getActiveInputProfile,
+    output, browser, variants, send, onStageWindowReopened, getActiveInputProfile, getMotionMirror,
+    stageEvent: { sender: stageWindow.webContents, senderFrame: stageWindow.webContents.mainFrame },
     close: () => { closed = true; }
   };
 }
@@ -119,12 +122,41 @@ afterEach(() => {
 });
 
 describe("Stage output", () => {
+  it.each(["old", "new"])("drops pre-switch motion without resetting depth when the %s profile finishes first", async first => {
+    const { output, getMotionMirror, getActiveInputProfile } = setup();
+    const update = vi.spyOn(RuntimePlayerStageMotionRuntime.prototype, "update");
+    const reset = vi.spyOn(RuntimePlayerStageMotionRuntime.prototype, "reset");
+    output.liveParameters.publishFrame(frame(1));
+    await Promise.resolve();
+    expect(update.mock.calls[0]?.[0].mirror).toBe(true);
+    reset.mockClear();
+    let resolveOld!: (profile: null) => void;
+    let resolveNew!: (profile: null) => void;
+    getActiveInputProfile.mockReturnValueOnce(new Promise((done) => { resolveOld = done; }));
+    getActiveInputProfile.mockReturnValueOnce(new Promise((done) => { resolveNew = done; }));
+    output.liveParameters.publishFrame(frame(2));
+    getMotionMirror.mockReturnValue(false);
+    output.requestStageMotionRepublish();
+    if (first === "old") resolveOld(null);
+    else resolveNew(null);
+    await Promise.resolve();
+    expect(update).toHaveBeenCalledTimes(first === "old" ? 1 : 2);
+    if (first === "old") resolveNew(null);
+    else resolveOld(null);
+    await Promise.resolve();
+    expect(reset).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update.mock.calls[1]?.[0]).toMatchObject({
+      mirror: false, baseTransform: update.mock.calls[0]?.[0].baseTransform
+    });
+  });
+
   it("retains the frame through a closed preview and pending motion sample without waiting for a profile", async () => {
     let currentFrame = defaultStageFrame;
-    const { output, browser, getActiveInputProfile, send, close } = setup(() => currentFrame);
+    const { output, browser, getActiveInputProfile, send, close, stageEvent } = setup(() => currentFrame);
     const sink = outputSink();
     output.connectOutput(sink);
-    expect(handlers.get(stageViewBridgeChannels.getFrame)!()).toEqual(defaultStageFrame);
+    expect(handlers.get(stageViewBridgeChannels.getFrame)!(stageEvent)).toEqual(defaultStageFrame);
     let finish!: (profile: null) => void;
     getActiveInputProfile.mockImplementationOnce(() => new Promise<null>((resolve) => { finish = resolve; }));
     output.liveParameters.publishFrame(frame(1));
@@ -143,7 +175,7 @@ describe("Stage output", () => {
       frame: currentFrame, stageView: { transform: { pan: { y: 1 } } }
     });
     await output.stageViewBridge.focusStage();
-    expect(handlers.get(stageViewBridgeChannels.getFrame)!()).toEqual(currentFrame);
+    expect(handlers.get(stageViewBridgeChannels.getFrame)!(stageEvent)).toEqual(currentFrame);
     output.stageViewBridge.publishFrame(currentFrame);
     expect(send).toHaveBeenCalledWith(stageViewBridgeChannels.frameChanged, currentFrame);
     const late = outputSink();
@@ -216,7 +248,7 @@ describe("Stage output", () => {
   });
 
   it("suspends only preview, cancels resume on reconnect and replays after the last disconnect", async () => {
-    const { output, browser, send, close, onStageWindowReopened } = setup();
+    const { output, browser, send, close, onStageWindowReopened, stageEvent } = setup();
     const sink = outputSink();
     output.connectOutput(sink);
     const client = { send: vi.fn(), close: vi.fn() };
@@ -226,7 +258,7 @@ describe("Stage output", () => {
     send.mockClear();
     output.liveParameters.publishFrame(frame(1));
     await Promise.resolve();
-    expect(handlers.get(live.getLatestFrame)!()).toBeNull();
+    expect(handlers.get(live.getLatestFrame)!(stageEvent)).toBeNull();
     expect(send).not.toHaveBeenCalled();
     expect(browser.getStatus().latestFrame?.sequence).toBe(1);
     expect(sink.publishLiveParameterFrame).toHaveBeenCalledWith(frame(1));
@@ -239,14 +271,14 @@ describe("Stage output", () => {
     vi.advanceTimersByTime(1999);
     const second = browser.addClient(client);
     vi.advanceTimersByTime(2000);
-    expect(handlers.get(live.getLatestFrame)!()).toBeNull();
+    expect(handlers.get(live.getLatestFrame)!(stageEvent)).toBeNull();
     browser.removeClient(second);
     output.liveParameters.publishFrame(frame(2));
     await Promise.resolve();
     vi.advanceTimersByTime(1999);
     expect(send).not.toHaveBeenCalledWith(live.frame, frame(2));
     vi.advanceTimersByTime(1);
-    expect(handlers.get(live.getLatestFrame)!()).toEqual(frame(2));
+    expect(handlers.get(live.getLatestFrame)!(stageEvent)).toEqual(frame(2));
     expect(send).toHaveBeenCalledWith(live.frame, frame(2));
     expect(send).toHaveBeenLastCalledWith(transformChannel, expect.objectContaining({ pan: { x: 0, y: 2 } }));
   });

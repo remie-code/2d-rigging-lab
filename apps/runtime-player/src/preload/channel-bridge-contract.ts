@@ -56,6 +56,12 @@ export type RuntimePlayerControlChannelStatus = {
    * `if (role === ...)`.
    */
   readonly available: boolean;
+  /** Saved start-up preference. Null when unavailable or unreadable. */
+  readonly autoOpen: boolean | null;
+  readonly busy: boolean;
+  readonly error: string | null;
+  readonly settingsError: string | null;
+  readonly temporaryPort: boolean;
   readonly connection: RuntimePlayerControlChannelConnectionState;
   /**
    * `ws://127.0.0.1:<port>/channel?token=…`, present only while Open/Connected (the
@@ -84,6 +90,7 @@ export type RuntimePlayerControlChannelApi = {
   readonly getStatus: () => Promise<RuntimePlayerControlChannelStatus>;
   readonly openChannel: () => Promise<RuntimePlayerControlChannelActionResult>;
   readonly closeChannel: () => Promise<RuntimePlayerControlChannelActionResult>;
+  readonly setAutoOpen: (enabled: boolean) => Promise<RuntimePlayerControlChannelActionResult>;
   readonly onStatusChanged: (
     callback: (status: RuntimePlayerControlChannelStatus) => void
   ) => () => void;

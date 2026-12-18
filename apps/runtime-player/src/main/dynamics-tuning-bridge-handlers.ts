@@ -1,3 +1,5 @@
+import { assertMotionExport } from "./motion-export-guard";
+import { assertControlSender, sendControlEvent, isWindowSender } from "./window-management/control-ipc";
 import { ipcMain, type BrowserWindow } from "electron";
 
 import { dynamicsTuningBridgeChannels } from "../preload/dynamics-tuning-bridge-channels";
@@ -43,12 +45,23 @@ export type RuntimePlayerDynamicsTuningBridgeRegistration = {
     payload: RuntimeExportLoadedPayload
   ) => Promise<RuntimePlayerDynamicsTuningStatus>;
   readonly clearRuntimeExport: () => RuntimePlayerDynamicsTuningStatus;
+  setProfileWritesBlocked?(blocked: boolean): void;
   readonly flushPendingProfileSave: () => Promise<void>;
 };
 
 export function registerDynamicsTuningBridgeHandlers(
   input: RegisterDynamicsTuningBridgeHandlersInput
 ): RuntimePlayerDynamicsTuningBridgeRegistration {
+  let writesBlocked = false;
+  function assertWrite(expected: unknown) {
+    if (writesBlocked) throw new Error("モデル切替中は変更できません。");
+    const status = input.tuningState.getStatus();
+    assertMotionExport(expected, status.runtimeExport);
+    if (status.profileStatus.kind === "load-warning") {
+      throw new Error("保存設定を読み込めなかったため変更できません。");
+    }
+  }
+
   let profileSaveController: DynamicsTuningProfileSaveController | null = null;
 
   const publishStatus = (): void => {
@@ -102,7 +115,8 @@ export function registerDynamicsTuningBridgeHandlers(
   }
 
   async function flushPendingProfileSave(): Promise<void> {
-    await profileSaveController?.flush();
+    const result = await profileSaveController?.flush();
+    if (result?.result === "failed") throw new Error(result.message);
   }
 
   async function publishActionResult(
@@ -120,15 +134,19 @@ export function registerDynamicsTuningBridgeHandlers(
     };
   }
 
-  ipcMain.handle(dynamicsTuningBridgeChannels.getStatus, () =>
-    input.tuningState.getStatus()
-  );
-  ipcMain.handle(dynamicsTuningBridgeChannels.getEffectiveProfile, () =>
-    input.tuningState.getEffectiveProfile()
-  );
+  ipcMain.handle(dynamicsTuningBridgeChannels.getStatus, event => {
+    assertControlSender(event, input.windows.controlWindow, "settings");
+    return input.tuningState.getStatus();
+  });
+  ipcMain.handle(dynamicsTuningBridgeChannels.getEffectiveProfile, event => {
+    if (!isWindowSender(event, input.windows.stageWindow)) throw new Error("Stage window required.");
+    return input.tuningState.getEffectiveProfile();
+  });
   ipcMain.handle(
     dynamicsTuningBridgeChannels.updateGroup,
-    async (_event, request: unknown) => {
+    async (event, request: unknown, expected: unknown) => {
+      assertControlSender(event, input.windows.controlWindow, "settings");
+      assertWrite(expected);
       try {
         const command = readDynamicsTuningGroupUpdateRequest(request);
         input.tuningState.updateGroup(command);
@@ -142,7 +160,9 @@ export function registerDynamicsTuningBridgeHandlers(
   );
   ipcMain.handle(
     dynamicsTuningBridgeChannels.resetGroup,
-    async (_event, request: unknown) => {
+    async (event, request: unknown, expected: unknown) => {
+      assertControlSender(event, input.windows.controlWindow, "settings");
+      assertWrite(expected);
       try {
         const command = readDynamicsTuningGroupResetRequest(request);
         input.tuningState.resetGroup(command);
@@ -154,7 +174,9 @@ export function registerDynamicsTuningBridgeHandlers(
       return publishActionResult("ok", "Dynamics tuning reset.");
     }
   );
-  ipcMain.handle(dynamicsTuningBridgeChannels.retryProfileSave, async () => {
+  ipcMain.handle(dynamicsTuningBridgeChannels.retryProfileSave, async (event, expected: unknown) => {
+    assertControlSender(event, input.windows.controlWindow, "settings");
+    assertWrite(expected);
     const saveOutcome = await profileSaveController?.saveNow();
 
     if (saveOutcome === undefined || saveOutcome.result === "unavailable") {
@@ -177,6 +199,7 @@ export function registerDynamicsTuningBridgeHandlers(
     prepareRuntimeExportPayload,
     setRuntimeExportPayload,
     clearRuntimeExport,
+    setProfileWritesBlocked(blocked) { writesBlocked = blocked; },
     flushPendingProfileSave
   };
 }
@@ -185,7 +208,7 @@ function sendStatusToControlWindow(
   window: BrowserWindow,
   payload: RuntimePlayerDynamicsTuningStatus
 ): void {
-  sendToWindow(window, dynamicsTuningBridgeChannels.statusChanged, payload);
+  sendControlEvent(window, dynamicsTuningBridgeChannels.statusChanged, payload, "settings");
 }
 
 function sendEffectiveProfileToStageWindow(

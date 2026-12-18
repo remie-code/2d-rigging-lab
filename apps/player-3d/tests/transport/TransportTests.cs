@@ -54,6 +54,7 @@ static class TransportTests
         m["observedMs"] = seq * 10;
         m["ageMs"] = 0;
         m["tracked"] = true;
+        if (seq == 5) m["motionMirror"] = true;
         var calibration = new JObject { ["revision"] = seq, ["valid"] = true };
         foreach (var key in new[] { "headDeg", "positionM", "leftEyeDeg", "rightEyeDeg" })
         {
@@ -159,7 +160,8 @@ static class TransportTests
         c.Receive("inputAck", 3);
         c.Receive("inputAck", 5);
         var input = c.child.ReadInput();
-        Check(input.IsNewSample && input.Sample.SampleSeq == 5 && input.Sample.Calibration.Revision == 5 &&
+        Check(input.IsNewSample && input.Sample.SampleSeq == 5 && input.Sample.MotionMirror &&
+            input.Sample.Calibration.Revision == 5 &&
             input.ReceivedMs >= 0 && input.ReceivedMs <= c.child.NowMs, "latest input and calibration");
         Check(!c.child.ReadInput().IsNewSample, "duplicate input");
         c.Control("preview");
@@ -295,6 +297,9 @@ static class TransportTests
         var invalid = Input(2);
         invalid["weights"][0]["value"] = 2;
         Reject(c => c.Send(Line(invalid)), "INPUT_INVALID", true);
+        var invalidDirection = Input(2);
+        invalidDirection["motionMirror"] = "true";
+        Reject(c => c.Send(Line(invalidDirection)), "INPUT_INVALID", true);
         Console.WriteLine($"PASS: loopback, input/ACK, render heartbeat, stop, EOF, shutdown fallback and {rejected} rejections.");
     }
 }

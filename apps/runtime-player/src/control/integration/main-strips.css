@@ -1,0 +1,47 @@
+.player-channel-strip, .player-output-summary {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+  white-space: nowrap;
+}
+.player-channel-strip { width: 100%; gap: 12px; position: relative; }
+.player-channel-name { flex: 1; font-size: 18px; font-weight: 600; }
+.player-channel-strip .player-button { width: 72px; }
+.player-output-summary .player-button {
+  padding-inline: 3px;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--player-error);
+}
+.player-output-summary { position: relative; width: 100%; }
+.player-output-summary.is-split {
+  display: grid;
+  grid-template-columns: repeat(2, 104px);
+  gap: 8px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 16px;
+}
+.player-output-route.is-running { color: var(--player-mint); }
+.player-output-route.is-muted { color: var(--player-muted); }
+.player-output-details {
+  display: none;
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  bottom: calc(100% + 4px);
+  width: min(380px, calc(100vw - 32px));
+  padding: 10px 12px;
+  border: 1px solid var(--player-line);
+  border-radius: 6px;
+  background: var(--player-panel);
+  color: var(--player-text);
+  font-size: 14px;
+  line-height: 1.4;
+  max-height: 120px;
+  white-space: pre-line;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+:is(.player-output-summary, .player-channel-strip):is(:hover, :focus-within) .player-output-details { display: block; }

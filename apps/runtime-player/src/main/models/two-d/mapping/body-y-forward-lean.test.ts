@@ -53,6 +53,17 @@ const mapping = {
 };
 
 describe("Body Y forward lean from calibrated head depth", () => {
+  it("does not advance a partial forward lean when only the mirror changes", () => {
+    const bodyFollowState = new RuntimePlayerBodyFollowState();
+    createRuntimeParameterFrame({ ...mapping, trackingFrame: frame, bodyFollowState });
+    const input = { ...mapping, trackingFrame: { ...frame, head: { positionRaw: nearPosition } }, bodyFollowState };
+    const prior = createRuntimeParameterFrame(input).parameterValues;
+    expect(prior.param_body_angle_y).toBe(-2.5);
+    bodyFollowState.resetLateral();
+    expect(createRuntimeParameterFrame({ ...input, motionMirror: false, reuseUnchangedValues: prior }).parameterValues).toEqual(prior);
+    expect(createRuntimeParameterFrame({ ...input, motionMirror: false }).parameterValues.param_body_angle_y).toBe(-4.375);
+  });
+
   it("moves through the recorded range in both directions and rests on the far side", () => {
     const middleZ = (frontPosition.z + nearPosition.z) / 2;
     const positions = [frontPosition.z, middleZ, nearPosition.z, middleZ, frontPosition.z, farPosition.z];

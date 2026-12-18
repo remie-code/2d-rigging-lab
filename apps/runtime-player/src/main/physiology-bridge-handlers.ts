@@ -1,3 +1,5 @@
+import { assertMotionExport } from "./motion-export-guard";
+import { assertControlSender, sendControlEvent } from "./window-management/control-ipc";
 import { ipcMain, type BrowserWindow } from "electron";
 
 import { physiologyBridgeChannels } from "../preload/physiology-bridge-channels";
@@ -38,6 +40,7 @@ export type RuntimePlayerPhysiologyBridgeRegistration = {
     payload: RuntimeExportLoadedPayload
   ) => Promise<PhysiologyStatus>;
   readonly clearRuntimeExport: () => PhysiologyStatus;
+  setProfileWritesBlocked?(blocked: boolean): void;
   readonly flushPendingProfileSave: () => Promise<void>;
 };
 
@@ -52,6 +55,17 @@ export type RuntimePlayerPhysiologyBridgeRegistration = {
 export function registerPhysiologyBridgeHandlers(
   input: RegisterPhysiologyBridgeHandlersInput
 ): RuntimePlayerPhysiologyBridgeRegistration {
+  let writesBlocked = false;
+  function assertWrite(expected: unknown) {
+    if (writesBlocked) throw new Error("モデル切替中は変更できません。");
+    const status = input.physiologyState.getStatus();
+    if (!status.available) throw new Error("自律動作を利用できません。");
+    assertMotionExport(expected, status.runtimeExport);
+    if (status.profileStatus.kind === "load-warning") {
+      throw new Error("保存設定を読み込めなかったため変更できません。");
+    }
+  }
+
   let profileSaveController: PhysiologyProfileSaveController | null = null;
 
   const publishStatus = (): void => {
@@ -91,7 +105,8 @@ export function registerPhysiologyBridgeHandlers(
   }
 
   async function flushPendingProfileSave(): Promise<void> {
-    await profileSaveController?.flush();
+    const result = await profileSaveController?.flush();
+    if (result?.result === "failed") throw new Error(result.message);
   }
 
   function publishActionResult(
@@ -104,12 +119,15 @@ export function registerPhysiologyBridgeHandlers(
     return { result, message, status };
   }
 
-  ipcMain.handle(physiologyBridgeChannels.getStatus, () =>
-    input.physiologyState.getStatus()
-  );
+  ipcMain.handle(physiologyBridgeChannels.getStatus, event => {
+    assertControlSender(event, input.windows.controlWindow, "settings");
+    return input.physiologyState.getStatus();
+  });
   ipcMain.handle(
     physiologyBridgeChannels.updateTone,
-    (_event, request: unknown) => {
+    (event, request: unknown, expected: unknown) => {
+      assertControlSender(event, input.windows.controlWindow, "settings");
+      assertWrite(expected);
       try {
         const command = readPhysiologyToneUpdateRequest(request);
         input.physiologyState.updateTone(command);
@@ -123,7 +141,9 @@ export function registerPhysiologyBridgeHandlers(
   );
   ipcMain.handle(
     physiologyBridgeChannels.setStagePresenceEnabled,
-    (_event, request: unknown) => {
+    (event, request: unknown, expected: unknown) => {
+      assertControlSender(event, input.windows.controlWindow, "settings");
+      assertWrite(expected);
       try {
         const command = readPhysiologyStagePresenceEnabledRequest(request);
         input.physiologyState.setStagePresenceEnabled(command.enabled);
@@ -137,7 +157,9 @@ export function registerPhysiologyBridgeHandlers(
   );
   ipcMain.handle(
     physiologyBridgeChannels.resetSection,
-    (_event, request: unknown) => {
+    (event, request: unknown, expected: unknown) => {
+      assertControlSender(event, input.windows.controlWindow, "settings");
+      assertWrite(expected);
       try {
         const command = readPhysiologySectionResetRequest(request);
         input.physiologyState.resetSection(command.section);
@@ -149,7 +171,9 @@ export function registerPhysiologyBridgeHandlers(
       return publishActionResult("ok", "Physiology section reset.");
     }
   );
-  ipcMain.handle(physiologyBridgeChannels.retryProfileSave, async () => {
+  ipcMain.handle(physiologyBridgeChannels.retryProfileSave, async (event, expected: unknown) => {
+    assertControlSender(event, input.windows.controlWindow, "settings");
+    assertWrite(expected);
     const saveOutcome = await profileSaveController?.saveNow();
 
     if (saveOutcome === undefined || saveOutcome.result === "unavailable") {
@@ -171,6 +195,7 @@ export function registerPhysiologyBridgeHandlers(
     prepareRuntimeExportPayload,
     setRuntimeExportPayload,
     clearRuntimeExport,
+    setProfileWritesBlocked(blocked) { writesBlocked = blocked; },
     flushPendingProfileSave
   };
 }
@@ -179,11 +204,7 @@ function sendStatusToControlWindow(
   window: BrowserWindow,
   payload: PhysiologyStatus
 ): void {
-  if (window.isDestroyed() || window.webContents.isDestroyed()) {
-    return;
-  }
-
-  window.webContents.send(physiologyBridgeChannels.statusChanged, payload);
+  sendControlEvent(window, physiologyBridgeChannels.statusChanged, payload, "settings");
 }
 
 function toErrorMessage(error: unknown): string {

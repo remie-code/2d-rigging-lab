@@ -3,6 +3,7 @@ import type { RuntimePlayerInputSessionNeutralSnapshot } from "../../preload/inp
 import type { RuntimeExportLoadedPayload } from "../../preload/runtime-export-bridge-contract";
 import type { InputProfile } from "../controllers/tracking/input-profiles/input-profile-document";
 import { registerInputBridgeHandlers as defaultRegisterInputBridgeHandlers } from "../controllers/tracking/input-bridge-handlers";
+import { registerInputPreferences } from "../controllers/tracking/input-preferences";
 import { registerInputProfileBridgeHandlers as defaultRegisterInputProfileBridgeHandlers } from "../controllers/tracking/input-profile-bridge-handlers";
 import { ThreeDCalibrationController } from "../controllers/tracking/three-d/three-d-calibration-controller";
 import { registerModelMappingBridgeHandlers as defaultRegisterModelMappingBridgeHandlers } from "../models/two-d/mapping/model-mapping-bridge-handlers";
@@ -33,6 +34,8 @@ import type { RuntimePlayerWindowSet } from "../window-management/runtime-player
 export type RuntimePlayerInputSubsystem = {
   /** Diagnostic marker only (never used to branch behaviour at runtime). */
   readonly usesTrackingInput: boolean;
+  readonly startAutoReceive?: () => Promise<void>;
+  readonly getMotionMirror?: () => boolean;
   /** The tracking host binds a ready 3D child here and detaches it before shutdown. */
   readonly threeDTracking?: Pick<ThreeDCalibrationController, "bind" | "getStatus">;
   /**
@@ -79,6 +82,7 @@ export type RuntimePlayerInputSubsystem = {
     payload: RuntimeExportLoadedPayload
   ) => Promise<void>;
   readonly clearRuntimeExport: () => void;
+  readonly setProfileWritesBlocked?: (blocked: boolean) => void;
   readonly flushPendingProfileSave: () => Promise<void>;
   readonly disconnect: () => Promise<unknown>;
 };
@@ -139,7 +143,18 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
       deps.liveParameters.clear();
     };
 
+    const preferences = registerInputPreferences({
+      userDataPath: deps.userDataPath,
+      controlWindow: deps.windows.controlWindow,
+      onMirrorChanged: () => {
+        tracking.refreshMotionMirror();
+        deps.bodyFollowState.resetLateral();
+        deps.requestStageMotionRepublish();
+        void modelMappingBridge.publishLatestParameterFrame(true);
+      }
+    });
     const tracking = new ThreeDCalibrationController({
+      getMotionMirror: preferences.getMotionMirror,
       userDataPath: deps.userDataPath,
       getProfile: () => inputProfileBridge.getStatus(),
       publish: () => inputProfileBridge.publishStatus()
@@ -147,6 +162,7 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
 
     const inputBridge = registerInput({
       windows: deps.windows,
+      getPreferences: preferences.getStatus,
       onTrackingFrame: (rawFrame, observedMs) => {
         tracking.observe(rawFrame, observedMs);
         return publishLatestParameterFrame();
@@ -177,6 +193,7 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
     });
     const modelMappingBridge = registerModelMapping({
       windows: deps.windows,
+      getMotionMirror: preferences.getMotionMirror,
       inputState: inputBridge.state,
       mappingState: deps.liveMappingState,
       bodyFollowState: deps.bodyFollowState,
@@ -190,6 +207,8 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
 
     return {
       usesTrackingInput: true,
+      startAutoReceive: inputBridge.startAutoReceive,
+      getMotionMirror: preferences.getMotionMirror,
       threeDTracking: {
         bind: runtime => tracking.bind(runtime),
         getStatus: () => tracking.getStatus()
@@ -214,8 +233,14 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
       clearRuntimeExport: () => {
         modelMappingBridge.clearRuntimeExport();
       },
-      flushPendingProfileSave: () => modelMappingBridge.flushPendingProfileSave(),
-      disconnect: () => inputBridge.disconnect()
+      setProfileWritesBlocked: blocked => modelMappingBridge.setProfileWritesBlocked?.(blocked),
+      flushPendingProfileSave: async () => {
+        await Promise.all([modelMappingBridge.flushPendingProfileSave(), preferences.flush(), inputProfileBridge.flushPendingSave()]);
+      },
+      disconnect: async () => {
+        const [status] = await Promise.all([inputBridge.disconnect(), preferences.close(), inputProfileBridge.flushPendingSave()]);
+        return status;
+      }
     };
   };
 

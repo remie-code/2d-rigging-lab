@@ -36,6 +36,8 @@ export class RuntimePlayerWindowStateController {
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private writes = Promise.resolve();
   private finished = false;
+  private readFailed: boolean;
+  private latestWrite = 0;
   private readonly movedWindows = new Set<RuntimePlayerWindowKey>();
   private adjustedView = false;
   private adjustedAlwaysOnTop = false;
@@ -49,6 +51,8 @@ export class RuntimePlayerWindowStateController {
     private readonly options: RuntimePlayerWindowStateControllerOptions
   ) {
     this.document = options.snapshot.document;
+    this.readFailed = options.snapshot.state === "read-failed";
+    if (this.readFailed) this.saveStatus = "save-failed";
     this.warningMessages = options.snapshot.warningMessages;
     this.debounceMs = options.debounceMs ?? 500;
     this.nowIso = options.nowIso ?? (() => new Date().toISOString());
@@ -73,6 +77,7 @@ export class RuntimePlayerWindowStateController {
   getPersistenceSnapshot(): RuntimePlayerStageStateSnapshot["persistence"] {
     return {
       status: this.saveStatus,
+      ...(this.readFailed && { readFailed: true }),
       statusLabel: getPersistenceStatusLabel(this.saveStatus),
       storageLabel: "window-state/runtime-player.json",
       updatedAtIso: this.document.updatedAtIso,
@@ -152,7 +157,7 @@ export class RuntimePlayerWindowStateController {
       this.document.stageMotion.settings,
       update
     );
-    if (this.options.protectLegacyWindowState?.()) {
+    if (this.readFailed || this.options.protectLegacyWindowState?.()) {
       this.motionEdits = collectStageMotionEdits(this.motionEdits, update, settings);
     }
 
@@ -172,6 +177,12 @@ export class RuntimePlayerWindowStateController {
   // validated pair as selection migration, preserving intervening edits.
   recoverLegacyWindowState(snapshot: RuntimePlayerWindowStateStoreSnapshot): void {
     if (this.finished || snapshot.state !== "loaded") return;
+    this.restoreDocument(snapshot);
+    this.scheduleSave();
+  }
+
+  private restoreDocument(snapshot: RuntimePlayerWindowStateStoreSnapshot): void {
+    this.readFailed = false;
     const recovered = snapshot.document;
     const current = this.document;
     const windows = { ...recovered.windows };
@@ -190,11 +201,34 @@ export class RuntimePlayerWindowStateController {
       updatedAtIso: this.nowIso()
     };
     this.warningMessages = snapshot.warningMessages;
-    this.scheduleSave();
+  }
+
+  retrySave(): Promise<void> {
+    if (!this.readFailed) return this.flush();
+    // Never write a fallback over unreadable settings. Legacy migration owns
+    // recovery of the old pair until the selection has also been validated.
+    if (this.finished || this.options.protectLegacyWindowState?.() || this.saveStatus === "saving") {
+      return this.writes;
+    }
+    this.writes = this.writes.then(async () => {
+      const snapshot = await new RuntimePlayerWindowStateStore({
+        windowStateFilePath: this.options.store.getWindowStateFilePath()
+      }).getSnapshot();
+      if (!this.readFailed) return;
+      if (snapshot.state === "read-failed" || this.options.protectLegacyWindowState?.()) {
+        if (snapshot.state === "read-failed") this.warningMessages = snapshot.warningMessages;
+        this.setSaveStatus("save-failed");
+        return;
+      }
+      this.restoreDocument(snapshot);
+      await this.writeDocument(this.document, false, ++this.latestWrite);
+    });
+    this.setSaveStatus("saving");
+    return this.writes;
   }
 
   flush(): Promise<void> {
-    if (this.finished) return this.writes;
+    if (this.finished || this.readFailed) return this.writes;
     if (this.saveTimer !== null) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
@@ -202,7 +236,8 @@ export class RuntimePlayerWindowStateController {
 
     const snapshot = this.document;
     const protectedAtRequest = this.options.protectLegacyWindowState?.() ?? false;
-    this.writes = this.writes.then(() => this.writeDocument(snapshot, protectedAtRequest));
+    const id = ++this.latestWrite;
+    this.writes = this.writes.then(() => this.writeDocument(snapshot, protectedAtRequest, id));
     return this.writes;
   }
 
@@ -216,6 +251,10 @@ export class RuntimePlayerWindowStateController {
 
   private scheduleSave(): void {
     if (this.finished) return;
+    if (this.readFailed) {
+      this.notify();
+      return;
+    }
     if (this.saveTimer !== null) {
       clearTimeout(this.saveTimer);
     }
@@ -233,8 +272,13 @@ export class RuntimePlayerWindowStateController {
     }, this.debounceMs);
   }
 
-  private async writeDocument(snapshot: RuntimePlayerWindowStateDocument, protectedAtRequest: boolean): Promise<void> {
+  private async writeDocument(
+    snapshot: RuntimePlayerWindowStateDocument, protectedAtRequest: boolean, id: number
+  ): Promise<void> {
+    // A later edit can be waiting for its debounce as well as in the queue.
+    const current = () => id === this.latestWrite && snapshot === this.document;
     if (protectedAtRequest || this.options.protectLegacyWindowState?.()) {
+      if (!current()) return;
       this.warningMessages = [
         ...this.options.snapshot.warningMessages,
         "Window settings were not saved. Retry the Stage settings import to protect the previous framing."
@@ -246,9 +290,11 @@ export class RuntimePlayerWindowStateController {
 
     try {
       await this.options.store.saveDocument(snapshot);
+      if (!current()) return;
       this.warningMessages = [];
       this.setSaveStatus("saved");
     } catch (error) {
+      if (!current()) return;
       this.warningMessages = [
         `Window state file could not be saved: ${toErrorMessage(error)}`
       ];

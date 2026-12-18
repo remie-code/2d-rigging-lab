@@ -130,7 +130,7 @@ it("rejects an unavailable packaged executable", async () => {
   await expect(launch("missing", { executable: path.join(root, "missing.exe") })).rejects.toThrow();
 });
 
-it.each(["model", "hash", "size", "sending"])("rejects startup on %s and reaps the child", async mode => {
+it.each(["model", "hash", "size", "sending", "legacy"])("rejects startup on %s and reaps the child", async mode => {
   await expect(launch(mode)).rejects.toThrow();
   await expectExited();
 });

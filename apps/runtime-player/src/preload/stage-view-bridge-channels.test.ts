@@ -6,6 +6,7 @@ describe("stage view bridge channels", () => {
   it("declares Control and Stage channels for state actions and transform restore", () => {
     expect(stageViewBridgeChannels).toMatchObject({
       getState: "runtime-player:stage-view:get-state",
+      retryWindowSave: "runtime-player:stage-view:retry-window-save",
       reportViewTransform: "runtime-player:stage-view:report-view-transform",
       focusStage: "runtime-player:stage-view:focus-stage",
       resetView: "runtime-player:stage-view:reset-view",

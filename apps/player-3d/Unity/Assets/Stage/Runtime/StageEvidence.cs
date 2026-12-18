@@ -16,7 +16,7 @@ namespace RiggingLab.Stage3D.Runtime
         readonly string directory = Environment.GetEnvironmentVariable("STAGE_TEST_CAPTURE_DIR");
         StageInputState? state;
         long revision, samples;
-        bool valid;
+        bool valid, motionMirror;
         double maxDelay;
         int captures;
 
@@ -55,7 +55,9 @@ namespace RiggingLab.Stage3D.Runtime
             var calibration = input.Sample?.Calibration;
             long current = calibration?.Revision ?? 0;
             bool calibrated = calibration?.Valid == true;
-            if (input.State == state && current == revision && calibrated == valid) return;
+            bool mirror = input.Sample?.MotionMirror == true;
+            if (input.State == state && current == revision && calibrated == valid && mirror == motionMirror) return;
+            motionMirror = mirror;
             state = input.State;
             revision = current;
             valid = calibrated;
@@ -64,7 +66,7 @@ namespace RiggingLab.Stage3D.Runtime
 
         public void Summary()
         {
-            Debug.Log(FormattableString.Invariant($"[Stage3D] INPUT state={state} revision={revision} valid={valid} samples={samples} maxReceiveRenderMs={maxDelay:F2}"));
+            Debug.Log(FormattableString.Invariant($"[Stage3D] INPUT state={state} revision={revision} valid={valid} samples={samples} maxReceiveRenderMs={maxDelay:F2} motionMirror={motionMirror}"));
         }
 
         public void Capture(StageRenderer stage, string name, double nowMs)

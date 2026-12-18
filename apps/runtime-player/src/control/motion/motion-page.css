@@ -1,0 +1,140 @@
+.motion-footer { display: contents; }
+.motion-page > footer:has(.motion-footer:empty) { display: none; }
+.motion-tabs {
+  display: flex;
+  align-items: stretch;
+  flex: none;
+  border-bottom: 1px solid var(--player-line);
+  gap: clamp(4px, 1.7vw, 18px);
+}
+.motion-tabs button {
+  background: none;
+  color: var(--player-muted);
+  border-bottom: 3px solid transparent;
+  padding: 5px clamp(10px, 1.8vw, 20px) 9px;
+  margin-bottom: -1px;
+  min-height: 42px;
+  font-size: 17px;
+  white-space: nowrap;
+}
+.motion-tabs button[aria-selected=true] {
+  color: var(--player-mint);
+  border-color: currentColor;
+  font-weight: 650;
+}
+.motion-page > .settings-scroll { padding-inline: 4px; margin-inline: -4px; }
+.motion-page .motion-part {
+  display: grid;
+  grid-template-columns: minmax(124px, 21%) minmax(0, 1fr) 13%;
+  min-height: 68px;
+  padding: 8px 0 17px;
+  font-weight: 550;
+}
+.motion-part .player-switch { justify-self: end; }
+.motion-picker { position: relative; }
+.motion-picker select {
+  appearance: none;
+  border: 1px solid #888e99;
+  border-radius: 6px;
+  background: #21242b;
+  padding: 3px 34px 3px 12px;
+  width: 100%;
+  min-height: 35px;
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.motion-picker svg {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.motion-picker svg:last-child { right: 10px; }
+.motion-picker svg:first-child { left: 14px; }
+.motion-picker svg + select { padding-left: 48px; }
+.motion-ranges { padding-top: 13px; }
+.motion-range, .motion-tone {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(125px, 21%) minmax(0, 1fr) minmax(90px, 14%);
+  gap: 12px;
+  min-height: 49px;
+  font-weight: 550;
+}
+.motion-track { display: grid; min-width: 0; }
+.motion-range .motion-track { margin-right: 5%; }
+.motion-track input {
+  width: 100%;
+  height: 28px;
+  background: transparent;
+  appearance: none;
+  margin: 0;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.motion-track input:disabled { cursor: default; opacity: .5; }
+.motion-track input::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 6px;
+  background: linear-gradient(to right, var(--player-mint) var(--fill), #686f7b var(--fill));
+}
+.motion-track input::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  background: #fff;
+  border-radius: 50%;
+  box-shadow: 0 2px 5px #0006;
+}
+.motion-range output {
+  min-height: 33px;
+  text-align: right;
+  background: #1f2229;
+  padding: 3px 13px 3px 4px;
+  border: 1px solid #858b94;
+  border-radius: 6px;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+.motion-physiology .motion-part, .motion-tone {
+  grid-template-columns: minmax(165px, 34%) minmax(0, 1fr);
+  gap: 16px;
+}
+.motion-tone {
+  border-bottom: 1px solid var(--player-line);
+  min-height: clamp(66px, 12.3vh, 82px);
+  font-size: 17px;
+}
+.motion-ends {
+  display: flex;
+  justify-content: space-between;
+  color: var(--player-muted);
+  font-size: 14px;
+  font-weight: 400;
+  margin-top: -3px;
+}
+.motion-page .motion-reset { margin-right: auto; padding-left: 2px; }
+.motion-page .motion-tools {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  padding-top: 22px;
+}
+.motion-page details { min-width: 0; overflow-wrap: anywhere; color: var(--player-muted); font-size: 14px; }
+.motion-tools details[open] { flex-basis: 100%; }
+.motion-page summary { cursor: pointer; min-height: 34px; padding-block: 6px; }
+.motion-page details p { margin-bottom: 6px; }
+.motion-page .motion-assignment { padding-block: 4px; }
+.motion-readiness { padding-top: 10px; }
+.motion-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.motion-warnings { margin-block: 8px; color: var(--player-warning); font-size: 14px; }
+@media (max-width: 880px) {
+  .motion-page .motion-part { min-height: 54px; padding-block: 6px 12px; }
+  .motion-range { min-height: 44px; }
+  .motion-ranges { padding-top: 8px; }
+  .motion-page .motion-tools { padding-top: 10px; }
+}

@@ -16,7 +16,10 @@ export type LegacyMigration =
       readonly packageId: string | null;
     };
 
+export type RecentModel = { characterId: string; kind: "2d" | "3d"; modelId: string };
+
 export type StageFramingDocument = {
+  readonly recent?: readonly RecentModel[];
   readonly selectedModelId: string | null;
   readonly framing: ReadonlyMap<string, RuntimePlayerStageViewTransform>;
   readonly migration: LegacyMigration;
@@ -52,7 +55,7 @@ export function createStageFramingStore(slotUserDataPath: string) {
       // Mark that omission explicitly so damaged documents still fail closed.
       const provisional = document.selectedModelId !== null && !document.framing.has(document.selectedModelId);
       const text = JSON.stringify({
-        schemaVersion,
+        schemaVersion: document.recent ? "runtime-player-stage-selection-v2" : schemaVersion,
         ...document,
         ...(provisional ? { provisionalView: true } : {}),
         framing: Object.fromEntries(document.framing)
@@ -82,10 +85,23 @@ function nonEmpty(value: unknown): value is string {
 }
 
 function parseDocument(value: unknown): StageFramingDocument {
-  if (!isRecord(value) || value.schemaVersion !== schemaVersion ||
+  if (!isRecord(value) || (value.schemaVersion !== schemaVersion && value.schemaVersion !== "runtime-player-stage-selection-v2") ||
       !isRecord(value.framing) || !isRecord(value.migration)) {
     throw new Error("Invalid or unsupported Stage selection document.");
   }
+  const extra: { recent?: RecentModel[] } = {};
+  if (value.schemaVersion !== schemaVersion) {
+    const keys = new Set<string>();
+    if (!Array.isArray(value.recent)) throw new Error("Invalid recent Stage models.");
+    extra.recent = value.recent.map(entry => {
+      if (!isRecord(entry) || !nonEmpty(entry.characterId) || !nonEmpty(entry.modelId) ||
+          (entry.kind !== "2d" && entry.kind !== "3d")) throw new Error("Invalid recent Stage model.");
+      const key = JSON.stringify([entry.characterId, entry.kind]);
+      if (keys.has(key)) throw new Error("Duplicate recent Stage model.");
+      keys.add(key);
+      return { characterId: entry.characterId, modelId: entry.modelId, kind: entry.kind };
+    });
+  } else if ("recent" in value) throw new Error("Unexpected recent Stage models.");
   const framing = new Map<string, RuntimePlayerStageViewTransform>();
   for (const [modelId, raw] of Object.entries(value.framing)) {
     const transform = parseRuntimePlayerStageViewTransform(raw);
@@ -102,7 +118,7 @@ function parseDocument(value: unknown): StageFramingDocument {
     throw new Error("Invalid provisional model view.");
   }
   if (migration.state === "complete" || migration.state === "unread") {
-    return { selectedModelId, framing, migration: { state: migration.state } };
+    return { ...extra, selectedModelId, framing, migration: { state: migration.state } };
   }
   const { directoryPath, packageId } = migration;
   const transform = parseRuntimePlayerStageViewTransform(migration.transform);
@@ -112,7 +128,7 @@ function parseDocument(value: unknown): StageFramingDocument {
     throw new Error("Invalid pending Stage migration.");
   }
   return {
-    selectedModelId, framing,
+    ...extra, selectedModelId, framing,
     migration: { state: "pending", directoryPath, packageId, transform }
   };
 }

@@ -110,6 +110,40 @@ class FakeUdpSocket {
 }
 
 describe("iFacialMocap UDP receiver", () => {
+  it("settles a cancelled bind without sending a late handshake", async () => {
+    const socket = new FakeUdpSocket();
+    let listening = 0;
+    const receiver = new IFacialMocapUdpReceiver({
+      createUdpSocket: () => socket as unknown as IFacialMocapUdpSocket,
+      iphoneHost: "127.0.0.1",
+      handlers: { onListening: () => { listening++; } }
+    });
+    const started = receiver.start();
+    await receiver.stop();
+    await started;
+    socket.emitListening();
+    expect(listening).toBe(0);
+    expect(socket.sentMessages).toEqual([]);
+  });
+
+  it("excludes a second real listener on an OS-assigned port and releases it for retry", async () => {
+    let port = 0;
+    const first = new IFacialMocapUdpReceiver({
+      receivePort: 0, handlers: { onListening: address => { port = address.port; } }
+    });
+    await first.start();
+    const second = new IFacialMocapUdpReceiver({ receivePort: port });
+    try {
+      expect(port).toBeGreaterThan(0);
+      await expect(second.start()).rejects.toMatchObject({ code: "EADDRINUSE" });
+      await second.stop();
+      await first.stop();
+      await second.start();
+    } finally {
+      await Promise.all([first.stop(), second.stop()]);
+    }
+  });
+
   it("binds the passive UDP listener without sending a start request", async () => {
     const socket = new FakeUdpSocket();
     const listeningAddresses: AddressInfo[] = [];

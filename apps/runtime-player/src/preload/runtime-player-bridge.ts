@@ -15,6 +15,8 @@ import { dynamicsTuningBridgeChannels } from "./dynamics-tuning-bridge-channels"
 import { physiologyBridgeChannels } from "./physiology-bridge-channels";
 import { channelBridgeChannels } from "./channel-bridge-channels";
 import { inputBridgeChannels } from "./input-bridge-channels";
+import { createInputPreferencesBridge } from "./input-preferences-bridge";
+import { windowBridgeChannels } from "./window-bridge-channels";
 import { inputProfileBridgeChannels } from "./input-profile-bridge-channels";
 import { liveParameterBridgeChannels } from "./live-parameter-bridge-channels";
 import { modelMappingBridgeChannels } from "./model-mapping-bridge-channels";
@@ -77,6 +79,13 @@ function assertPlaceholderAction(
 
 export function installRuntimePlayerBridge(): void {
   const runtimePlayerApi: RuntimePlayerApi = {
+    windows: {
+      getContext: () => ipcRenderer.invoke(windowBridgeChannels.getContext),
+      openSettings: () => ipcRenderer.invoke(windowBridgeChannels.openSettings),
+      minimize: () => ipcRenderer.invoke(windowBridgeChannels.minimize),
+      close: () => ipcRenderer.invoke(windowBridgeChannels.close)
+    },
+    inputPreferences: createInputPreferencesBridge(),
     characters: createCharacterBridge(),
     outputs: createOutputBridge(),
     runtimeExport: {
@@ -106,8 +115,9 @@ export function installRuntimePlayerBridge(): void {
     },
     input: {
       getStatus: () => ipcRenderer.invoke(inputBridgeChannels.getStatus),
-      connect: (request = {}) =>
-        ipcRenderer.invoke(inputBridgeChannels.connect, request),
+      connect: (request) => request === undefined
+        ? ipcRenderer.invoke(inputBridgeChannels.connect)
+        : ipcRenderer.invoke(inputBridgeChannels.connect, request),
       disconnect: () => ipcRenderer.invoke(inputBridgeChannels.disconnect),
       getDiagnostics: () =>
         ipcRenderer.invoke(inputBridgeChannels.getDiagnostics),
@@ -125,23 +135,23 @@ export function installRuntimePlayerBridge(): void {
         ipcRenderer.invoke(inputProfileBridgeChannels.setActiveProfile, request),
       useTemporaryDefaults: () =>
         ipcRenderer.invoke(inputProfileBridgeChannels.useTemporaryDefaults),
-      lookForward: () =>
-        ipcRenderer.invoke(inputProfileBridgeChannels.lookForward),
+      lookForward: (request) => request === undefined
+        ? ipcRenderer.invoke(inputProfileBridgeChannels.lookForward)
+        : ipcRenderer.invoke(inputProfileBridgeChannels.lookForward, request),
       startCalibration: (request = {}) =>
         ipcRenderer.invoke(
           inputProfileBridgeChannels.startCalibration,
           request
         ),
-      cancelCalibration: () =>
-        ipcRenderer.invoke(inputProfileBridgeChannels.cancelCalibration),
-      recordCalibrationSample: () =>
-        ipcRenderer.invoke(
-          inputProfileBridgeChannels.recordCalibrationSample
-        ),
-      advanceCalibrationPrompt: () =>
-        ipcRenderer.invoke(
-          inputProfileBridgeChannels.advanceCalibrationPrompt
-        ),
+      cancelCalibration: request => request === undefined
+        ? ipcRenderer.invoke(inputProfileBridgeChannels.cancelCalibration)
+        : ipcRenderer.invoke(inputProfileBridgeChannels.cancelCalibration, request),
+      recordCalibrationSample: request => request === undefined
+        ? ipcRenderer.invoke(inputProfileBridgeChannels.recordCalibrationSample)
+        : ipcRenderer.invoke(inputProfileBridgeChannels.recordCalibrationSample, request),
+      advanceCalibrationPrompt: request => request === undefined
+        ? ipcRenderer.invoke(inputProfileBridgeChannels.advanceCalibrationPrompt)
+        : ipcRenderer.invoke(inputProfileBridgeChannels.advanceCalibrationPrompt, request),
       finishCalibration: (request = {}) =>
         ipcRenderer.invoke(
           inputProfileBridgeChannels.finishCalibration,
@@ -156,19 +166,16 @@ export function installRuntimePlayerBridge(): void {
     modelMapping: {
       getStatus: () =>
         ipcRenderer.invoke(modelMappingBridgeChannels.getStatus),
-      regenerateAutoMapping: () =>
-        ipcRenderer.invoke(modelMappingBridgeChannels.regenerateAutoMapping),
-      resetToAutoMap: () =>
-        ipcRenderer.invoke(modelMappingBridgeChannels.resetToAutoMap),
-      retryProfileSave: () =>
-        ipcRenderer.invoke(modelMappingBridgeChannels.retryProfileSave),
-      updateSlot: (request) =>
-        ipcRenderer.invoke(modelMappingBridgeChannels.updateSlot, request),
-      setVowelLipsyncEnabled: (request) =>
-        ipcRenderer.invoke(
-          modelMappingBridgeChannels.setVowelLipsyncEnabled,
-          request
-        ),
+      regenerateAutoMapping: (expected) =>
+        ipcRenderer.invoke(modelMappingBridgeChannels.regenerateAutoMapping, expected),
+      resetToAutoMap: (expected) =>
+        ipcRenderer.invoke(modelMappingBridgeChannels.resetToAutoMap, expected),
+      retryProfileSave: (expected) =>
+        ipcRenderer.invoke(modelMappingBridgeChannels.retryProfileSave, expected),
+      updateSlot: (request, expected) =>
+        ipcRenderer.invoke(modelMappingBridgeChannels.updateSlot, request, expected),
+      setVowelLipsyncEnabled: (request, expected) =>
+        ipcRenderer.invoke(modelMappingBridgeChannels.setVowelLipsyncEnabled, request, expected),
       onStatusChanged: (callback) =>
         subscribeToModelMappingEvent(
           modelMappingBridgeChannels.statusChanged,
@@ -178,12 +185,12 @@ export function installRuntimePlayerBridge(): void {
     dynamicsTuning: {
       getStatus: () =>
         ipcRenderer.invoke(dynamicsTuningBridgeChannels.getStatus),
-      updateGroup: (request) =>
-        ipcRenderer.invoke(dynamicsTuningBridgeChannels.updateGroup, request),
-      resetGroup: (request) =>
-        ipcRenderer.invoke(dynamicsTuningBridgeChannels.resetGroup, request),
-      retryProfileSave: () =>
-        ipcRenderer.invoke(dynamicsTuningBridgeChannels.retryProfileSave),
+      updateGroup: (request, expected) =>
+        ipcRenderer.invoke(dynamicsTuningBridgeChannels.updateGroup, request, expected),
+      resetGroup: (request, expected) =>
+        ipcRenderer.invoke(dynamicsTuningBridgeChannels.resetGroup, request, expected),
+      retryProfileSave: (expected) =>
+        ipcRenderer.invoke(dynamicsTuningBridgeChannels.retryProfileSave, expected),
       onStatusChanged: (callback) =>
         subscribeToDynamicsTuningEvent(
           dynamicsTuningBridgeChannels.statusChanged,
@@ -193,17 +200,14 @@ export function installRuntimePlayerBridge(): void {
     physiology: {
       getStatus: () =>
         ipcRenderer.invoke(physiologyBridgeChannels.getStatus),
-      updateTone: (request) =>
-        ipcRenderer.invoke(physiologyBridgeChannels.updateTone, request),
-      setStagePresenceEnabled: (request) =>
-        ipcRenderer.invoke(
-          physiologyBridgeChannels.setStagePresenceEnabled,
-          request
-        ),
-      resetSection: (request) =>
-        ipcRenderer.invoke(physiologyBridgeChannels.resetSection, request),
-      retryProfileSave: () =>
-        ipcRenderer.invoke(physiologyBridgeChannels.retryProfileSave),
+      updateTone: (request, expected) =>
+        ipcRenderer.invoke(physiologyBridgeChannels.updateTone, request, expected),
+      setStagePresenceEnabled: (request, expected) =>
+        ipcRenderer.invoke(physiologyBridgeChannels.setStagePresenceEnabled, request, expected),
+      resetSection: (request, expected) =>
+        ipcRenderer.invoke(physiologyBridgeChannels.resetSection, request, expected),
+      retryProfileSave: (expected) =>
+        ipcRenderer.invoke(physiologyBridgeChannels.retryProfileSave, expected),
       onStatusChanged: (callback) =>
         subscribeToPhysiologyEvent(
           physiologyBridgeChannels.statusChanged,
@@ -211,6 +215,7 @@ export function installRuntimePlayerBridge(): void {
         )
     },
     channel: {
+      setAutoOpen: (enabled) => ipcRenderer.invoke(channelBridgeChannels.setAutoOpen, enabled),
       getStatus: () =>
         ipcRenderer.invoke(channelBridgeChannels.getStatus),
       openChannel: () =>
@@ -230,8 +235,8 @@ export function installRuntimePlayerBridge(): void {
         ipcRenderer.invoke(runtimeVariantBridgeChannels.selectSingle, request),
       toggleMulti: (request) =>
         ipcRenderer.invoke(runtimeVariantBridgeChannels.toggleMulti, request),
-      resetToDefault: () =>
-        ipcRenderer.invoke(runtimeVariantBridgeChannels.resetToDefault),
+      resetToDefault: (request) =>
+        ipcRenderer.invoke(runtimeVariantBridgeChannels.resetToDefault, request),
       onStatusChanged: (callback) =>
         subscribeToRuntimeVariantEvent(
           runtimeVariantBridgeChannels.statusChanged,
@@ -265,6 +270,8 @@ export function installRuntimePlayerBridge(): void {
         ipcRenderer.invoke(stageViewBridgeChannels.focusStage),
       resetView: () =>
         ipcRenderer.invoke(stageViewBridgeChannels.resetView),
+      retryWindowSave: () =>
+        ipcRenderer.invoke(stageViewBridgeChannels.retryWindowSave),
       centerModel: () =>
         ipcRenderer.invoke(stageViewBridgeChannels.centerModel),
       setArrangeMode: (enabled) =>
@@ -392,11 +399,11 @@ function subscribeToStageViewStateEvent(
 
 function subscribeToStageRenderMetricsEvent(
   channel: string,
-  callback: (payload: RuntimePlayerStageRenderMetricsSnapshot) => void
+  callback: (payload: RuntimePlayerStageRenderMetricsSnapshot | null) => void
 ): () => void {
   const listener = (
     _event: IpcRendererEvent,
-    payload: RuntimePlayerStageRenderMetricsSnapshot
+    payload: RuntimePlayerStageRenderMetricsSnapshot | null
   ) => {
     callback(payload);
   };

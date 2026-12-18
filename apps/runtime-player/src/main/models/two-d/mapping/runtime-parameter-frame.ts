@@ -25,6 +25,9 @@ import { convertInputProfileVowelCalibrationToReferences } from "../../../contro
 import type { TrackingDrive, TrackingObservation } from "../../../controllers/tracking/tracking-drive";
 
 export type CreateRuntimeParameterFrameInput = TrackingDrive & {
+  readonly motionMirror?: boolean;
+  /** Reuse non-lateral outputs when only direction changed on this observation. */
+  readonly reuseUnchangedValues?: RuntimePlayerLiveParameterFrame["parameterValues"];
   readonly runtimeExportPayload: RuntimeExportLoadedPayload;
   readonly slots: readonly RuntimePlayerMappingSlot[];
   readonly sequence: number;
@@ -86,6 +89,9 @@ export function createRuntimeParameterFrame<T extends CreateRuntimeParameterFram
     }
 
     const definition = findSemanticSlotDefinition(slot.slotId);
+    const lateral = slot.slotId === "head-horizontal" || slot.slotId === "head-tilt" ||
+      slot.slotId === "gaze-horizontal" || slot.slotId === "body-x" || slot.slotId === "body-z";
+    if (input.reuseUnchangedValues && !lateral) continue;
 
     // Toggle OFF: do not emit any vowel parameterId (design §3.2 — keys are not
     // published rather than published as 0), and never run the estimator.
@@ -93,7 +99,7 @@ export function createRuntimeParameterFrame<T extends CreateRuntimeParameterFram
       continue;
     }
 
-    activations[slot.slotId] = computeSlotActivation({
+    const activation = computeSlotActivation({
       definition,
       slot,
       trackingFrame: input.trackingFrame,
@@ -104,6 +110,10 @@ export function createRuntimeParameterFrame<T extends CreateRuntimeParameterFram
         ? { readVowelEstimate }
         : {})
     });
+    // Apply direction after learned signs and asymmetric input ranges, before
+    // the resolver's per-target inversion, physical range and body smoothing.
+    activations[slot.slotId] = input.motionMirror === false && lateral && activation !== null
+      ? -activation : activation;
   }
 
   // Stage 2 — resolve: shared head-less slot→parameter transform.
@@ -127,7 +137,7 @@ export function createRuntimeParameterFrame<T extends CreateRuntimeParameterFram
     sequence: input.sequence,
     producedAtIso: new Date(producedAtMs).toISOString(),
     sourceFrameTimestampMs: input.trackingFrame.timestampMs,
-    parameterValues
+    parameterValues: input.reuseUnchangedValues ? { ...input.reuseUnchangedValues, ...parameterValues } : parameterValues
   };
 }
 

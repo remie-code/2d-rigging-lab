@@ -15,8 +15,10 @@ import { InputProfileStore } from "../main/controllers/tracking/input-profiles/i
 import { RuntimePlayerInputSessionState } from "../main/controllers/tracking/input-session-state";
 import { CalibrationStore } from "../main/controllers/tracking/three-d/calibration-store";
 import { composeRuntimePlayerInputSubsystem } from "../main/role-composition/input-subsystem";
+import { bindSettingsWindow } from "../main/window-management/control-ipc";
 import type { ThreeDInputSample } from "../main/stage/three-d/three-d-runtime";
 import type { RuntimePlayerInputProfileStatus } from "./input-profile-bridge-contract";
+import { inputProfileBridgeChannels as profileChannels } from "./input-profile-bridge-channels";
 import { installRuntimePlayerBridge } from "./runtime-player-bridge";
 import type { RuntimePlayerApi } from "./runtime-player-bridge-contract";
 
@@ -35,17 +37,24 @@ async function connect(userDataPath: string) {
   electron.ipcRenderer.invoke.mockImplementation(async (channel, request) => {
     const handlers = electron.ipcMain.handle.mock.calls.filter(([key]) => key === channel);
     expect(handlers).toHaveLength(1);
-    return handlers[0]![1]({}, request);
+    const sender = settingsWindow.webContents;
+    return handlers[0]![1]({ sender, senderFrame: sender.mainFrame }, request);
   });
   electron.ipcRenderer.on.mockImplementation(events.on.bind(events));
   electron.ipcRenderer.removeListener.mockImplementation(events.removeListener.bind(events));
   const controlWindow = {
     isDestroyed: () => false,
+    webContents: { mainFrame: {}, isDestroyed: () => false, send: vi.fn() }
+  };
+  const settingsWindow = {
+    isDestroyed: () => false,
     webContents: {
+      mainFrame: {},
       isDestroyed: () => false,
       send: (channel: string, status: unknown) => events.emit(channel, {}, structuredClone(status))
     }
   };
+  bindSettingsWindow(controlWindow as never, settingsWindow as never);
   let receive!: Parameters<RuntimePlayerInputReceiverFactory>[0]["handlers"]["onMessage"];
   const createReceiver = vi.fn<RuntimePlayerInputReceiverFactory>(({ handlers }) => {
     receive = handlers.onMessage;
@@ -82,9 +91,9 @@ async function connect(userDataPath: string) {
   const weights = "jawOpen-25|mouthFunnel-0|mouthPucker-0|mouthClose-0|" +
     ["eyeBlink", "mouthSmile", "mouthStretch", "mouthLowerDown", "mouthUpperUp"]
       .map(name => name + "_L-0|" + name + "_R-0|").join("");
-  function frame(x = 1, tracked = true) {
+  function frame(x = 1, tracked = true, y = 2) {
     const raw = "trackingStatus-" + Number(tracked) + "|" + weights +
-      "=head#" + x + ",2,3,0,0,0|leftEye#-5,2,1|rightEye#6,3,2|";
+      "=head#" + x + "," + y + ",3,0,0,0|leftEye#-5,2,1|rightEye#6,3,2|";
     receive(raw, { address: "127.0.0.1", port: 51026 });
   }
   function calibrate(x: number) {
@@ -101,7 +110,12 @@ async function connect(userDataPath: string) {
     release();
     await api.input.disconnect();
   }
-  return { profile: api.inputProfile, createReceiver, bind, changes, samples, frame, calibrate, unsubscribe, close };
+  async function fromControl(channel: string, request?: unknown) {
+    const handler = electron.ipcMain.handle.mock.calls.find(([name]) => name === channel)![1];
+    const sender = controlWindow.webContents;
+    return handler({ sender, senderFrame: sender.mainFrame }, request);
+  }
+  return { profile: api.inputProfile, createReceiver, bind, changes, samples, frame, calibrate, unsubscribe, close, fromControl };
 }
 
 describe("inputProfile preload with a Stage binding", () => {
@@ -127,6 +141,95 @@ describe("inputProfile preload with a Stage binding", () => {
     await vi.waitFor(() => expect(host.changes.at(-1)?.threeDCalibration).toMatchObject(expected));
     expect((await host.profile.getStatus()).threeDCalibration).toMatchObject(expected);
   }
+
+  it("allows reading and alignment from the small window but reserves profile edits for settings", async () => {
+    host.frame();
+    const status = await host.fromControl(profileChannels.getStatus);
+    const result = await host.fromControl(profileChannels.lookForward, { kind: "2d", profileId: status.activeProfileId });
+    expect(result.result).toBe("ok");
+    for (const channel of [profileChannels.setActiveProfile, profileChannels.useTemporaryDefaults,
+      profileChannels.startCalibration, profileChannels.cancelCalibration, profileChannels.recordCalibrationSample,
+      profileChannels.advanceCalibrationPrompt, profileChannels.finishCalibration]) {
+      await expect(host.fromControl(channel, { profileId: "second" })).rejects.toThrow();
+    }
+    expect((await host.profile.getStatus()).activeProfileId).toBe(status.activeProfileId);
+    expect((await host.profile.startCalibration({ mode: "full" })).result).toBe("ok");
+    expect((await host.profile.cancelCalibration()).result).toBe("ok");
+  });
+
+  it("does not apply 2D controls to a bound 3D model or to a replacement session", async () => {
+    const { profile } = host;
+    const first = await profile.startCalibration({ mode: "full", profileId: "first" });
+    const request = { sessionId: first.status.calibration!.sessionId };
+    const release = host.bind();
+    await waitForChange({ profileId: "first", phase: "uncalibrated" });
+    const actions = [profile.recordCalibrationSample, profile.advanceCalibrationPrompt,
+      profile.finishCalibration, profile.cancelCalibration];
+    expect(await profile.startCalibration({ mode: "full" })).toMatchObject({ superseded: true });
+    for (const action of actions) expect(await action(request)).toMatchObject({ superseded: true });
+    release();
+    const fresh = (await profile.startCalibration({ mode: "full", profileId: "first" })).status.calibration!;
+    expect(fresh.sessionId).not.toBe(request.sessionId);
+    for (const action of actions) expect(await action(request)).toMatchObject({ superseded: true });
+    expect((await profile.getStatus()).calibration).toEqual(fresh);
+    expect((await profile.cancelCalibration({ sessionId: fresh.sessionId })).result).toBe("ok");
+  });
+
+  it("invalidates the old partial calibration before it can reselect its former profile", async () => {
+    const { profile } = host;
+    const first = await profile.startCalibration({ profileId: "first", mode: "section", section: "head-position-left-right" });
+    expect(first.status.calibration?.targetProfileId).toBe("first");
+    const request = { sessionId: first.status.calibration!.sessionId };
+    const save = vi.spyOn(InputProfileCalibrationSession.prototype, "createUpdatedProfile");
+    const selection = profile.setActiveProfile({ profileId: "second" });
+    expect(await profile.finishCalibration(request)).toMatchObject({ superseded: true });
+    expect((await selection).result).toBe("ok");
+    expect(await profile.getStatus()).toMatchObject({ activeProfileId: "second", calibration: null });
+    expect(await profile.finishCalibration(request)).toMatchObject({ superseded: true });
+    expect(await profile.startCalibration({ profileId: "first", mode: "full" })).toMatchObject({ superseded: true });
+    expect(save).not.toHaveBeenCalled();
+    expect((await new InputProfileStore({ userDataPath }).getSnapshot()).document.activeProfileId).toBe("second");
+  });
+
+  it("distinguishes a rejected movement from an accepted sample that needs more repetitions", async () => {
+    const { profile } = host;
+    const started = await profile.startCalibration({ mode: "full" });
+    const request = { sessionId: started.status.calibration!.sessionId };
+    host.frame();
+    expect((await profile.recordCalibrationSample(request)).result).toBe("ok");
+    expect((await profile.advanceCalibrationPrompt(request)).result).toBe("ok");
+    const rejected = await profile.recordCalibrationSample(request);
+    expect(rejected.result).toBe("validation-error");
+    expect(rejected.status.calibration?.currentPrompt).toMatchObject({ rejection: "insufficient-movement", sampleCount: 0 });
+    host.frame(1, true, 28);
+    const accepted = await profile.recordCalibrationSample(request);
+    expect(accepted.result).toBe("ok");
+    expect(accepted.status.calibration?.currentPrompt).toMatchObject({ status: "needs-more", sampleCount: 1 });
+    expect(accepted.status.calibration?.currentPrompt?.rejection).toBeUndefined();
+  });
+
+  it("rejects stale alignment requests across kind, binding generation or profile changes", async () => {
+    const two = { kind: "2d", profileId: "first" } as const;
+    host.frame();
+    expect((await host.profile.lookForward(two)).result).toBe("ok");
+    const before = (await host.profile.getStatus()).sessionNeutral;
+    const unbind = host.bind();
+    await waitForChange({ profileId: "first", phase: "uncalibrated" });
+    const { generation } = (await host.profile.getStatus()).threeDCalibration!;
+    const three = { kind: "3d", profileId: "first", generation } as const;
+    host.frame(11);
+    for (const request of [two, { ...three, generation: generation - 1 }, { ...three, profileId: "second" }]) {
+      expect(await host.profile.lookForward(request)).toMatchObject({ superseded: true, result: "unavailable" });
+    }
+    expect((await host.profile.getStatus()).threeDCalibration?.phase).toBe("uncalibrated");
+    unbind();
+    host.frame(22);
+    expect((await host.profile.lookForward(three)).superseded).toBe(true);
+    await host.profile.setActiveProfile({ profileId: "second" });
+    expect((await host.profile.lookForward(two)).superseded).toBe(true);
+    expect((await host.profile.getStatus()).sessionNeutral).toEqual(before);
+    expect((await host.profile.lookForward()).result).toBe("ok");
+  });
 
   async function delay2DSave() {
     const { profile } = host;

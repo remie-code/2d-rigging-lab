@@ -2,7 +2,7 @@ import { Children, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { defaultStageFrame } from "../../shared/stage-frame";
-import { IconTextButton } from "../control-window-components";
+import { PlayerButton } from "../control-window-components";
 import { frameForOutput, StageFrameControls } from "./stage-frame-controls";
 
 const stopped = { enabled: false, state: "stopped", error: null, settingsError: null } as const;
@@ -22,7 +22,7 @@ function controls(overrides: Partial<Parameters<typeof StageFrameControls>[0]> =
       if (!isValidElement<{ children?: ReactNode; label: string; disabled: boolean;
         onClick: () => void; onChange: typeof selects[number] }>(node)) return;
       if (node.type === "select") selects.push(node.props.onChange);
-      else if (node.type === IconTextButton) buttons.set(node.props.label, node.props);
+      else if (node.type === PlayerButton) buttons.set(String(node.props.children), node.props);
       else visit(node.props.children);
     });
   }
@@ -33,7 +33,7 @@ function controls(overrides: Partial<Parameters<typeof StageFrameControls>[0]> =
 describe("Stage frame controls", () => {
   it("edits logical width and output height independently and requires explicit apply", () => {
     const initial = controls();
-    expect(initial.buttons.get("Apply Frame")?.disabled).toBe(true);
+    expect(initial.buttons.get("配信枠を適用")?.disabled).toBe(true);
     initial.selects[0]!({ target: { value: "1620" } });
     const full = { ...wide, pixelWidth: 1620, pixelHeight: 1920 };
     expect(initial.onEdit).toHaveBeenCalledWith(full);
@@ -41,21 +41,24 @@ describe("Stage frame controls", () => {
     wider.selects[1]!({ target: { value: "1280" } });
     expect(wider.onEdit).toHaveBeenCalledWith(wide);
     const pending = controls({ draft: wide });
-    for (const label of ["Extra width per side", "+270", "Output resolution", "Unsaved",
-      "Current output 1080 × 1920 px → 1080 × 1280 px"]) expect(pending.markup).toContain(label);
+    for (const label of ["左右の余白", "270", "出力解像度", "未適用",
+      "現在の出力 1080 × 1920 px"]) expect(pending.markup).toContain(label);
+    const actionRow = pending.markup.split('class="frame-apply"')[1];
+    expect(actionRow).toMatch(/role="status">未適用.*元に戻す.*配信枠を適用/);
+    expect(initial.markup).not.toContain("未適用");
     expect(pending.onApply).not.toHaveBeenCalled();
-    expect(pending.buttons.get("Apply Frame")?.disabled).toBe(false);
-    pending.buttons.get("Apply Frame")!.onClick();
+    expect(pending.buttons.get("配信枠を適用")?.disabled).toBe(false);
+    pending.buttons.get("配信枠を適用")!.onClick();
     expect(pending.onApply).toHaveBeenCalledOnce();
-    pending.buttons.get("Discard")!.onClick();
+    pending.buttons.get("元に戻す")!.onClick();
     expect(pending.onEdit).toHaveBeenCalledWith(null);
   });
 
   it("preserves non-preset frames and refuses fractional widths or over-budget outputs", () => {
     const custom = { ...status, frame: { ...defaultStageFrame, logicalWidth: 1081, pixelWidth: 1081 } };
     const h = controls({ status: custom });
-    expect(h.markup).toContain("+0.5 · 1081 × 1920");
-    expect(h.markup).toContain("Unavailable");
+    expect(h.markup).toContain("片側 0.5 px");
+    expect(h.markup).toContain("選択不可");
     h.selects[1]!({ target: { value: "1280" } });
     expect(h.onEdit).not.toHaveBeenCalled();
     expect(frameForOutput(1920, 2881)).toBeNull();
@@ -66,12 +69,12 @@ describe("Stage frame controls", () => {
     for (const h of [controls({ status: { ...status, spout2: { ...stopped, state: "restoring" } } }),
       controls({ busy: true, draft: wide })]) {
       expect(h.markup).toMatch(/<fieldset[^>]* disabled/);
-      expect(h.buttons.get("Apply Frame")?.disabled).toBe(true);
+      expect(h.buttons.get("処理中…")?.disabled ?? h.buttons.get("復元中…")?.disabled).toBe(true);
     }
     const h = controls({ status: { ...status, frameError: "frame.json error" }, failed: true });
     expect(h.markup).toContain("frame.json error");
-    expect(h.markup).toContain("Could not confirm");
-    h.buttons.get("Reload Frame")!.onClick();
+    expect(h.markup).toContain("確認できませんでした");
+    h.buttons.get("配信枠を再読込")!.onClick();
     expect(h.onReload).toHaveBeenCalledOnce();
     expect(h.onApply).not.toHaveBeenCalled();
   });

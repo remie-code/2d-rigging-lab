@@ -19,6 +19,7 @@ export class ThreeDCalibrationController {
   constructor(options: {
     userDataPath: string;
     getProfile: () => Promise<RuntimePlayerInputProfileStatus>;
+    getMotionMirror?: () => boolean;
     publish: () => void;
   }) {
     this.tracking = new ThreeDTracking(options);
@@ -107,6 +108,11 @@ export class ThreeDCalibrationController {
   reset(): void {
     this.clearSilence();
     this.tracking.reset();
+    this.notify();
+  }
+
+  refreshMotionMirror(): void {
+    this.tracking.refreshMotionMirror();
     this.notify();
   }
 

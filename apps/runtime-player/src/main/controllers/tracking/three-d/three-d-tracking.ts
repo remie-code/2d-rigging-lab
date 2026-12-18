@@ -21,9 +21,10 @@ const readError = "3Dの正面設定を読み込めません。保存ファイ�
 export class ThreeDTracking {
   private readonly userDataPath: string;
   private readonly nowMs: () => number;
+  private readonly getMotionMirror: () => boolean;
   private binding: { runtime: Destination } | null = null;
   private sampleSeq = 0;
-  private lastReceived: { observedMs: number; tracked: boolean } | null = null;
+  private lastReceived: ThreeDInputSample | null = null;
   private calibration: ThreeDInputSample["calibration"] = { ...zeroPose(), revision: 0, valid: false };
   private attempt: Attempt | null = null;
   private profileId: string | null = null;
@@ -33,9 +34,10 @@ export class ThreeDTracking {
   private failed = false;
   private message = prompt;
 
-  constructor(options: { userDataPath: string; nowMs?: () => number }) {
+  constructor(options: { userDataPath: string; nowMs?: () => number; getMotionMirror?: () => boolean }) {
     this.userDataPath = options.userDataPath;
     this.nowMs = options.nowMs ?? (() => performance.now());
+    this.getMotionMirror = options.getMotionMirror ?? (() => false);
   }
 
   getStatus() {
@@ -114,11 +116,29 @@ export class ThreeDTracking {
     const sample = parseObservation(rawFrame);
     if (this.attempt && !this.attempt.saving) this.capture(this.attempt, sample, observedMs);
     if (!sample) return false;
-    this.lastReceived = { observedMs, tracked: sample.tracked };
+    this.send(sample, observedMs);
+    return true;
+  }
+
+  refreshMotionMirror(): void {
+    const last = this.lastReceived;
+    if (!last || last.motionMirror === this.getMotionMirror()) return;
+    this.binding?.runtime.discardPendingInput();
+    // Re-issue only a fresh observation, without counting it again towards calibration
+    // or making a disconnected device appear live. Unity uses the same 100 ms limit.
+    if (this.nowMs() - last.observedMs <= 100 && last.calibration === this.calibration) {
+      this.send(last, last.observedMs);
+    }
+  }
+
+  private send(sample: Observation, observedMs: number): void {
+    if (!this.binding) return;
+    this.lastReceived = {
+      ...sample, observedMs, sampleSeq: ++this.sampleSeq, calibration: this.calibration,
+      motionMirror: this.getMotionMirror()
+    };
     try {
-      this.binding.runtime.sendInput({
-        ...sample, observedMs, sampleSeq: ++this.sampleSeq, calibration: this.calibration
-      });
+      this.binding.runtime.sendInput(this.lastReceived);
     } catch {
       // A closing child can lose its socket before Stage receives the failure
       // notification. Keep the shared UDP receiver and 2D diagnostics running.
@@ -126,7 +146,6 @@ export class ThreeDTracking {
       this.failed = true;
       this.cancel(this.message);
     }
-    return true;
   }
 
   async lookForward(): Promise<LookForwardResult> {

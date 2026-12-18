@@ -17,6 +17,27 @@ import {
 } from "../presence/stage-presence-drive";
 
 describe("RuntimePlayerStageMotionRuntime", () => {
+  it.each([false, true])("switches just lateral history in place with horizontal invert=%s", invert => {
+    const runtime = new RuntimePlayerStageMotionRuntime();
+    const settings = {
+      ...runtimePlayerDefaultStageMotionSettings, enabled: true,
+      horizontal: { ...runtimePlayerDefaultStageMotionSettings.horizontal, invert }
+    };
+    const baseTransform = createTransform({ zoomScale: 2, pan: { x: 10, y: -5 } });
+    const update = (mirror: boolean, x: number, z: number) => runtime.update({
+      baseTransform, settings, mirror, inputProfile: createInputProfile(), sessionNeutral: null,
+      trackingFrame: createTrackingFrame({ x, z })
+    }).browserSourceTransform;
+    const initial = update(true, 0.5, 0.5);
+    // Same timestamp, different depth. The existing depth filter must not jump.
+    const switched = update(false, 0.5, 1);
+    expect(switched.zoomScale).toBe(initial.zoomScale);
+    expect(switched.pan.y).toBe(initial.pan.y);
+    expect(switched.pan.x - initial.pan.x).toBeCloseTo(invert ? 80 : -80);
+    expect(update(true, -1, -1)).toEqual(initial);
+    expect(baseTransform.pan).toEqual({ x: 10, y: -5 });
+  });
+
   it.each([false, true])("composes speech Stage Y and scale with Presence enabled=%s", (enabled) => {
     const runtime = new RuntimePlayerStageMotionRuntime();
     const settings = deriveStagePresenceStageMotionSettings({ enabled, strength: 1 });

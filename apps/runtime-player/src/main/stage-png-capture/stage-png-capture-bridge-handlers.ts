@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 
 import { ipcMain, shell, type BrowserWindow } from "electron";
+import { assertControlSender, isWindowSender } from "../window-management/control-ipc";
 
 import type { RuntimeExportStatus } from "../../preload/runtime-export-bridge-contract";
 import { stagePngCaptureBridgeChannels } from "../../preload/stage-png-capture-bridge-channels";
@@ -18,6 +19,7 @@ import { StagePngCaptureRequestBroker } from "./stage-png-capture-request-broker
 export interface RegisterStagePngCaptureBridgeHandlersInput {
   readonly windows: {
     readonly stageWindow: BrowserWindow;
+    readonly controlWindow: BrowserWindow;
   };
   readonly getRuntimeExportStatus: () => RuntimeExportStatus;
   /** `Pictures\Runtime Player`; resolved per action so a failure reads as one. */
@@ -40,15 +42,21 @@ export function registerStagePngCaptureBridgeHandlers(
 ): void {
   const broker = input.broker ?? new StagePngCaptureRequestBroker();
 
-  ipcMain.handle(stagePngCaptureBridgeChannels.capturePng, () =>
-    captureStagePng(input, broker)
-  );
-  ipcMain.handle(stagePngCaptureBridgeChannels.openFolder, () =>
-    openStagePngCaptureFolder(input)
-  );
+  let busy = false;
+  ipcMain.handle(stagePngCaptureBridgeChannels.capturePng, event => {
+    assertControlSender(event, input.windows.controlWindow, "settings");
+    if (busy) return createCaptureResult({ result: "error", message: "ステージを撮影中です。" });
+    busy = true;
+    return captureStagePng(input, broker).finally(() => { busy = false; });
+  });
+  ipcMain.handle(stagePngCaptureBridgeChannels.openFolder, event => {
+    assertControlSender(event, input.windows.controlWindow, "settings");
+    return openStagePngCaptureFolder(input);
+  });
   ipcMain.handle(
     stagePngCaptureBridgeChannels.reportCapture,
     (event, report: unknown) => {
+      if (!isWindowSender(event, input.windows.stageWindow)) throw new Error("ステージからのみ応答できます。");
       broker.handleReport(event.sender, report);
     }
   );

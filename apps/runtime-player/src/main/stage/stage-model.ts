@@ -12,7 +12,7 @@ import { ThreeDRuntimeError, type ThreeDRuntime } from "./three-d/three-d-runtim
 
 export function createStageModel(input: StageCharacterInput & StageRuntimeInput & {
   readonly inputSubsystem: Pick<RuntimePlayerInputSubsystem,
-    "flushPendingProfileSave" | "clearRuntimeExport" | "setRuntimeExportPayload" |
+    "flushPendingProfileSave" | "setProfileWritesBlocked" | "clearRuntimeExport" | "setRuntimeExportPayload" |
     "clearLiveParameterFrame" | "publishMappingStatus" | "publishLatestParameterFrame"
   > & { readonly threeDTracking?: { bind(runtime: ThreeDRuntime): () => void } };
   readonly bodyFollowState: { reset(): void };
@@ -61,6 +61,19 @@ export function createStageModel(input: StageCharacterInput & StageRuntimeInput 
     if (errors.length) throw errors[0];
   }
 
+  async function prepareRelease() {
+    const sources = [inputSubsystem, dynamicsTuningBridge, physiologyBridge];
+    const resume = () => sources.forEach(source => source.setProfileWritesBlocked?.(false));
+    try {
+      sources.forEach(source => source.setProfileWritesBlocked?.(true));
+      await flushProfiles();
+      return resume;
+    } catch (error) {
+      resume();
+      throw error;
+    }
+  }
+
   function resetHistory(): void {
     input.bodyFollowState.reset();
     input.vowelLipsyncState.reset();
@@ -84,7 +97,24 @@ export function createStageModel(input: StageCharacterInput & StageRuntimeInput 
 
   const session = registerRuntimeExportBridgeHandlers({
     windows: input.windows,
+    acquireUse: character.acquireUse,
+    prepareRelease,
+    canReleaseUse: () => !threeD.isThreeD(),
+    async onStop() {
+      const resume = await prepareRelease();
+      try {
+        // Verify the slot without erasing its last successful selection.
+        await character.flush(true);
+        threeD.interrupt();
+        await threeD.release();
+        clearModel("No Runtime Export loaded");
+        threeD.restoreTwoDPreview();
+      } finally {
+        resume();
+      }
+    },
     manualTarget: character.manualTarget,
+    onUseDeclined: character.useDeclined,
     restoreTarget: character.restoreTarget,
     onRequest(target) {
       threeD.interrupt();
@@ -102,7 +132,6 @@ export function createStageModel(input: StageCharacterInput & StageRuntimeInput 
     onThreeDLoaded: threeD.attach,
     onTwoDPresented: () => input.outputManager?.setRuntime({ kind: "2d" }),
     onRuntimeExportChanging: async () => {
-      await flushProfiles();
       if (disposed) return;
       clearModel("Runtime Export changing");
       // Failed slot writes leave pending edits keyed by their original ID.
@@ -156,6 +185,17 @@ export function createStageModel(input: StageCharacterInput & StageRuntimeInput 
   character.connect(session);
 
   let closing: Promise<void> | undefined;
+  let finalSave: Promise<void> | undefined;
+  async function flushPendingProfileSave() {
+    try {
+      await flushProfiles();
+    } finally {
+      await character.flush();
+    }
+  }
+  function flushOnQuit() {
+    return finalSave ??= flushPendingProfileSave();
+  }
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -171,15 +211,12 @@ export function createStageModel(input: StageCharacterInput & StageRuntimeInput 
     isThreeD: threeD.isThreeD,
     shutdown() {
       dispose();
-      return closing ??= session.drain().then(threeD.release);
+      return closing ??= Promise.all([
+        session.drain().then(threeD.release),
+        flushOnQuit().catch(() => undefined)
+      ]).then(session.releaseUse);
     },
-    async flushPendingProfileSave() {
-      try {
-        await flushProfiles();
-      } finally {
-        await character.flush();
-      }
-    },
+    flushPendingProfileSave: () => disposed ? flushOnQuit() : flushPendingProfileSave(),
     dispose
   };
 }

@@ -87,7 +87,8 @@ namespace RiggingLab.Stage3D.Input
             return new StageInputSample(Counter(message["sampleSeq"]), Milliseconds(message["observedMs"]),
                 Flag(message["tracked"]), Vector(message["headDeg"], 720), Vector(message["positionM"], 10),
                 Vector(message["leftEyeDeg"], 720), Vector(message["rightEyeDeg"], 720),
-                Weights(message["weights"]), baseline);
+                Weights(message["weights"]), baseline,
+                message["motionMirror"] != null && Flag(message["motionMirror"]));
         }
 
         static InvalidDataException Invalid() => new InvalidDataException("Invalid Stage input");

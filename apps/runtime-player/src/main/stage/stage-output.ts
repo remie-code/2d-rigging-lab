@@ -49,7 +49,7 @@ export function createStageOutput(input: {
   readonly focusThreeDPreview?: () => Promise<void> | null;
   readonly isThreeD?: () => boolean;
   readonly getInputSubsystem: () => Pick<RuntimePlayerInputSubsystem,
-    "getLatestTrackingFrame" | "getActiveInputProfile" | "getSessionNeutral" | "getStageMotionDrive"
+    "getLatestTrackingFrame" | "getActiveInputProfile" | "getSessionNeutral" | "getStageMotionDrive" | "getMotionMirror"
   > | null;
 }) {
   const { windows, windowState, browserSourceServer, runtimeVariantBridge } = input;
@@ -89,6 +89,7 @@ export function createStageOutput(input: {
   const motion = new RuntimePlayerStageMotionRuntime();
   let requested = 0;
   let applied = 0;
+  let lastRequestedMirror = true;
 
   function resetStageMotion(): void {
     applied = ++requested;
@@ -119,6 +120,12 @@ export function createStageOutput(input: {
     if (disposed) return;
     const request = ++requested;
     const source = payload === null ? null : input.getInputSubsystem();
+    const mirror = source?.getMotionMirror?.() ?? true;
+    if (lastRequestedMirror !== mirror) {
+      // Invalidate older profile reads immediately, without resetting depth smoothing.
+      applied = request - 1;
+      lastRequestedMirror = mirror;
+    }
     const trackingFrame = source?.getLatestTrackingFrame() ?? null;
     let inputProfile;
     try {
@@ -136,6 +143,7 @@ export function createStageOutput(input: {
       baseTransform: windowState.getStageViewTransform(),
       settings: windowState.getStageMotionSettings(),
       trackingFrame,
+      mirror,
       inputProfile: inputProfile ?? null,
       sessionNeutral: source?.getSessionNeutral() ?? null,
       drive: source?.getStageMotionDrive() ?? null

@@ -11,6 +11,11 @@ export class RuntimePlayerBodyFollowState {
     this.values.clear();
   }
 
+  resetLateral(): void {
+    this.values.delete("body-x");
+    this.values.delete("body-z");
+  }
+
   apply(input: {
     readonly slotId: RuntimePlayerMappingSlotId;
     readonly targetValue: number;

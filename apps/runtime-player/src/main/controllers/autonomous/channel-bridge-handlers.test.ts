@@ -6,7 +6,8 @@ const electronMocks = vi.hoisted(() => ({
 
 vi.mock("electron", () => ({
   ipcMain: {
-    handle: electronMocks.ipcMainHandle
+    handle: electronMocks.ipcMainHandle,
+    removeHandler: (channel: string) => handlers.delete(channel)
   }
 }));
 
@@ -27,6 +28,7 @@ import type {
   RuntimePlayerControlChannelServerStateListener
 } from "./control-channel/channel-server";
 import { RuntimePlayerControlChannelOverlayStore } from "./control-channel/control-channel-overlay-store";
+import { bindSettingsWindow } from "../../window-management/control-ipc";
 import type { RuntimePlayerWindowSet } from "../../window-management/runtime-player-windows";
 
 const TEST_TOKEN = "channel_token_fixture_1234567890ab";
@@ -36,6 +38,8 @@ const FIXED_NOW_ISO = "2026-07-11T00:00:00.000Z";
 type IpcHandler = (event?: unknown, ...args: unknown[]) => unknown;
 
 let handlers: Map<string, IpcHandler>;
+let control: RuntimePlayerWindowSet["controlWindow"];
+let settings: RuntimePlayerWindowSet["controlWindow"];
 
 beforeEach(() => {
   handlers = new Map();
@@ -274,13 +278,15 @@ function occurrences(haystack: string, needle: string): number {
 function invokeHandler<TResult>(channel: string, ...args: unknown[]): TResult {
   const handler = handlers.get(channel);
   expect(handler).toBeTypeOf("function");
-  return handler?.({}, ...args) as TResult;
+  return handler?.({sender: settings.webContents, senderFrame: settings.webContents.mainFrame}, ...args) as TResult;
 }
 
 function createFakeWindows(): RuntimePlayerWindowSet {
+  control = createFakeWindow() as unknown as RuntimePlayerWindowSet["controlWindow"];
+  settings = createFakeWindow() as unknown as RuntimePlayerWindowSet["controlWindow"];
+  bindSettingsWindow(control, settings);
   return {
-    controlWindow:
-      createFakeWindow() as unknown as RuntimePlayerWindowSet["controlWindow"],
+    controlWindow: control,
     stageWindow:
       createFakeWindow() as unknown as RuntimePlayerWindowSet["stageWindow"]
   };
@@ -289,6 +295,7 @@ function createFakeWindows(): RuntimePlayerWindowSet {
 function createFakeWindow() {
   return {
     webContents: {
+      mainFrame: {},
       isDestroyed: vi.fn(() => false),
       send: vi.fn()
     },

@@ -100,6 +100,7 @@ export default defineConfig({
       rollupOptions: {
         input: {
           control: path.resolve(sourceRoot, "control/index.html"),
+          settings: path.resolve(sourceRoot, "settings/index.html"),
           stage: path.resolve(sourceRoot, "stage/index.html"),
           "browser-source-stage": path.resolve(
             sourceRoot,

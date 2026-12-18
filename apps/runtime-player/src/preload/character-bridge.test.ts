@@ -8,6 +8,20 @@ const ipcRenderer = vi.hoisted(() => ({ invoke: vi.fn(), on: vi.fn(), removeList
 vi.mock("electron", () => ({ ipcRenderer }));
 
 describe("Control character bridge", () => {
+  it("sends dedicated edits and never passes list change IPC events to the page", async () => {
+    const bridge = createCharacterBridge();
+    const edit = { action: "addCharacter" as const, name: "Sol" };
+    await bridge.edit!(edit);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith(channels.edit, edit);
+    const receive = vi.fn();
+    const dispose = bridge.onListChanged!(receive);
+    const listener = ipcRenderer.on.mock.calls.at(-1)![1];
+    listener({ sender: "private" });
+    expect(receive.mock.calls).toEqual([[]]);
+    dispose();
+    expect(ipcRenderer.removeListener).toHaveBeenCalledWith(channels.listChanged, listener);
+    vi.clearAllMocks();
+  });
   it("binds only dedicated channels and strips the event from notifications", async () => {
     const api = createCharacterBridge();
     const request = { characterId: "c", modelName: "Day" };

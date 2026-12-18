@@ -1,4 +1,5 @@
-import { ipcMain, type BrowserWindow } from "electron";
+import { assertControlSender, sendControlEvent } from "../../window-management/control-ipc";
+import { ipcMain } from "electron";
 
 import { inputProfileBridgeChannels } from "../../../preload/input-profile-bridge-channels";
 import type {
@@ -47,6 +48,7 @@ export type RuntimePlayerInputProfileBridgeHandlersRegistration = {
   readonly store: InputProfileStore;
   readonly getStatus: () => Promise<RuntimePlayerInputProfileStatus>;
   readonly publishStatus: () => void;
+  readonly flushPendingSave: () => Promise<void>;
   readonly getActiveInputProfile: () => Promise<InputProfile | null>;
 };
 
@@ -64,6 +66,7 @@ export function registerInputProfileBridgeHandlers(
   let selection = 0;
   let calibrationRequest = 0;
   let selectionWrite = Promise.resolve();
+  let selecting: number | undefined;
 
   function current(snapshot: InputProfileStoreSnapshot): RuntimePlayerInputProfileStatus {
     const threeDCalibration = input.getThreeDCalibration?.();
@@ -85,7 +88,7 @@ export function registerInputProfileBridgeHandlers(
     const id = ++publication;
     const send = (snapshot: InputProfileStoreSnapshot) => {
       if (id !== publication) return;
-      sendToControlWindow(input.windows.controlWindow, inputProfileBridgeChannels.statusChanged, current(snapshot));
+      sendControlEvent(input.windows.controlWindow, inputProfileBridgeChannels.statusChanged, current(snapshot));
     };
     const snapshot = store.getCachedSnapshot();
     if (snapshot) send(snapshot);
@@ -96,6 +99,15 @@ export function registerInputProfileBridgeHandlers(
     const binding = input.getBinding?.();
     const selected = selection;
     return () => binding !== input.getBinding?.() || selected !== selection;
+  }
+
+  function obsoleteCalibration(request: unknown) {
+    if (input.getThreeDCalibration?.() || selecting === selection) return true;
+    if (request !== undefined && (!request || typeof request !== "object" ||
+      ("sessionId" in request && request.sessionId !== calibrationSession?.getSnapshot().sessionId))) return true;
+    const target = calibrationSession?.getTargetProfileId();
+    const snapshot = store.getCachedSnapshot();
+    return target !== undefined && (temporaryDefaultsActive || !snapshot || findActiveProfile(snapshot)?.profileId !== target);
   }
 
   async function supersededResult(): Promise<RuntimePlayerInputProfileActionResult> {
@@ -129,7 +141,8 @@ export function registerInputProfileBridgeHandlers(
     message: string,
     session?: InputProfileCalibrationSession
   ): Promise<RuntimePlayerInputProfileActionResult> {
-    selection++;
+    const token = ++selection;
+    if (!session) selecting = token;
     const selectionChanged = actionContext();
     const request = calibrationRequest;
     const superseded = () => selectionChanged() || (session !== undefined && request !== calibrationRequest);
@@ -143,17 +156,34 @@ export function registerInputProfileBridgeHandlers(
     } catch (error) {
       if (!isCurrent()) return supersededResult();
       return publishActionResult("unavailable", toErrorMessage(error), superseded);
+    } finally {
+      if (selecting === token) selecting = undefined;
     }
     if (!isCurrent()) return supersededResult();
     temporaryDefaultsActive = false;
-    if (session) calibrationSession = null;
+    // Once a saved profile is selected, a former partial session must never
+    // update and reselect its old target.
+    calibrationSession = null;
     return publishActionResult("ok", message, superseded);
   }
 
-  ipcMain.handle(inputProfileBridgeChannels.getStatus, () => getStatus());
+  ipcMain.handle(inputProfileBridgeChannels.getStatus, async event => {
+    assertControlSender(event, input.windows.controlWindow, "both");
+    if (store.needsRecovery()) {
+      const restored = await store.retryRead();
+      if (restored && !temporaryDefaultsActive) {
+        selection++;
+        calibrationSession = null;
+        await input.onProfileChanged?.(current(restored));
+        publishStatus();
+      }
+    }
+    return getStatus();
+  });
   ipcMain.handle(
     inputProfileBridgeChannels.setActiveProfile,
-    async (_event, request: unknown) => {
+    async (event, request: unknown) => {
+      assertControlSender(event, input.windows.controlWindow, "settings");
       const command = readSetActiveProfileRequest(request);
       return writeSelection(
         isCurrent => store.setActiveProfileId(command.profileId, isCurrent),
@@ -161,7 +191,8 @@ export function registerInputProfileBridgeHandlers(
       );
     }
   );
-  ipcMain.handle(inputProfileBridgeChannels.useTemporaryDefaults, async () => {
+  ipcMain.handle(inputProfileBridgeChannels.useTemporaryDefaults, async (event) => {
+    assertControlSender(event, input.windows.controlWindow, "settings");
     selection++;
     temporaryDefaultsActive = true;
     calibrationSession = null;
@@ -171,8 +202,24 @@ export function registerInputProfileBridgeHandlers(
       "Temporary defaults are active for this session."
     );
   });
-  ipcMain.handle(inputProfileBridgeChannels.lookForward, async () => {
+  ipcMain.handle(inputProfileBridgeChannels.lookForward, async (event, request: unknown) => {
+    assertControlSender(event, input.windows.controlWindow, "both");
     const superseded = actionContext();
+    if (request !== undefined) {
+      // Compare with the live binding immediately before capture, including
+      // after the first asynchronous profile read. Never redirect a stale click.
+      const snapshot = store.getCachedSnapshot() ?? await store.getSnapshot();
+      assertControlSender(event, input.windows.controlWindow, "both");
+      const status = current(snapshot);
+      const three = status.threeDCalibration;
+      if (superseded() || !request || typeof request !== "object" || !("kind" in request) ||
+          !("profileId" in request) || (three
+            ? request.kind !== "3d" || request.profileId !== three.profileId ||
+              !("generation" in request) || request.generation !== three.generation
+            : request.kind !== "2d" || request.profileId !== (status.activeProfileId ?? null))) {
+        return supersededResult();
+      }
+    }
     const capture = input.onLookForward?.();
     if (capture) {
       const result = await capture;
@@ -194,11 +241,18 @@ export function registerInputProfileBridgeHandlers(
   });
   ipcMain.handle(
     inputProfileBridgeChannels.startCalibration,
-    async (_event, request: unknown) => {
+    async (event, request: unknown) => {
+      assertControlSender(event, input.windows.controlWindow, "settings");
       const command = readStartCalibrationRequest(request);
-      const generation = ++calibrationRequest;
+      if (input.getThreeDCalibration?.() || selecting === selection) return supersededResult();
+      const generation = calibrationRequest;
       const changed = actionContext();
-      const superseded = () => generation !== calibrationRequest || changed();
+      const status = await getStatus();
+      assertControlSender(event, input.windows.controlWindow, "settings");
+      if (changed() || generation !== calibrationRequest || status.threeDCalibration || (request && typeof request === "object" &&
+          "profileId" in request && request.profileId !== (status.activeProfileId ?? null))) return supersededResult();
+      const started = ++calibrationRequest;
+      const superseded = () => started !== calibrationRequest || changed();
       const startedAtMs = nowMs();
       const startResult = await createInputProfileCalibrationSessionStart({
         command,
@@ -217,7 +271,9 @@ export function registerInputProfileBridgeHandlers(
       return publishActionResult("ok", startResult.message, superseded);
     }
   );
-  ipcMain.handle(inputProfileBridgeChannels.cancelCalibration, async () => {
+  ipcMain.handle(inputProfileBridgeChannels.cancelCalibration, async (event, request: unknown) => {
+    assertControlSender(event, input.windows.controlWindow, "settings");
+    if (obsoleteCalibration(request)) return supersededResult();
     calibrationRequest++;
     calibrationSession = null;
 
@@ -225,7 +281,9 @@ export function registerInputProfileBridgeHandlers(
   });
   ipcMain.handle(
     inputProfileBridgeChannels.recordCalibrationSample,
-    async () => {
+    async (event, request: unknown) => {
+      assertControlSender(event, input.windows.controlWindow, "settings");
+      if (obsoleteCalibration(request)) return supersededResult();
       if (calibrationSession === null) {
         return publishActionResult(
           "unavailable",
@@ -233,18 +291,20 @@ export function registerInputProfileBridgeHandlers(
         );
       }
 
-      const frame = input.inputState.getLatestTrackingFrame();
+      const frame = input.inputState.getCalibrationFrame(nowMs());
       const result = calibrationSession.recordSample(frame);
 
       return publishActionResult(
-        frame === null ? "unavailable" : "ok",
+        frame === null ? "unavailable" : result.snapshot.currentPrompt?.rejection ? "validation-error" : "ok",
         result.message
       );
     }
   );
   ipcMain.handle(
     inputProfileBridgeChannels.advanceCalibrationPrompt,
-    async () => {
+    async (event, request: unknown) => {
+      assertControlSender(event, input.windows.controlWindow, "settings");
+      if (obsoleteCalibration(request)) return supersededResult();
       if (calibrationSession === null) {
         return publishActionResult(
           "unavailable",
@@ -262,7 +322,9 @@ export function registerInputProfileBridgeHandlers(
   );
   ipcMain.handle(
     inputProfileBridgeChannels.finishCalibration,
-    async (_event, request: unknown) => {
+    async (event, request: unknown) => {
+      assertControlSender(event, input.windows.controlWindow, "settings");
+      if (obsoleteCalibration(request)) return supersededResult();
       if (calibrationSession === null) {
         return publishActionResult(
           "unavailable",
@@ -314,6 +376,7 @@ export function registerInputProfileBridgeHandlers(
     store,
     getStatus,
     publishStatus,
+    flushPendingSave: () => selectionWrite,
     getActiveInputProfile: () =>
       getActiveInputProfile({
         store,
@@ -442,18 +505,6 @@ function toProfileStorageState(
   state: InputProfileStoreSnapshot["state"]
 ): RuntimePlayerInputProfileStorageState {
   return state;
-}
-
-function sendToControlWindow(
-  window: BrowserWindow,
-  channel: string,
-  payload: RuntimePlayerInputProfileStatus
-): void {
-  if (window.isDestroyed() || window.webContents.isDestroyed()) {
-    return;
-  }
-
-  window.webContents.send(channel, payload);
 }
 
 function toErrorMessage(error: unknown): string {

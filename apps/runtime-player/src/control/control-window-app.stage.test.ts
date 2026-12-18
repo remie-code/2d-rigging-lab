@@ -1,167 +1,91 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-
 import type { CharacterApi, CharacterSelectionStatus } from "../preload/character-bridge-contract";
-import type { PhysiologyStatus } from "../preload/physiology-bridge-contract";
-import type { RuntimePlayerApi } from "../preload/runtime-player-bridge-contract";
-import { connectControlWindowPhysiologyStatusBridge, connectControlWindowTrackingBridge } from "./control-window-app";
-import { subscribeStageSettingsWarning } from "./stage-settings-warning";
+import { SettingsWarnings } from "../settings/settings-warnings";
+import { createCharacterSession } from "./selection/use-character-selection";
 
-describe("Control Stage settings outside Overview", () => {
-  it("keeps preview visibility and a later 3D failure ahead of a delayed 2D read", async () => {
-    const saved = { selectedModelId: "day", warningMessage: null };
-    const current: CharacterSelectionStatus = {
-      selectedModelId: "sky", displayedModelId: "sky", displayedKind: "3d", warningMessage: null,
-      previewVisible: false
-    };
-    const failed: CharacterSelectionStatus = {
-      ...current, displayedModelId: null, displayedKind: null, errorMessage: "3D runtime stopped."
-    };
-    const onStatusChanged = vi.fn<CharacterApi["onStatusChanged"]>().mockReturnValue(vi.fn());
-    const onWarning = vi.fn();
-    const onStatus = vi.fn();
-    const dispose = subscribeStageSettingsWarning({
-      read: async () => ({ list: null, status: saved }), onStatusChanged
-    }, onWarning, onStatus);
-    const emit = onStatusChanged.mock.calls[0]![0];
-    emit(current);
-    emit(failed);
+const status: CharacterSelectionStatus = {
+  selectedModelId: "sky", displayedModelId: "sky", displayedKind: "3d",
+  savedModelId: "sky", previewVisible: false, warningMessage: null
+};
+
+function setup(delayInitial = false) {
+  const off = vi.fn();
+  const onStatusChanged = vi.fn<CharacterApi["onStatusChanged"]>().mockReturnValue(off);
+  const snapshot = {
+    list: {
+      characters: [{ characterId: "a", name: "アオイ" }],
+      models: [
+        { characterId: "a", modelId: "sky", name: "夏服", kind: "3d" as const },
+        { characterId: "a", modelId: "spring", name: "春服", kind: "2d" as const }
+      ]
+    },
+    status
+  };
+  let current = status;
+  let resolveInitial!: () => void;
+  const initial = new Promise<typeof snapshot>(resolve => { resolveInitial = () => resolve(snapshot); });
+  const read = vi.fn(async () => ({ ...snapshot, status: current }));
+  if (delayInitial) read.mockReturnValueOnce(initial);
+  const session = createCharacterSession({ read, onStatusChanged, register: vi.fn(), select: vi.fn(), retry: vi.fn() });
+  const dispose = session.subscribe();
+  const publish = (next: CharacterSelectionStatus) => {
+    current = next;
+    onStatusChanged.mock.calls[0]![0](next);
+  };
+  const render = (page: "characters" | "motion" = "motion") => renderToStaticMarkup(createElement(SettingsWarnings, {
+    selection: session.store.getState(), page, capabilities: { tracking: true, channel: false },
+    openPage: vi.fn(), showStage: vi.fn(), notify: vi.fn()
+  }));
+  return { publish, render, dispose, off, resolveInitial, read };
+}
+
+describe("Shared Stage warnings", () => {
+  it("keeps delayed 3D input ahead of an older read, clears it on recovery and ignores events after disposal", async () => {
+    const { publish, render, dispose, off, resolveInitial, read } = setup(true);
+    publish({ ...status, inputWarning: "3D tracking input is delayed." });
     await Promise.resolve();
-    expect(onStatus.mock.calls).toEqual([[current], [failed]]);
-    expect(onWarning.mock.calls).toEqual([[null], ["3D runtime stopped."]]);
-    emit(saved);
-    expect(onWarning).toHaveBeenLastCalledWith(null);
+    expect(read).toHaveBeenCalledTimes(2);
+    resolveInitial();
+    await Promise.resolve();
+    expect(render()).toContain("3Dの入力が遅れています");
+    expect(render("characters")).toContain("3Dの入力が遅れています");
+    expect(render()).not.toContain("キャラクターで確認");
+    publish(status);
+    expect(render()).toBe("");
     dispose();
-    emit(failed);
-    expect(onStatus).toHaveBeenCalledTimes(3);
-    expect(onWarning).toHaveBeenCalledTimes(3);
+    expect(off).toHaveBeenCalledOnce();
+    publish({ ...status, warningMessage: "Could not save framing." });
+    expect(render()).toBe("");
   });
 
-  it("keeps a newer save warning, clears it on recovery and unsubscribes", async () => {
-    const saved = { selectedModelId: "day", warningMessage: null };
-    const unsubscribe = vi.fn();
-    const onStatusChanged = vi.fn<CharacterApi["onStatusChanged"]>().mockReturnValue(unsubscribe);
-    const onWarning = vi.fn();
-    const dispose = subscribeStageSettingsWarning({
-      read: async () => ({ list: null, status: saved }), onStatusChanged
-    }, onWarning);
-    const emit = onStatusChanged.mock.calls[0]![0];
-    emit({ ...saved, warningMessage: "Could not save framing." });
+  it.each([
+    ["Could not save the model selection or framing.", "未保存"],
+    ["Could not import the previous Runtime Export.", "書き出しを移行"],
+    ["Could not read or migrate the Stage settings.", "ステージ設定を読み込めず"],
+    ["This model is displayed but could not be registered.", "共有名簿に登録"]
+  ])("shows the affected model and route to recovery for %s, then removes the warning", async (warningMessage, label) => {
+    const { publish, render, dispose } = setup();
     await Promise.resolve();
-    expect(onWarning.mock.calls).toEqual([["Could not save framing."]]);
-    emit(saved);
-    expect(onWarning).toHaveBeenLastCalledWith(null);
-    dispose();
-    expect(unsubscribe).toHaveBeenCalledOnce();
-  });
-
-  it("reports an existing migration warning when leaving Overview", async () => {
-    const status: CharacterSelectionStatus = { selectedModelId: null, warningMessage: "Migration pending." };
-    const onWarning = vi.fn();
-    const dispose = subscribeStageSettingsWarning({
-      read: async () => ({ list: null, status }),
-      onStatusChanged: () => vi.fn()
-    }, onWarning);
-    await Promise.resolve();
-    expect(onWarning).toHaveBeenCalledWith(status.warningMessage);
+    publish({ ...status, warningMessage });
+    expect(render()).toContain(label);
+    expect(render()).toContain("アオイ / 夏服");
+    expect(render()).toContain("キャラクターで確認");
+    expect(render("characters")).toBe("");
+    publish(status);
+    expect(render()).toBe("");
     dispose();
   });
-});
 
-describe("Control drive discovery", () => {
-  const tracking = { available: false } as PhysiologyStatus;
-  const autonomous = { available: true } as PhysiologyStatus;
-  function setup(getStatus: RuntimePlayerApi["physiology"]["getStatus"]) {
-    const unsubscribe = vi.fn();
-    const onStatusChanged = vi.fn<RuntimePlayerApi["physiology"]["onStatusChanged"]>()
-      .mockReturnValue(unsubscribe);
-    const onStatus = vi.fn();
-    const onError = vi.fn();
-    const connection = connectControlWindowPhysiologyStatusBridge({
-      runtimePlayer: { physiology: { getStatus, onStatusChanged } },
-      onStatus, onError
-    });
-    return { ...connection, onStatus, onError, unsubscribe, notify: onStatusChanged.mock.calls[0]![0] };
-  }
-
-  it("reports an initial IPC failure and recovers on explicit retry without an event", async () => {
-    const read = vi.fn<() => Promise<PhysiologyStatus>>()
-      .mockRejectedValueOnce(new Error("Unavailable"))
-      .mockResolvedValueOnce(tracking);
-    const bridge = setup(read);
+  it("distinguishes a selection failure from a save error", async () => {
+    const { publish, render, dispose } = setup();
     await Promise.resolve();
-    expect(bridge.onError).toHaveBeenCalledOnce();
-    expect(bridge.onStatus).not.toHaveBeenCalled();
-    bridge.retry();
-    await Promise.resolve();
-    expect(bridge.onStatus).toHaveBeenCalledWith(tracking);
-    bridge.dispose();
-    expect(bridge.unsubscribe).toHaveBeenCalledOnce();
-  });
-
-  it.each(["success", "error"])("keeps the newer autonomous notification over a delayed %s", async (result) => {
-    const bridge = setup(async () => {
-      if (result === "error") throw new Error("Late rejection");
-      return tracking;
-    });
-    bridge.notify(autonomous);
-    await Promise.resolve();
-    expect(bridge.onStatus.mock.calls).toEqual([[autonomous]]);
-    expect(bridge.onError).not.toHaveBeenCalled();
-    bridge.dispose();
-  });
-
-  it("discards stale reads after a second attempt or disposal", async () => {
-    const read = vi.fn<() => Promise<PhysiologyStatus>>()
-      .mockResolvedValueOnce(tracking)
-      .mockResolvedValueOnce(autonomous)
-      .mockRejectedValueOnce(new Error("Closed"));
-    const bridge = setup(read);
-    bridge.retry();
-    await Promise.resolve();
-    expect(bridge.onStatus.mock.calls).toEqual([[autonomous]]);
-    bridge.retry();
-    bridge.dispose();
-    await Promise.resolve();
-    expect(bridge.onError).not.toHaveBeenCalled();
-  });
-});
-
-describe("Control tracking availability", () => {
-  function setup(physiologyAvailable: boolean | undefined) {
-    const unsubscribe = vi.fn();
-    const subscribe = vi.fn(() => unsubscribe);
-    const read = vi.fn(async () => "initial");
-    const status = { getStatus: read, onStatusChanged: subscribe };
-    const runtimePlayer = {
-      input: { ...status, getDiagnostics: read, onDiagnosticsChanged: subscribe },
-      inputProfile: status,
-      modelMapping: status
-    } as unknown as Pick<RuntimePlayerApi, "input" | "inputProfile" | "modelMapping">;
-    const onInput = vi.fn();
-    const onDiagnostics = vi.fn();
-    const onProfile = vi.fn();
-    const onMapping = vi.fn();
-    const dispose = connectControlWindowTrackingBridge({
-      runtimePlayer, physiologyAvailable, onInput, onDiagnostics, onProfile, onMapping, onError: vi.fn()
-    });
-    return { read, subscribe, unsubscribe, dispose, onInput, onDiagnostics, onProfile, onMapping };
-  }
-
-  it.each([undefined, true])("skips absent handlers while availability is %s", (available) => {
-    const { read, subscribe } = setup(available);
-    expect(read).not.toHaveBeenCalled();
-    expect(subscribe).not.toHaveBeenCalled();
-  });
-
-  it("reads all four tracking snapshots and releases subscriptions", async () => {
-    const bridge = setup(false);
-    await Promise.resolve();
-    expect(bridge.read).toHaveBeenCalledTimes(4);
-    expect(bridge.onInput).toHaveBeenCalledWith("initial", true);
-    expect(bridge.onDiagnostics).toHaveBeenCalledOnce();
-    expect(bridge.onProfile).toHaveBeenCalledOnce();
-    expect(bridge.onMapping).toHaveBeenCalledOnce();
-    bridge.dispose?.();
-    expect(bridge.unsubscribe).toHaveBeenCalledTimes(4);
+    publish({ ...status, requestedModelId: "spring", errorMessage: "Model missing" });
+    expect(render()).toContain("姿を切り替えられません");
+    expect(render()).toContain("切替先　アオイ / 春服");
+    expect(render()).toContain("表示中　アオイ / 夏服");
+    expect(render()).not.toContain("未保存");
+    dispose();
   });
 });

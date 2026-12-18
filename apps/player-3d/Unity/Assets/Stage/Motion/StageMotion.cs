@@ -17,6 +17,7 @@ namespace RiggingLab.Stage3D.Motion
         HairDriver hair;
         TieDriver tie;
         long revision;
+        bool motionMirror;
         float waited, observationAge;
 
 #if STAGE_MOTION_REPLAY
@@ -77,8 +78,17 @@ namespace RiggingLab.Stage3D.Motion
                 if (body == null)
                 {
                     revision = neutral.Revision;
+                    motionMirror = sample.MotionMirror;
                     body = new BodyDriver(root, bindings, profile.body, neutral);
                     face = new FaceDriver(root, bindings, profile.face, neutral);
+                }
+                else if (motionMirror != sample.MotionMirror)
+                {
+                    // Reorient the filter history once. Keep breathing, speech, eyelids,
+                    // tracking loss and world-space hair/tie inertia continuous.
+                    motionMirror = sample.MotionMirror;
+                    body.ReverseHorizontal();
+                    face.ReverseHorizontal();
                 }
             }
             if (body == null || !(dt > 0) || float.IsInfinity(dt)) return;

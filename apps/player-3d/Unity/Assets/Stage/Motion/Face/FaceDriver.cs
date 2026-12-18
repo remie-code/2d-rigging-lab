@@ -33,12 +33,14 @@ namespace RiggingLab.Stage3D.Motion
             center = (neutral.LeftEyeDeg + neutral.RightEyeDeg) * .5f;
         }
 
+        internal void ReverseHorizontal() => face.ReverseHorizontal();
+
         internal void Apply(StageInputSample sample, bool tracked, float dt, float carry = 0)
         {
             if (tracked)
             {
                 var offset = (sample.LeftEyeDeg + sample.RightEyeDeg) * .5f - center;
-                face.Advance(true, dt + carry, offset.x, offset.y, sample.Weights);
+                face.Advance(true, dt + carry, offset.x, sample.MotionMirror ? -offset.y : offset.y, sample.Weights);
             }
             else face.Advance(false, dt + carry, 0, 0, null);
             portrait.SetBlendShapeWeight(blink, 100 * face.Blink);

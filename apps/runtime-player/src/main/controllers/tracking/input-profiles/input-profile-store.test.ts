@@ -8,6 +8,23 @@ import { createTemporaryDefaultInputProfile } from "./input-profile-defaults";
 import { InputProfileStore } from "./input-profile-store";
 
 describe("InputProfileStore", () => {
+  it.each([false, true])("protects original bytes until a clean reload (partial=%s)", async partial => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tracking-profile-recovery-"));
+    const profileFilePath = path.join(root, "profiles.json");
+    const profile = { ...createTemporaryDefaultInputProfile(), profileId: "saved" };
+    const document = { schemaVersion: "runtime-player-input-profiles-v1", activeProfileId: "saved", profiles: [profile] };
+    const raw = partial ? JSON.stringify({ ...document, profiles: [profile, {}] }) : "{";
+    await writeFile(profileFilePath, raw);
+    const store = new InputProfileStore({ profileFilePath });
+    await expect(store.saveProfile(profile)).rejects.toThrow();
+    await expect(store.setActiveProfileId("saved")).rejects.toThrow();
+    expect(await store.retryRead()).toBeNull();
+    expect(await readFile(profileFilePath, "utf8")).toBe(raw);
+    await writeFile(profileFilePath, JSON.stringify(document));
+    expect(await store.retryRead()).toMatchObject({ state: "loaded" });
+    expect(await store.saveProfile(profile)).toMatchObject({ state: "loaded" });
+  });
+
   it("uses the Runtime Player userData input profile path", async () => {
     const userDataPath = await mkdtemp(
       path.join(os.tmpdir(), "runtime-player-input-profiles-")

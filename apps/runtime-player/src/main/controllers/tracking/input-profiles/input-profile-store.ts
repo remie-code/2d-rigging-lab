@@ -30,6 +30,7 @@ export class InputProfileStore {
   private readonly profileFilePath: string;
   private snapshot: InputProfileStoreSnapshot | null = null;
   private initialRead?: Promise<InputProfileStoreSnapshot>;
+  private retrying = false;
 
   constructor(options: InputProfileStoreOptions) {
     if (options.profileFilePath !== undefined) {
@@ -55,6 +56,24 @@ export class InputProfileStore {
 
   getCachedSnapshot(): InputProfileStoreSnapshot | null {
     return this.snapshot;
+  }
+
+  needsRecovery(): boolean {
+    return this.snapshot !== null &&
+      (this.snapshot.state === "read-failed" || this.snapshot.warningMessages.length > 0);
+  }
+
+  async retryRead(): Promise<InputProfileStoreSnapshot | null> {
+    if (!this.needsRecovery() || this.retrying) return null;
+    this.retrying = true;
+    try {
+      const next = await this.readSnapshot();
+      if (next.state === "read-failed" || next.warningMessages.length) return null;
+      this.snapshot = next;
+      return next;
+    } finally {
+      this.retrying = false;
+    }
   }
 
   async getSnapshot(): Promise<InputProfileStoreSnapshot> {
@@ -168,6 +187,9 @@ export class InputProfileStore {
     document: InputProfileDocument,
     isCurrent: () => boolean
   ): Promise<InputProfileStoreSnapshot> {
+    if (this.needsRecovery()) {
+      throw new Error("入力プロファイルに読み込めない項目があります。ファイルを確認して再取得してください。");
+    }
     await mkdir(path.dirname(this.profileFilePath), { recursive: true });
     const temporary = this.profileFilePath + "." + randomUUID() + ".tmp";
     let installed = false;

@@ -17,6 +17,7 @@ import type {
 } from "../../preload/browser-source-status-contract";
 import type { RuntimePlayerWindowSet } from "../window-management/runtime-player-windows";
 import { registerBrowserSourceBridgeHandlers } from "./browser-source-bridge-handlers";
+import { bindSettingsWindow } from "../window-management/control-ipc";
 
 type IpcHandler = (event?: unknown, ...args: unknown[]) => unknown;
 
@@ -35,11 +36,18 @@ beforeEach(() => {
 describe("registerBrowserSourceBridgeHandlers", () => {
   it("exposes narrow Browser Source status and statusChanged events to Control", () => {
     const windows = createFakeWindows();
+    const settings = createFakeWindows().controlWindow;
+    bindSettingsWindow(windows.controlWindow, settings);
     const listeners = new Set<(status: RuntimePlayerBrowserSourceStatus) => void>();
     const runningStatus = createStatus({
       state: "running",
       port: 49200,
-      browserSourceUrl: "http://127.0.0.1:49200/stage?token=token_fixture"
+      browserSourceUrl: "http://127.0.0.1:49200/stage?token=token_fixture",
+      errorMessage: "http://127.0.0.1:49200/stage?token=token_fixture",
+      latestClientDiagnostic: {
+        event: "window-error", message: "token=token_fixture", line: null, column: null,
+        source: "http://localhost/stage?token=token_fixture", reportedAtIso: "now"
+      }
     });
 
     const registration = registerBrowserSourceBridgeHandlers({
@@ -53,9 +61,17 @@ describe("registerBrowserSourceBridgeHandlers", () => {
       }
     });
 
-    expect(invokeHandler(browserSourceBridgeChannels.getStatus)).toBe(
-      runningStatus
-    );
+    const read = (sender: typeof settings.webContents) =>
+      invokeHandler(browserSourceBridgeChannels.getStatus, { sender, senderFrame: sender.mainFrame });
+    expect(() => read(windows.stageWindow.webContents)).toThrow();
+    expect(JSON.stringify(read(windows.controlWindow.webContents))).not.toContain("token_fixture");
+    expect(read(settings.webContents)).toMatchObject({
+      browserSourceUrl: runningStatus.browserSourceUrl, errorMessage: "[URL]",
+      latestClientDiagnostic: { source: "[URL]", message: "[URL]" }
+    });
+    for (const listener of listeners) listener(runningStatus);
+    expect(JSON.stringify(vi.mocked(windows.controlWindow.webContents.send).mock.calls)).not.toContain("token_fixture");
+    expect(JSON.stringify(vi.mocked(settings.webContents.send).mock.calls)).toContain("token_fixture");
 
     const changedStatus = createStatus({
       connectedClientCount: 1,
@@ -79,7 +95,7 @@ describe("registerBrowserSourceBridgeHandlers", () => {
 function invokeHandler(channel: string, ...args: unknown[]): unknown {
   const handler = handlers.get(channel);
   expect(handler).toBeTypeOf("function");
-  return handler?.({}, ...args);
+  return handler?.(...args);
 }
 
 function createFakeWindows(): RuntimePlayerWindowSet {
@@ -92,6 +108,7 @@ function createFakeWindows(): RuntimePlayerWindowSet {
 function createFakeWindow() {
   return {
     webContents: {
+      mainFrame: {},
       isDestroyed: vi.fn(() => false),
       send: vi.fn()
     },

@@ -12,17 +12,20 @@ import type { CharacterApi } from "../preload/character-bridge-contract";
 import { channelBridgeChannels } from "../preload/channel-bridge-channels";
 import { dynamicsTuningBridgeChannels as tuningIpc } from "../preload/dynamics-tuning-bridge-channels";
 import { inputBridgeChannels } from "../preload/input-bridge-channels";
+import { inputPreferencesBridgeChannels } from "../preload/input-preferences-bridge-channels";
 import { liveParameterBridgeChannels as liveIpc } from "../preload/live-parameter-bridge-channels";
 import { outputBridgeChannels as outputs } from "../preload/output-bridge-channels";
 import { placeholderBridgeChannels } from "../preload/placeholder-bridge-channels";
 import { runtimeExportBridgeChannels as exportsIpc } from "../preload/runtime-export-bridge-channels";
 import { runtimeVariantBridgeChannels } from "../preload/runtime-variant-bridge-channels";
 import { stageViewBridgeChannels } from "../preload/stage-view-bridge-channels";
+import { windowBridgeChannels as windowIpc } from "../preload/window-bridge-channels";
 import { RuntimePlayerBrowserSourceServer } from "./broadcast-source/browser-source-server";
 import { RuntimePlayerBrowserSourceSession } from "./broadcast-source/browser-source-session";
 import { RuntimePlayerBrowserSourceConfigStore } from "./broadcast-source/browser-source-config-store";
-import type { RuntimePlayerControlChannelServerOptions } from "./controllers/autonomous/control-channel/channel-server";
+import type { RuntimePlayerControlChannelServerOptions, RuntimePlayerControlChannelServerState } from "./controllers/autonomous/control-channel/channel-server";
 import { RuntimePlayerControlChannelDiagnosticLog } from "./controllers/autonomous/control-channel/fire-diagnostics";
+import type { IFacialMocapUdpReceiverOptions } from "./controllers/tracking/input-adapters/ifacialmocap/ifacialmocap-udp-receiver";
 import * as dynamics from "./dynamics-tuning-bridge-handlers";
 import { DynamicsTuningProfileStore } from "./dynamics-tuning-profiles/dynamics-tuning-profile-store";
 import {
@@ -59,14 +62,19 @@ const app = Object.assign(new EventEmitter(), {
 const windows: FakeWindow[] = [];
 class FakeWindow extends EventEmitter {
   destroyed = false;
-  webContents = { isDestroyed: () => this.destroyed, mainFrame: {}, send: vi.fn() };
+  webContents = Object.assign(new EventEmitter(), {
+    isDestroyed: () => this.destroyed, mainFrame: {}, send: vi.fn(), setWindowOpenHandler: vi.fn()
+  });
   constructor() {
     super();
     windows.push(this);
   }
   getBounds = () => ({ x: 0, y: 0, width: 600, height: 800 });
   isDestroyed = () => this.destroyed;
-  isMinimized = () => false;
+  minimized = false;
+  isMinimized = () => this.minimized;
+  minimize = vi.fn(() => { this.minimized = true; });
+  restore = vi.fn(() => { this.minimized = false; });
   setIgnoreMouseEvents = vi.fn();
   setAlwaysOnTop = vi.fn();
   setTitle = vi.fn();
@@ -87,6 +95,7 @@ const showErrorBox = vi.fn();
 const showMessageBox = vi.fn();
 const disposeTray = vi.fn();
 vi.mock("electron", () => ({
+  screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 720 } }) },
   get app() { return app; },
   get BrowserWindow() { return FakeWindow; },
   get dialog() { return { showOpenDialog, showErrorBox, showMessageBox }; },
@@ -96,8 +105,24 @@ vi.mock("./window-management/runtime-player-tray-menu", () => ({
   registerRuntimePlayerTrayMenu: () => ({ refresh: vi.fn(), dispose: disposeTray })
 }));
 
-// Observe the model-dependent callbacks passed to the Channel without opening a socket.
+// Both input sources can now start before any renderer has loaded.
+const startReceiver = vi.fn(async (_port?: number) => {});
+const stopReceiver = vi.fn(async () => {});
+vi.mock("./controllers/tracking/input-adapters/ifacialmocap/ifacialmocap-udp-receiver", () => ({
+  IFacialMocapUdpReceiver: class {
+    constructor(readonly options: IFacialMocapUdpReceiverOptions) {}
+    async start() {
+      await startReceiver(this.options.receivePort);
+      this.options.handlers?.onListening?.({
+        address: "127.0.0.1", port: this.options.receivePort!, family: "IPv4"
+      });
+    }
+    stop = stopReceiver;
+  }
+}));
+
 let channel: RuntimePlayerControlChannelServerOptions;
+const openChannel = vi.fn(async () => ({ kind: "open", port: 50001 } as const));
 const closeChannel = vi.fn(async () => {});
 vi.mock("./controllers/autonomous/control-channel/channel-server", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./controllers/autonomous/control-channel/channel-server")>();
@@ -107,15 +132,25 @@ vi.mock("./controllers/autonomous/control-channel/channel-server", async (import
         super(options);
         channel = options;
       }
-      override close = closeChannel;
+      private testState: RuntimePlayerControlChannelServerState = { kind: "closed" };
+      override getState() { return this.testState; }
+      override async open() { return this.testState = await openChannel(); }
+      override async close() {
+        await closeChannel();
+        this.testState = { kind: "closed" };
+      }
     }
   };
 });
 
 function invoke(name: string, ...args: unknown[]) {
+  return invokeFrom(windows[0]!, name, ...args);
+}
+
+function invokeFrom(window: FakeWindow, name: string, ...args: unknown[]) {
   const handler = handlers.get(name);
   if (!handler) throw new Error(`Missing IPC handler: ${name}`);
-  const sender = windows[0]!.webContents;
+  const sender = window.webContents;
   return handler({ sender, senderFrame: sender.mainFrame }, ...args);
 }
 
@@ -181,6 +216,12 @@ function start(...args: string[]) {
   }
 }
 
+async function waitForChannelStartup() {
+  await vi.waitFor(() => {
+    expect(invoke(channelBridgeChannels.getStatus)).toMatchObject({ busy: false });
+  }, { interval: 5 });
+}
+
 async function launch(role: RuntimePlayerHostRole = "autonomousHost") {
   const createManager = vi.spyOn(outputManagement, "createOutputManager");
   const compose = vi.spyOn(composition, "composeRuntimePlayerInputSubsystem");
@@ -195,6 +236,7 @@ async function launch(role: RuntimePlayerHostRole = "autonomousHost") {
   await ready();
   expect(showErrorBox).not.toHaveBeenCalled();
   await (createManager.mock.results[0]!.value as outputManagement.OutputManager).restore();
+  await waitForChannelStartup();
   expect(windows).toHaveLength(2);
   expect(compose).toHaveBeenCalledExactlyOnceWith(role, expect.objectContaining({ userDataPath: slot }));
   return {
@@ -206,11 +248,29 @@ async function launch(role: RuntimePlayerHostRole = "autonomousHost") {
   };
 }
 
-async function openTestExport() {
+async function openSettings() {
+  await invoke(windowIpc.openSettings);
+  const settings = windows[2]!;
+  expect(invokeFrom(settings, windowIpc.getContext)).toMatchObject({ surface: "settings" });
+  return (name: string, ...args: unknown[]) => invokeFrom(settings, name, ...args);
+}
+
+async function openTestExport(invokeSettings: typeof invoke) {
   const directory = path.join(root, "portrait");
   await writeStageExport(directory);
   showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [directory] });
-  expect(await invoke(exportsIpc.openDirectory)).toMatchObject({ result: "loaded" });
+  expect(await invokeSettings(exportsIpc.openDirectory)).toMatchObject({ result: "loaded" });
+}
+
+async function setAutoStart(role: RuntimePlayerHostRole, enabled: boolean) {
+  const slot = path.join(root, "slots", defaultSlotNameForRole(role));
+  const tracking = role === "trackingHost";
+  const folder = tracking ? slot : path.join(slot, "channel");
+  await mkdir(folder, { recursive: true });
+  await writeFile(path.join(folder, tracking ? "input-preferences.json" : "auto-open.json"),
+    JSON.stringify(tracking
+      ? { version: 1, autoReceive: enabled, motionMirror: true, receivePort: 51027, iphoneHost: "" }
+      : { version: 1, enabled }));
 }
 
 async function shutdown() {
@@ -245,10 +305,193 @@ describe("Runtime Player main lifecycle", () => {
     expect(handlers.has(inputBridgeChannels.connect)).toBe(tracking);
     expect(invoke(channelBridgeChannels.getStatus)).toMatchObject({
       available: !tracking,
-      connection: { kind: "closed" }
+      connection: { kind: tracking ? "closed" : "open" }
     });
+    expect(invoke(windowIpc.getContext)).toEqual({
+      surface: "control", capabilities: { tracking, channel: !tracking }
+    });
+    if (tracking) await vi.waitFor(() => expect(startReceiver).toHaveBeenCalledOnce());
+    expect(startReceiver).toHaveBeenCalledTimes(Number(tracking));
+    expect(openChannel).toHaveBeenCalledTimes(Number(!tracking));
     app.emit("activate");
     expect(windows[0]!.focus).toHaveBeenCalledOnce();
+    await shutdown();
+  });
+
+  it.each(["trackingHost", "autonomousHost"] as const)("honours disabled auto-start on %s", async role => {
+    await setAutoStart(role, false);
+    await launch(role);
+    if (role === "trackingHost") {
+      expect(await invoke(inputPreferencesBridgeChannels.getStatus)).toMatchObject({ preferences: { autoReceive: false } });
+    } else {
+      expect(invoke(channelBridgeChannels.getStatus)).toMatchObject({ autoOpen: false });
+    }
+    await shutdown();
+    expect(startReceiver).not.toHaveBeenCalled();
+    expect(openChannel).not.toHaveBeenCalled();
+  });
+
+  it.each(["trackingHost", "autonomousHost"] as const)("allows retry after %s startup failed and keeps manual stop across reopen", async role => {
+    const tracking = role === "trackingHost";
+    const start = tracking ? startReceiver : openChannel;
+    start.mockRejectedValueOnce(new Error("unavailable"));
+    await setAutoStart(role, true);
+    await launch(role);
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    if (tracking) {
+      expect(startReceiver).toHaveBeenCalledWith(51027);
+      expect(invoke(inputBridgeChannels.getStatus)).toMatchObject({ connectionState: "error" });
+      expect(await invoke(inputBridgeChannels.connect)).toMatchObject({ connectionState: "listening" });
+      await invoke(inputBridgeChannels.disconnect);
+    } else {
+      expect(invoke(channelBridgeChannels.getStatus)).toMatchObject({ error: expect.any(String) });
+      expect(await invoke(channelBridgeChannels.openChannel)).toMatchObject({ result: "ok" });
+      await invoke(channelBridgeChannels.closeChannel);
+    }
+    await invoke(windowIpc.openSettings);
+    windows[2]!.close();
+    await invoke(windowIpc.openSettings);
+    app.emit("activate");
+    expect(start).toHaveBeenCalledTimes(2);
+    await shutdown();
+  });
+
+  it("limits the new settings entry to one live window and blocks navigation and stale calls", async () => {
+    await launch();
+    const control = windows[0]!;
+    const stage = windows[1]!;
+    const open = invoke(windowIpc.openSettings);
+    const again = invoke(windowIpc.openSettings);
+    await Promise.all([open, again]);
+    expect(windows).toHaveLength(3);
+    const settings = windows[2]!;
+    expect(settings.loadFile).toHaveBeenCalledWith(expect.stringContaining(path.join("settings", "index.html")));
+    expect(invokeFrom(settings, windowIpc.getContext)).toMatchObject({ surface: "settings" });
+    expect(() => invokeFrom(stage, windowIpc.close)).toThrow();
+    expect(() => invokeFrom(stage, placeholderBridgeChannels.getStartupStatus)).toThrow();
+    await expect(invokeFrom(settings, windowIpc.openSettings)).rejects.toThrow();
+    await expect(invokeFrom(settings, exportsIpc.restoreLastDirectory, { reason: "startup" })).rejects.toThrow();
+    for (const window of windows) {
+      expect(window.webContents.setWindowOpenHandler.mock.calls[0]![0]()).toEqual({ action: "deny" });
+      for (const name of ["will-navigate", "will-frame-navigate", "will-redirect"]) {
+        const preventDefault = vi.fn();
+        window.webContents.emit(name, { preventDefault });
+        expect(preventDefault).toHaveBeenCalledOnce();
+      }
+    }
+    invokeFrom(settings, windowIpc.minimize);
+    expect(control.minimize).not.toHaveBeenCalled();
+    await invoke(windowIpc.openSettings);
+    expect(settings.restore).toHaveBeenCalledOnce();
+    invokeFrom(settings, windowIpc.close);
+    expect(() => invokeFrom(settings, windowIpc.getContext)).toThrow();
+    expect(stage.destroyed).toBe(false);
+    expect(app.quit).not.toHaveBeenCalled();
+    expect(closeChannel).not.toHaveBeenCalled();
+    await invoke(windowIpc.openSettings);
+    expect(windows).toHaveLength(4);
+    expect(openChannel).toHaveBeenCalledOnce();
+    invoke(windowIpc.close);
+    expect(windows[3]!.destroyed).toBe(true);
+    expect(app.quit).toHaveBeenCalledOnce();
+    await shutdown();
+    expect(handlers.has(windowIpc.openSettings)).toBe(false);
+  });
+
+  it("keeps settings operations and private snapshots out of the compact window", async () => {
+    await setAutoStart("trackingHost", false);
+    await launch("trackingHost");
+    const invokeSettings = await openSettings();
+    for (const request of [
+      () => invoke(outputs.setEnabled, "browser", false),
+      () => invoke(placeholderBridgeChannels.resetStagePosition),
+      () => invoke(stageViewBridgeChannels.centerModel),
+      () => invoke(stageViewBridgeChannels.retryWindowSave),
+      () => invoke(exportsIpc.openDirectory),
+      () => invoke(exportsIpc.getLoadedPayload),
+      () => invoke(exportsIpc.getStatus),
+      () => invoke(runtimeVariantBridgeChannels.getStatus),
+      () => invoke(inputBridgeChannels.connect, { receivePort: 51027 }),
+      () => invoke(inputBridgeChannels.getDiagnostics)
+    ]) {
+      await expect(Promise.resolve().then(request)).rejects.toThrow("このウィンドウでは操作できません");
+    }
+    expect(startReceiver).not.toHaveBeenCalled();
+    expect(showOpenDialog).not.toHaveBeenCalled();
+    expect(invokeSettings(exportsIpc.getStatus)).toBeDefined();
+    expect(invokeSettings(runtimeVariantBridgeChannels.getStatus)).toBeDefined();
+    expect(invokeSettings(placeholderBridgeChannels.resetStagePosition)).toMatchObject({ handled: true });
+    expect(windows[1]!.webContents.send).toHaveBeenCalledWith(stageViewBridgeChannels.resetRequested);
+    await shutdown();
+  });
+
+  it("shares input preference revisions, limits writes to settings and rehydrates a replacement", async () => {
+    await setAutoStart("trackingHost", false);
+    await launch("trackingHost");
+    const control = windows[0]!;
+    const ipc = inputPreferencesBridgeChannels;
+    await invoke(windowIpc.openSettings);
+    const settings = windows[2]!;
+    await expect(invoke(ipc.update, { motionMirror: false })).rejects.toThrow();
+    const saved = await invokeFrom(settings, ipc.update, { motionMirror: false });
+    expect(saved).toMatchObject({ saveState: "saved", preferences: { motionMirror: false } });
+    for (const window of [control, settings]) {
+      expect(window.webContents.send).toHaveBeenCalledWith(ipc.statusChanged, saved);
+    }
+    settings.close();
+    await invoke(windowIpc.openSettings);
+    expect(await invokeFrom(windows[3]!, ipc.getStatus)).toEqual(saved);
+    expect(startReceiver).not.toHaveBeenCalled();
+    await shutdown();
+  });
+
+  it("never shows a settings window whose load completes after shutdown", async () => {
+    await launch();
+    let finish!: () => void;
+    vi.spyOn(windowManagement, "loadRendererEntry").mockReturnValueOnce(
+      new Promise<void>(resolve => { finish = resolve; })
+    );
+    const opening = invoke(windowIpc.openSettings);
+    const settings = windows[2]!;
+    await shutdown();
+    finish();
+    await opening;
+    expect(settings.destroyed).toBe(true);
+    expect(settings.show).not.toHaveBeenCalled();
+    expect(settings.focus).not.toHaveBeenCalled();
+  });
+
+  it("retries failed settings loads without waiting for the old window's closed event", async () => {
+    await launch();
+    vi.spyOn(windowManagement, "loadRendererEntry").mockRejectedValueOnce(new Error("load failed"));
+    const opening = invoke(windowIpc.openSettings);
+    const rejected = windows[2]!;
+    vi.spyOn(rejected, "close").mockImplementationOnce(() => {});
+    await expect(opening).rejects.toThrow("load failed");
+    expect(() => invokeFrom(rejected, windowIpc.getContext)).toThrow();
+    await invoke(windowIpc.openSettings);
+    const replacement = windows[3]!;
+    rejected.close();
+    expect(invokeFrom(replacement, windowIpc.getContext)).toMatchObject({ surface: "settings" });
+    await invoke(windowIpc.openSettings);
+    expect(windows).toHaveLength(4);
+    await shutdown();
+    expect(replacement.destroyed).toBe(true);
+  });
+
+  it("waits for Channel disposal before releasing the Stage lock", async () => {
+    const { lock } = await launch();
+    let finish!: () => void;
+    closeChannel.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    app.emit("before-quit", { preventDefault: vi.fn() });
+    await vi.waitFor(() => expect(closeChannel).toHaveBeenCalledOnce());
+    expect(app.quit).not.toHaveBeenCalled();
+    expect(existsSync(lock)).toBe(true);
+    finish();
+    await vi.waitFor(() => expect(app.quit).toHaveBeenCalledOnce());
+    app.emit("will-quit");
+    expect(closeChannel).toHaveBeenCalledOnce();
+    expect(existsSync(lock)).toBe(false);
   });
 
   it.each([
@@ -260,11 +503,12 @@ describe("Runtime Player main lifecycle", () => {
       browser: { state: "running" }, spout2: { state: "stopped" }
     });
     expect(startSender).not.toHaveBeenCalled();
-    await invoke(outputs.setEnabled, "browser", browser);
-    await invoke(outputs.setEnabled, "spout2", sender);
+    const invokeSettings = await openSettings();
+    await invokeSettings(outputs.setEnabled, "browser", browser);
+    await invokeSettings(outputs.setEnabled, "spout2", sender);
     expect(invoke(outputs.getStatus)).toMatchObject({ spout2: { enabled: sender, state: "stopped" } });
     expect(startSender).not.toHaveBeenCalled();
-    await openTestExport();
+    await openTestExport(invokeSettings);
     const expected = {
       browser: { enabled: browser, state: browser ? "running" : "stopped" },
       spout2: { enabled: sender, state: sender ? "running" : "stopped" },
@@ -298,16 +542,17 @@ describe("Runtime Player main lifecycle", () => {
     vi.mocked(RuntimePlayerBrowserSourceServer.prototype.start)
       .mockRejectedValueOnce(new Error("Browser failed"));
     await launch();
-    await openTestExport();
-    await invoke(outputs.setEnabled, "spout2", true);
+    const invokeSettings = await openSettings();
+    await openTestExport(invokeSettings);
+    await invokeSettings(outputs.setEnabled, "spout2", true);
     expect(invoke(outputs.getStatus)).toMatchObject({
       browser: { state: "error", error: "Browser failed" }, spout2: { state: "running" }
     });
     await invoke(outputs.retry, "browser");
     expect(startSender).toHaveBeenCalledOnce();
-    await invoke(outputs.setEnabled, "spout2", false);
+    await invokeSettings(outputs.setEnabled, "spout2", false);
     startSender.mockRejectedValueOnce(new Error("Sender unavailable"));
-    await invoke(outputs.setEnabled, "spout2", true);
+    await invokeSettings(outputs.setEnabled, "spout2", true);
     expect(invoke(outputs.getStatus)).toMatchObject({
       browser: { state: "running" }, spout2: { state: "error", error: "Sender unavailable" }
     });
@@ -326,9 +571,10 @@ describe("Runtime Player main lifecycle", () => {
     await mkdir(directoryPath);
     vi.spyOn(loader, "loadRuntimeExportDirectory").mockResolvedValueOnce({ directoryPath, payload });
     const { live } = await launch("trackingHost");
-    await invoke(outputs.setEnabled, "browser", false);
+    const invokeSettings = await openSettings();
+    await invokeSettings(outputs.setEnabled, "browser", false);
     showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [directoryPath] });
-    expect(await invoke(exportsIpc.openDirectory)).toMatchObject({ result: "loaded" });
+    expect(await invokeSettings(exportsIpc.openDirectory)).toMatchObject({ result: "loaded" });
     const frame = {
       schemaVersion: "runtime-player-live-parameter-frame-v1" as const,
       runtimeExport: { packageId: "current", packageRevision: 1, loadedAtIso: payload.loadedAtIso },
@@ -336,15 +582,15 @@ describe("Runtime Player main lifecycle", () => {
       parameterValues: { current: 7 }
     };
     live.publishFrame(frame);
-    await invoke(outputs.setEnabled, "spout2", true);
+    await invokeSettings(outputs.setEnabled, "spout2", true);
     expect(sender.getStatus().runtimeExport).toMatchObject({ state: "loaded" });
     expect(senderFrame).toHaveBeenCalledExactlyOnceWith(frame);
     live.publishFrame({ ...frame, sequence: 2 });
     expect(browserFrame).not.toHaveBeenCalled();
-    await invoke(outputs.setEnabled, "browser", true);
+    await invokeSettings(outputs.setEnabled, "browser", true);
     expect(browserFrame).toHaveBeenCalledExactlyOnceWith({ ...frame, sequence: 2 });
     live.publishFrame({ ...frame, sequence: 3 });
-    await invoke(outputs.setEnabled, "spout2", false);
+    await invokeSettings(outputs.setEnabled, "spout2", false);
     live.publishFrame({ ...frame, sequence: 4 });
     expect(senderFrame.mock.calls.map(([value]) => value.sequence)).toEqual([1, 2, 3]);
     expect(browserFrame.mock.calls.map(([value]) => value.sequence)).toEqual([2, 3, 4]);
@@ -362,7 +608,8 @@ describe("Runtime Player main lifecycle", () => {
       .mockResolvedValueOnce({ directoryPath, payload: model("face") });
     const { live } = await launch("trackingHost");
     showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [directoryPath] });
-    expect(await invoke(exportsIpc.openDirectory)).toMatchObject({ result: "loaded" });
+    const invokeSettings = await openSettings();
+    expect(await invokeSettings(exportsIpc.openDirectory)).toMatchObject({ result: "loaded" });
 
     const setClients = (connectedClientCount: number) => {
       const status = invoke(browserSourceBridgeChannels.getStatus) as ReturnType<typeof server.getStatus>;
@@ -377,11 +624,11 @@ describe("Runtime Player main lifecycle", () => {
       parameterValues: { face: 5 }
     };
     live.publishFrame(frame);
-    expect(invoke(liveIpc.getLatestFrame)).toEqual(frame);
     const first = windows[1]!;
+    expect(invokeFrom(first, liveIpc.getLatestFrame)).toEqual(frame);
     first.webContents.send.mockClear();
     setClients(1);
-    expect(invoke(liveIpc.getLatestFrame)).toBeNull();
+    expect(invokeFrom(first, liveIpc.getLatestFrame)).toBeNull();
     expect(first.webContents.send).toHaveBeenCalledWith(liveIpc.cleared);
     expect(first.webContents.send).toHaveBeenCalledWith(stageViewBridgeChannels.applyDisplayViewTransformRequested, null);
     first.close();
@@ -389,7 +636,7 @@ describe("Runtime Player main lifecycle", () => {
     live.publishFrame({ ...frame, sequence: 2 });
     expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ sequence: 2 }));
     await invoke(stageViewBridgeChannels.focusStage);
-    const reopened = windows[2]!;
+    const reopened = windows[3]!;
     expect(reopened.setTitle).toHaveBeenCalledWith(expect.stringContaining("Tracking Host — face"));
     expect(reopened.webContents.send).toHaveBeenCalledWith(runtimeVariantBridgeChannels.statusChanged, expect.anything());
     expect(reopened.webContents.send).not.toHaveBeenCalledWith(liveIpc.frame, expect.anything());
@@ -399,17 +646,18 @@ describe("Runtime Player main lifecycle", () => {
     expect(publish).toHaveBeenLastCalledWith(latest);
     setClients(0);
     await vi.advanceTimersByTimeAsync(1999);
-    expect(invoke(liveIpc.getLatestFrame)).toBeNull();
+    expect(invokeFrom(reopened, liveIpc.getLatestFrame)).toBeNull();
     expect(reopened.webContents.send).not.toHaveBeenCalledWith(liveIpc.frame, expect.anything());
     await vi.advanceTimersByTimeAsync(1);
-    expect(invoke(liveIpc.getLatestFrame)).toEqual(latest);
+    expect(invokeFrom(reopened, liveIpc.getLatestFrame)).toEqual(latest);
     expect(reopened.webContents.send).toHaveBeenCalledWith(liveIpc.frame, latest);
     expect(reopened.webContents.send).toHaveBeenCalledWith(stageViewBridgeChannels.applyDisplayViewTransformRequested, null);
 
     reopened.close();
     await flush.mock.results[1]!.value;
     await invoke(stageViewBridgeChannels.focusStage);
-    expect(windows[3]!.webContents.send).toHaveBeenCalledWith(liveIpc.frame, latest);
+    expect(windows[4]!.webContents.send).toHaveBeenCalledWith(liveIpc.frame, latest);
+    await shutdown();
   });
 
   it("releases the claimed slot if Electron fails to redirect userData", async () => {
@@ -571,8 +819,9 @@ describe("Runtime Player main lifecycle", () => {
       await write(kind, enabled);
     });
     const { lock } = await launch();
-    await openTestExport();
-    const enabling = invoke(outputs.setEnabled, "spout2", true);
+    const invokeSettings = await openSettings();
+    await openTestExport(invokeSettings);
+    const enabling = invokeSettings(outputs.setEnabled, "spout2", true);
     await setImmediate();
     expect(save).toHaveBeenCalledWith("spout2", true);
     const flush = vi.spyOn(RuntimePlayerWindowStateController.prototype, "flush");
@@ -632,6 +881,7 @@ describe("Runtime Player main lifecycle", () => {
     vi.spyOn(windowManagement, "loadRuntimePlayerWindows").mockImplementationOnce(async () => {
       const manager = createManager.mock.results[0]!.value as outputManagement.OutputManager;
       await manager.restore();
+      await waitForChannelStartup();
       throw new Error("renderer unavailable");
     });
     const stop = vi.spyOn(RuntimePlayerBrowserSourceServer.prototype, "stop");
@@ -675,18 +925,19 @@ describe("Runtime Player main lifecycle", () => {
     const frame = vi.spyOn(server, "publishLiveParameterFrame");
     const tuning = vi.spyOn(server, "publishDynamicsTuningProfile");
     const motion = vi.spyOn(server, "publishStageDisplayState");
-    const { input } = await launch();
+    await launch();
     const send = windows[1]!.webContents.send;
     showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ["old"] });
-    const first = invoke(exportsIpc.openDirectory);
+    const invokeSettings = await openSettings();
+    const first = invokeSettings(exportsIpc.openDirectory);
     await loading;
     showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ["fresh"] });
-    const second = invoke(exportsIpc.openDirectory);
+    const second = invokeSettings(exportsIpc.openDirectory);
     await setImmediate();
     motion.mockClear();
     await vi.advanceTimersByTimeAsync(55);
-    expect(invoke(liveIpc.getLatestFrame)).toBeNull();
-    expect(invoke(tuningIpc.getEffectiveProfile)).toBeNull();
+    expect(invokeFrom(windows[1]!, liveIpc.getLatestFrame)).toBeNull();
+    expect(invokeFrom(windows[1]!, tuningIpc.getEffectiveProfile)).toBeNull();
     expect(frame).not.toHaveBeenCalled();
     expect(motion).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalledWith(liveIpc.frame, expect.anything());
@@ -708,7 +959,7 @@ describe("Runtime Player main lifecycle", () => {
     expect(publish.mock.calls.map(([, , profile]) => profile?.exportIdentity.packageId)).toEqual(["fresh"]);
     expect(tuning.mock.calls.some(([profile]) => profile?.exportIdentity.packageId === "old")).toBe(false);
     expect(previewProfiles.map(([, profile]) => profile.exportIdentity.packageId)).toEqual(["fresh"]);
-    await input.disconnect();
+    await shutdown();
   });
 
   it("restores the slot, detaches the old model before loading and leaves no targets on failure", async () => {
@@ -727,7 +978,7 @@ describe("Runtime Player main lifecycle", () => {
         // address the first model during that gap.
         expect(channel.getCurrentSlots?.()).toBeNull();
         expect(channel.getMotionParameters?.()).toBeNull();
-        expect(invoke(exportsIpc.getLoadedPayload)).toBeNull();
+        expect(invokeFrom(windows[1]!, exportsIpc.getLoadedPayload)).toBeNull();
         expect(invoke(browserSourceBridgeChannels.getStatus)).toMatchObject({
           latestFrame: null, runtimeExport: { state: "empty" }
         });
@@ -751,7 +1002,8 @@ describe("Runtime Player main lifecycle", () => {
 
     vi.clearAllMocks();
     showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [second] });
-    const opened = await invoke(exportsIpc.openDirectory);
+    const invokeSettings = await openSettings();
+    const opened = await invokeSettings(exportsIpc.openDirectory);
     expect(opened, JSON.stringify(opened)).toMatchObject({ result: "loaded" });
     expect(load).toHaveBeenCalledWith(second);
     expect(clearInput).toHaveBeenCalledBefore(load);
@@ -764,19 +1016,20 @@ describe("Runtime Player main lifecycle", () => {
 
     vi.clearAllMocks();
     showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [path.join(root, "missing")] });
-    expect(await invoke(exportsIpc.openDirectory)).toMatchObject({ result: "error" });
+    expect(await invokeSettings(exportsIpc.openDirectory)).toMatchObject({ result: "error" });
     expect(clearExport).toHaveBeenCalledExactlyOnceWith();
     expect(invoke(browserSourceBridgeChannels.getStatus)).toMatchObject({
       latestFrame: null, runtimeExport: { state: "empty" }
     });
     expect(publish).not.toHaveBeenCalled();
-    expect(invoke(exportsIpc.getLoadedPayload)).toBeNull();
+    expect(invokeFrom(windows[1]!, exportsIpc.getLoadedPayload)).toBeNull();
     expect(channel.getCurrentSlots?.()).toBeNull();
     expect(channel.getMotionParameters?.()).toBeNull();
     const saved = await new RuntimePlayerStartupStateStore({ userDataPath: userData }).getSnapshot();
     expect(saved.document.lastRuntimeExportDirectory).toBe(first);
     const { list, status } = await invoke(characters.read) as Awaited<ReturnType<CharacterApi["read"]>>;
     expect(list?.models.find(entry => entry.modelId === status.selectedModelId)?.name).toBe("second");
+    await shutdown();
   });
 
   it("reopens a closed preview, but Control close drains input and saves before will-quit releases the slot", async () => {

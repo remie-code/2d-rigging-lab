@@ -247,13 +247,14 @@ function createRoute(
     saving = saving.then(async () => {
       try {
         await settings.save(kind, enabled);
-        if (id === saveId && status.settingsError) update({ settingsError: null });
+        if (id === saveId) update({ saving: false, settingsError: null });
       } catch {
         if (id === saveId) {
-          update({ settingsError: "設定を保存できませんでした。次回起動時に反映されない可能性があります。" });
+          update({ saving: false, settingsError: "設定を保存できませんでした。次回起動時に反映されない可能性があります。" });
         }
       }
     });
+    update({ saving: true });
     return saving;
   }
 

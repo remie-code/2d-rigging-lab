@@ -3,6 +3,7 @@ import { ipcMain, type BrowserWindow } from "electron";
 import { liveParameterBridgeChannels } from "../preload/live-parameter-bridge-channels";
 import type { RuntimePlayerLiveParameterFrame } from "../preload/live-parameter-bridge-contract";
 import type { RuntimePlayerWindowSet } from "./window-management/runtime-player-windows";
+import { isWindowSender } from "./window-management/control-ipc";
 
 export type RuntimePlayerLiveParameterBridgeRegistration = {
   readonly getLatestFrame: () => RuntimePlayerLiveParameterFrame | null;
@@ -32,9 +33,12 @@ export function registerLiveParameterBridgeHandlers(input: {
   let latestFrame: RuntimePlayerLiveParameterFrame | null = null;
   let stageWindowLiveFrameDeliveryEnabled = true;
 
-  ipcMain.handle(liveParameterBridgeChannels.getLatestFrame, () =>
-    stageWindowLiveFrameDeliveryEnabled ? latestFrame : null
-  );
+  ipcMain.handle(liveParameterBridgeChannels.getLatestFrame, event => {
+    if (!isWindowSender(event, input.windows.stageWindow)) {
+      throw new Error("ステージからのみ取得できます。");
+    }
+    return stageWindowLiveFrameDeliveryEnabled ? latestFrame : null;
+  });
 
   return {
     getLatestFrame: () => latestFrame,

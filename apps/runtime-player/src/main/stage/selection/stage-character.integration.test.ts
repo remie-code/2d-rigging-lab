@@ -9,6 +9,7 @@ import { stageViewBridgeChannels } from "../../../preload/stage-view-bridge-chan
 import { RuntimePlayerBrowserSourceConfigStore } from "../../broadcast-source/browser-source-config-store";
 import { createTemporaryDefaultInputProfile } from "../../controllers/tracking/input-profiles/input-profile-defaults";
 import { InputProfileStore } from "../../controllers/tracking/input-profiles/input-profile-store";
+import { PhysiologyProfileStore } from "../../physiology-profiles/physiology-profile-store";
 import { RuntimePlayerStartupStateStore } from "../../startup-state/runtime-player-startup-state-store";
 import {
   createEmptyRuntimePlayerWindowStateDocument,
@@ -74,6 +75,118 @@ async function expectWindowRestored() {
 }
 
 describe("Stage character lifecycle through Control and preview IPC", () => {
+  it("retains the pending edit across a failed profile flush and rejects writes during the exchange", async () => {
+    await writeStageExport(x);
+    await writeStageExport(y, "pkg_y");
+    const stage = await launchStage(root, "autonomousHost");
+    const first = await stage.register(x, "X");
+    const second = await stage.register(y, "Y");
+    await stage.select(first);
+    const { runtimeExport } = await stage.physiology();
+    expect(await stage.gaze(0.9, runtimeExport)).toMatchObject({ result: "ok" });
+    let failure: unknown;
+    const save = vi.spyOn(PhysiologyProfileStore.prototype, "saveProfile").mockImplementationOnce(async () => {
+      try { await stage.gaze(0.1, runtimeExport); } catch (error) { failure = error; }
+      throw new Error("read-only");
+    });
+    expect(await stage.select(second)).toMatchObject({ result: "error", message: expect.stringContaining("保存") });
+    expect(failure).toBeInstanceOf(Error);
+    expect(String(failure)).toContain("切替中");
+    expect((await stage.read()).status.displayedModelId).toBe(first);
+    expect((await stage.physiology()).sections.find(s => s.section === "gaze")?.tones.dwell).toBe(0.9);
+    expect((await stage.retry()).displayedModelId).toBe(second);
+    expect(save).toHaveBeenCalledTimes(2);
+    await stage.select(first);
+    const restored = await stage.physiology();
+    expect(restored.sections.find(s => s.section === "gaze")?.tones.dwell).toBe(0.9);
+    expect(await stage.gaze(0.1, restored.runtimeExport)).toMatchObject({ result: "ok" });
+  });
+
+  it("keeps saved selection and recent history for retry when registry publication fails after stop", async () => {
+    await writeStageExport(x);
+    const stage = await launchStage(root);
+    const modelId = await stage.register(x, "X");
+    await stage.select(modelId);
+    await stage.adjust(view(2));
+    const blocked = path.join(root, "character-registry.json.tmp");
+    await mkdir(blocked);
+    expect(await stage.edit({ action: "removeModel", modelId, stopModelId: modelId, expectedRevision: 1 }))
+      .toMatchObject({ result: "error" });
+    expect(await stage.read()).toMatchObject({
+      list: { models: [{ modelId }] }, status: { savedModelId: modelId, recent: [{ modelId }] }
+    });
+    await rmdir(blocked);
+    expect((await stage.retry()).displayedModelId).toBe(modelId);
+    expect(await stage.view()).toEqual(view(2));
+  });
+  it("retains the registration when saving the slot fails during explicit removal", async () => {
+    await writeStageExport(x);
+    const stage = await launchStage(root);
+    const modelId = await stage.register(x, "X");
+    await stage.select(modelId);
+    const file = path.join(stage.slot, "stage-selection", "runtime-player.json");
+    const original = await readFile(file);
+    await writeFile(file, "{");
+    const request = { action: "removeModel" as const, expectedRevision: 1, modelId, stopModelId: modelId };
+    expect(await stage.edit(request)).toMatchObject({ result: "error" });
+    expect(await stage.read()).toMatchObject({
+      list: { models: [{ modelId }] }, status: { warningMessage: expect.any(String) }
+    });
+    expect(await readFile(file, "utf8")).toBe("{");
+    await writeFile(file, original);
+    expect((await stage.retry()).displayedModelId).toBe(modelId);
+    expect(await stage.edit(request)).toEqual({ result: "saved", id: modelId });
+  });
+  it("checks both Stages before stopping the last displayed character and never resurrects it", async () => {
+    await writeStageExport(x);
+    await writeLegacy(root);
+    const a = await launchStage(root);
+    await a.restore();
+    const b = await launchStage(root, "autonomousHost");
+    const list = (await a.read()).list!;
+    const { characterId, modelId } = list.models[0]!;
+    expect(await b.select(modelId)).toEqual({ result: "loaded" });
+    const remove = { action: "removeCharacter" as const, characterId, expectedRevision: list.revision! };
+    expect(await a.edit({ ...remove, stopModelId: modelId })).toMatchObject({ result: "error" });
+    expect((await a.read()).status.displayedModelId).toBe(modelId);
+    expect((await b.read()).status.displayedModelId).toBe(modelId);
+    await b.quit();
+    expect(await a.edit(remove)).toMatchObject({ result: "error" });
+    expect(await a.edit({ ...remove, stopModelId: modelId })).toEqual({ result: "saved", id: characterId });
+    expect(await a.payload()).toBeNull();
+    expect((await a.read()).status).toMatchObject({ displayedModelId: null, savedModelId: null, recent: [] });
+    await a.quit();
+    for (const role of ["trackingHost", "autonomousHost"] as const) {
+      const next = await launchStage(root, role);
+      await next.restore();
+      await next.retry();
+      expect(await next.read()).toMatchObject({
+        list: { characters: [], models: [] }, status: { selectedModelId: null, displayedModelId: null }
+      });
+      await next.quit();
+    }
+    const explicit = await launchStage(root);
+    expect(await explicit.register(x, "Reopened")).not.toBe(modelId);
+  });
+
+  it("repairs a missing reference while keeping the registration and its framing", async () => {
+    await writeStageExport(x);
+    const stage = await launchStage(root);
+    const modelId = await stage.register(x, "X");
+    await stage.select(modelId);
+    await stage.adjust(view(2));
+    await stage.quit();
+    await rm(x, { recursive: true });
+    await writeStageExport(y, "different");
+    const next = await launchStage(root);
+    await next.restore();
+    const request = { action: "relocate" as const, expectedRevision: 1, modelId };
+    expect(await next.edit(request, y)).toMatchObject({ result: "error" });
+    await writeStageExport(y);
+    expect(await next.edit(request, y)).toEqual({ result: "saved", id: modelId });
+    expect((await next.retry()).displayedModelId).toBe(modelId);
+    expect(await next.view()).toEqual(view(2));
+  });
   it("adopts the old profile, exchanges models, drains the last view on quit and restores by ID", async () => {
     await writeStageExport(x);
     await writeStageExport(y, "pkg_y");

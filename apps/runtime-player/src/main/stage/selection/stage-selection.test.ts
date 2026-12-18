@@ -69,6 +69,90 @@ async function registerY() {
 }
 
 describe("Stage selection and framing", () => {
+  it("reports a committed removal separately from failed slot cleanup and retries only the slot", async () => {
+    const stage = createStageSelection(slot());
+    await stage.initialize();
+    const { modelId } = await registerY();
+    await stage.commitSelection(await stage.resolve(modelId));
+    const original = await readFile(file());
+    await registry.edit({ action: "removeModel", modelId, expectedRevision: 1 });
+    await writeFile(file(), "{");
+    await stage.forget(new Set([modelId]));
+    expect(stage.getStatus().warningMessage).toContain("登録は解除されました");
+    expect(await readFile(file(), "utf8")).toBe("{");
+    await writeFile(file(), original);
+    expect(await stage.retry()).toMatchObject({ selectedModelId: null, warningMessage: null });
+    expect(stage.getRecent()).toEqual([]);
+    expect(await registry.read()).toMatchObject({ revision: 2, models: [] });
+  });
+  it("never pins an unverified legacy view to a manually opened replacement before retry", async () => {
+    await legacy(slot().slotUserDataPath, 3);
+    const stage = createStageSelection(slot());
+    expect((await stage.initialize()).pendingDirectoryPath).toBe(x);
+    await writeExport();
+    const first = await registry.register({ directoryPath: x, packageId: "pkg_x", modelName: "old" });
+    await registry.edit({ action: "removeModel", modelId: first.modelId, expectedRevision: 1 });
+    await writeExport("pkg_replacement");
+    const replacement = await registry.register({ directoryPath: x, packageId: "pkg_replacement", modelName: "new" });
+    const model = await stage.resolve(replacement.modelId);
+    expect(model.transform).toEqual(createResetRuntimePlayerStageViewTransform());
+    await stage.commitSelection(model);
+    expect((await stage.retry()).pendingDirectoryPath).toBeNull();
+    const reopened = createStageSelection(slot());
+    expect((await reopened.initialize()).selectedModelId).toBe(model.modelId);
+    expect((await reopened.resolve(model.modelId)).transform).toEqual(createResetRuntimePlayerStageViewTransform());
+  });
+  it("retains selections and recent outfits while the registry is temporarily missing", async () => {
+    const stage = createStageSelection(slot());
+    await stage.initialize();
+    const model = await registerY();
+    await stage.commitSelection(await stage.resolve(model.modelId));
+    const bytes = await readFile(file());
+    const location = path.join(root, "character-registry.json");
+    await rename(location, location + ".offline");
+    const next = createStageSelection(slot());
+    expect(await next.initialize()).toMatchObject({ selectedModelId: model.modelId, warningMessage: expect.any(String) });
+    expect(await readFile(file())).toEqual(bytes);
+    await rename(location + ".offline", location);
+    expect(await next.retry()).toMatchObject({ selectedModelId: model.modelId, warningMessage: null });
+    expect(next.getRecent()).toEqual([{ characterId: model.characterId, kind: "2d", modelId: model.modelId }]);
+  });
+
+  it("remembers the last attached outfit in each kind after failed writes, switches and restart", async () => {
+    const stage = createStageSelection(slot());
+    await stage.initialize();
+    const first = await registerY();
+    await mkdir(x);
+    const actor = { directoryPath: x, packageId: "pkg_x", characterId: first.characterId };
+    const second = await registry.register({ ...actor, modelName: "dress" });
+    const avatar = await registry.register({ ...actor, kind: "3d", modelName: "avatar" });
+    await stage.commitSelection(await stage.resolve(first.modelId));
+    await rename(file(), file() + ".offline");
+    await expect(stage.commitSelection(await stage.resolve(second.modelId))).rejects.toThrow();
+    await expect(stage.commitSelection(await stage.resolve(avatar.modelId))).rejects.toThrow();
+    await rename(file() + ".offline", file());
+    await stage.retry();
+    const next = createStageSelection(slot());
+    expect((await next.initialize()).selectedModelId).toBe(avatar.modelId);
+    expect(next.getRecent()).toEqual([
+      { characterId: first.characterId, kind: "2d", modelId: second.modelId },
+      { characterId: first.characterId, kind: "3d", modelId: avatar.modelId }
+    ]);
+  });
+
+  it("finishes only the retired pending legacy migration even after the old folder returns", async () => {
+    await legacy(slot().slotUserDataPath, 3);
+    const stage = createStageSelection(slot());
+    expect((await stage.initialize()).pendingDirectoryPath).toBe(x);
+    await writeExport();
+    const current = await registry.register({ directoryPath: x, packageId: "pkg_x", modelName: "old" });
+    await registry.edit({ action: "removeModel", modelId: current.modelId, expectedRevision: 1 });
+    await writeExport("pkg_replacement");
+    expect(await stage.retry()).toMatchObject({ selectedModelId: null, pendingDirectoryPath: null, warningMessage: null });
+    expect((await registry.read()).models).toHaveLength(0);
+    const replacement = await registry.register({ directoryPath: x, packageId: "pkg_replacement", modelName: "new" });
+    expect((await stage.resolve(replacement.modelId)).transform).toEqual(createResetRuntimePlayerStageViewTransform());
+  });
   it("starts without a fabricated model and never applies an orphaned old view", async () => {
     const userDataPath = slot().slotUserDataPath;
     await new RuntimePlayerWindowStateStore({ userDataPath }).saveDocument({
@@ -335,8 +419,8 @@ describe("Stage selection and framing", () => {
       ...slot(),
       registry: {
         ...registry,
-        async register(input) {
-          const model = await registry.register(input);
+        async registerLegacy(input, knownPackage) {
+          const model = await registry.registerLegacy(input, knownPackage);
           await rename(file(), moved);
           return model;
         }

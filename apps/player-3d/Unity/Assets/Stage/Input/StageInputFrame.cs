@@ -36,6 +36,7 @@ namespace RiggingLab.Stage3D.Input
         public long SampleSeq { get; }
         public double ObservedMs { get; }
         public bool Tracked { get; }
+        public bool MotionMirror { get; }
         public Vector3 HeadDeg { get; }
         public Vector3 PositionM { get; }
         public Vector3 LeftEyeDeg { get; }
@@ -45,11 +46,12 @@ namespace RiggingLab.Stage3D.Input
 
         public StageInputSample(long sampleSeq, double observedMs, bool tracked, Vector3 headDeg,
             Vector3 positionM, Vector3 leftEyeDeg, Vector3 rightEyeDeg, IReadOnlyDictionary<string, float> weights,
-            StageInputCalibration calibration)
+            StageInputCalibration calibration, bool motionMirror = false)
         {
             SampleSeq = sampleSeq;
             ObservedMs = observedMs;
             Tracked = tracked;
+            MotionMirror = motionMirror;
             HeadDeg = headDeg;
             PositionM = positionM;
             LeftEyeDeg = leftEyeDeg;

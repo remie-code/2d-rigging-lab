@@ -90,7 +90,7 @@ export function createRuntimePlayerStage(
       try {
         await model?.shutdown();
       } finally {
-        await outputManager?.dispose();
+        await Promise.allSettled([channel?.dispose(), outputManager?.dispose()]);
       }
     }
   });
@@ -136,7 +136,13 @@ export function createRuntimePlayerStage(
     signal.throwIfAborted();
     protectLegacyWindowState = () => selection.getStatus().protectLegacyWindowState;
     windowState = new RuntimePlayerWindowStateController({ store, snapshot, protectLegacyWindowState });
-    stageWindows = createStageWindows({ role, windowState, quitController });
+    stageWindows = createStageWindows({
+      role, windowState, quitController,
+      getCapabilities: () => ({
+        tracking: inputSubsystem?.startAutoReceive !== undefined,
+        channel: inputSubsystem?.getControlChannelOverlayStore() != null
+      })
+    });
     const { windows } = stageWindows;
 
     const browser = createBrowserSourceOutput(new RuntimePlayerBrowserSourceConfigStore({
@@ -199,6 +205,7 @@ export function createRuntimePlayerStage(
       requestStageMotionRepublish: stageOutput.requestStageMotionRepublish,
       physiologyConfigProvider: () => physiologyState.getPhysiologyConfig()
     });
+    void inputSubsystem.startAutoReceive?.();
     const physiologyBridge = registerPhysiologyBridgeHandlers({
       windows,
       physiologyState,
@@ -254,6 +261,7 @@ export function createRuntimePlayerStage(
   function stopDelivery(): void {
     if (signal.aborted) return;
     lifetime.abort();
+    stageWindows?.stopControls();
     outputBridge?.dispose();
     model?.dispose();
     stageOutput?.dispose();
@@ -271,7 +279,7 @@ export function createRuntimePlayerStage(
     dispose(): void {
       stopDelivery();
       stageWindows?.dispose();
-      channel?.dispose();
+      void channel?.dispose();
     }
   };
 }

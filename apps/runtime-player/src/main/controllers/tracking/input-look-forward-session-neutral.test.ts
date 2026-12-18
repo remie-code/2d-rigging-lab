@@ -19,8 +19,23 @@ describe("Look Forward session neutral", () => {
 
     expect(state.captureLookForward()).toEqual({
       result: "unavailable",
-      message: "Look Forward needs a received tracking frame."
+      message: "Look Forward needs a current, valid tracking frame."
     });
+  });
+
+  it("keeps the prior neutral on stale, untracked, incomplete or malformed input", () => {
+    const state = new RuntimePlayerInputSessionState({ nowMs: () => 1000, getLocalIpCandidates: () => [] });
+    const remote = { address: "127.0.0.1", port: 52034 };
+    state.recordReceivedFrame({ rawFrame: "trackingStatus-1|" + sampleFrame, remote });
+    expect(state.captureLookForward().result).toBe("captured");
+    const original = state.getSessionNeutral();
+    expect(state.captureLookForward(2001).result).toBe("unavailable");
+    for (const rawFrame of ["trackingStatus-0|" + sampleFrame, "jawOpen-10|", "bad|" + sampleFrame, ""]) {
+      state.recordReceivedFrame({ rawFrame, remote });
+      expect(state.getCalibrationFrame()).toBeNull();
+      expect(state.captureLookForward().result).toBe("unavailable");
+      expect(state.getSessionNeutral()).toBe(original);
+    }
   });
 
   it("captures latest tracking frame without writing an input profile", async () => {

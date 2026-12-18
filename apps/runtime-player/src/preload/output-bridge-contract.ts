@@ -9,6 +9,7 @@ export interface OutputStatus {
   readonly state: "restoring" | "stopped" | "starting" | "running" | "stopping" | "error";
   readonly error: string | null;
   readonly settingsError: string | null;
+  readonly saving?: boolean;
 }
 
 export interface RuntimePlayerOutputStatus {

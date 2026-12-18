@@ -64,15 +64,18 @@ namespace RiggingLab.Stage3D.Motion
 #endif
         }
 
+        internal void ReverseHorizontal() => pose.ReverseHorizontal();
+
         internal void Apply(StageInputSample sample, bool tracked, float dt, float carry = 0)
         {
             if (tracked)
             {
                 var h = sample.HeadDeg;
                 var p = sample.PositionM - origin;
-                var angles = new Vec(Mathf.DeltaAngle(front.x, h.x), Mathf.DeltaAngle(front.y, h.y),
-                                     Mathf.DeltaAngle(front.z, h.z));
-                pose.Step(true, angles, new Vec(p.x, p.y, p.z), dt, carry);
+                float direction = sample.MotionMirror ? -1 : 1;
+                var angles = new Vec(Mathf.DeltaAngle(front.x, h.x), direction * Mathf.DeltaAngle(front.y, h.y),
+                                     direction * Mathf.DeltaAngle(front.z, h.z));
+                pose.Step(true, angles, new Vec(direction * p.x, p.y, p.z), dt, carry);
             }
             else pose.Step(false, Vec.Zero, Vec.Zero, dt, carry);
             pelvis.position = hipsRest + new Vector3(pose.Shift.X, pose.Shift.Y, pose.Shift.Z);

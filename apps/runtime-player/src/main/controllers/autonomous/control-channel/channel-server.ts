@@ -39,18 +39,16 @@ import {
  * The Control Channel WS server (C4 Domain A). Transport core is duplicated from
  * Browser Source (frame codec / connection / token); the session semantics
  * (server.hello → intent.set request → accepted/rejected reply with `replyTo`
- * correlation → overlay write) and the MANUAL open/close lifecycle are new.
+ * correlation → overlay write) are specific to the Channel.
  *
- * Lifecycle (前例なし — Browser Source auto-starts; this does NOT):
- *  - starts Closed. Never listens until `open()` is called (Channel ページの
- *    Open Channel コマンド, wired by Domain C).
+ * Lifecycle:
+ *  - starts Closed. Stage startup and manual commands share one operation queue.
  *  - `open()`  : start listening (loopback + port fallback). idempotent.
  *  - `close()` : stop listening, disconnect clients, clear overlays.
  *  - state machine: Closed / Open (listening, no client) / Connected (protocol版).
  *
- * On an accepted intent the server writes to the injected overlay store; on client
- * disconnect (or manual close) it releases ALL overlays to the living base over the
- * universal release (切断→全スロット同時release, C5 §2.3 — no immediate snap). Domain B
+ * On an accepted intent the server writes to the injected overlay store. A client
+ * disconnect releases that generation's overlays. Manual close releases all. Domain B
  * reads the store's snapshot into the heart tick; Domain C wires open/close + observes
  * `getState()` / `onStateChanged()`.
  */
@@ -135,6 +133,7 @@ export class RuntimePlayerControlChannelServer {
   readonly #diagnosticSink: RuntimePlayerControlChannelDiagnosticSink;
   readonly #monotonicNowMs: () => number;
   readonly #connections = new Set<ControlChannelWebSocketConnection>();
+  readonly #sockets = new Set<Socket>();
   readonly #stateListeners = new Set<
     RuntimePlayerControlChannelServerStateListener
   >();
@@ -165,6 +164,10 @@ export class RuntimePlayerControlChannelServer {
 
   get token(): string {
     return this.#token;
+  }
+
+  get preferredPort(): number {
+    return this.#port;
   }
 
   getState(): RuntimePlayerControlChannelServerState {
@@ -198,7 +201,19 @@ export class RuntimePlayerControlChannelServer {
       this.#handleHttpRequest(request, response);
     });
     this.#server = server;
+    server.on("connection", socket => {
+      if (this.#server !== server) {
+        socket.destroy();
+        return;
+      }
+      this.#sockets.add(socket);
+      socket.once("close", () => this.#sockets.delete(socket));
+    });
     server.on("upgrade", (request, socket) => {
+      if (this.#server !== server) {
+        socket.destroy();
+        return;
+      }
       this.#handleUpgrade(request, socket as Socket);
     });
 
@@ -225,6 +240,9 @@ export class RuntimePlayerControlChannelServer {
   }
 
   async close(): Promise<void> {
+    const server = this.#server;
+    this.#server = null;
+    this.#listeningPort = null;
     this.#diagnosticSink.record({ event: "server.intentional-close" });
     for (const connection of this.#connections) {
       connection.close();
@@ -236,20 +254,20 @@ export class RuntimePlayerControlChannelServer {
     // so the体 solves smoothly back to呼吸.
     this.#overlayStore.releaseAll(this.#nowMs());
 
-    const server = this.#server;
-    this.#server = null;
-    this.#listeningPort = null;
-
     if (server !== null) {
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => {
-          if (error) {
-            reject(error);
-            return;
-          }
-          resolve();
+      // Allow the close frame to drain. A half-open peer or incomplete HTTP
+      // request must not hold the Stage slot indefinitely during shutdown.
+      const remaining = [...this.#sockets];
+      const grace = setTimeout(() => {
+        for (const socket of remaining) if (!socket.destroyed) socket.destroy();
+      }, 1000);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          server.close(error => error ? reject(error) : resolve());
         });
-      });
+      } finally {
+        clearTimeout(grace);
+      }
     }
 
     this.#setState({ kind: "closed" });

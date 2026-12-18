@@ -1,4 +1,6 @@
-import { ipcMain, type BrowserWindow } from "electron";
+import { assertMotionExport } from "../../../motion-export-guard";
+import { assertControlSender, sendControlEvent } from "../../../window-management/control-ipc";
+import { ipcMain } from "electron";
 
 import { modelMappingBridgeChannels } from "../../../../preload/model-mapping-bridge-channels";
 import type {
@@ -11,6 +13,7 @@ import type { RuntimePlayerBodyFollowState } from "./body-follow-state";
 import type { RuntimePlayerVowelLipsyncState } from "../../../controllers/tracking/vowel-lipsync-estimator";
 import { RuntimePlayerLiveMappingState } from "./live-mapping-state";
 import { createRuntimeParameterFrame } from "./runtime-parameter-frame";
+import { createAutoMappingSlots } from "./runtime-export-auto-mapping";
 import {
   readMappingSlotUpdateRequest,
   readMappingVowelLipsyncUpdateRequest
@@ -34,6 +37,7 @@ export type RegisterModelMappingBridgeHandlersInput = {
   readonly profileSaveDebounceMs?: number;
   readonly liveParameters: RuntimePlayerLiveParameterBridgeRegistration;
   readonly getActiveInputProfile: () => Promise<InputProfile | null>;
+  readonly getMotionMirror?: () => boolean;
   readonly nowMs?: () => number;
 };
 
@@ -43,8 +47,9 @@ export type RuntimePlayerModelMappingBridgeRegistration = {
     payload: RuntimeExportLoadedPayload
   ) => Promise<RuntimePlayerMappingStatus>;
   readonly clearRuntimeExport: () => RuntimePlayerMappingStatus;
+  setProfileWritesBlocked?(blocked: boolean): void;
   readonly flushPendingProfileSave: () => Promise<void>;
-  readonly publishLatestParameterFrame: () => Promise<void>;
+  readonly publishLatestParameterFrame: (mirrorChange?: boolean) => Promise<void>;
   readonly clearLiveParameterFrame: () => void;
 };
 
@@ -56,13 +61,24 @@ export function registerModelMappingBridgeHandlers(
   let frameRequest = 0;
   let modelRequest = 0;
   let automaticallyCleared = false;
+  let previous: { isCurrent: () => boolean; values: ReturnType<typeof createRuntimeParameterFrame>["parameterValues"] } | undefined;
+  let writesBlocked = false;
+  function assertWrite(expected: unknown) {
+    if (writesBlocked) throw new Error("モデル切替中は変更できません。");
+    const status = input.mappingState.getStatus();
+    assertMotionExport(expected, status.runtimeExport);
+    if (status.profileStatus.kind === "load-warning") {
+      throw new Error("保存設定を読み込めなかったため変更できません。");
+    }
+  }
+
   let profileSaveController: ModelMappingProfileSaveController | null = null;
 
   const publishStatus = (): void => {
-    sendToControlWindow(
+    sendControlEvent(
       input.windows.controlWindow,
       modelMappingBridgeChannels.statusChanged,
-      input.mappingState.getStatus()
+      input.mappingState.getStatus(), "settings"
     );
   };
   if (input.profileStore !== undefined) {
@@ -86,6 +102,7 @@ export function registerModelMappingBridgeHandlers(
       : await input.profileStore.loadProfile(payload);
 
     if (request !== modelRequest) return input.mappingState.getStatus();
+    previous = undefined;
     ++frameRequest;
     automaticallyCleared = false;
     return input.mappingState.setRuntimeExportPayload(
@@ -95,6 +112,7 @@ export function registerModelMappingBridgeHandlers(
   }
 
   function clearRuntimeExport(): RuntimePlayerMappingStatus {
+    previous = undefined;
     ++modelRequest;
     ++frameRequest;
     automaticallyCleared = false;
@@ -102,18 +120,20 @@ export function registerModelMappingBridgeHandlers(
   }
 
   async function flushPendingProfileSave(): Promise<void> {
-    await profileSaveController?.flush();
+    const result = await profileSaveController?.flush();
+    if (result?.result === "failed") throw new Error(result.message);
   }
 
   // Clearing redraws the Stage synchronously. While input is unavailable,
   // send that transition once but keep checking every new observation.
   function clearMissingFrame(): void {
+    previous = undefined;
     if (automaticallyCleared) return;
     input.liveParameters.clear();
     automaticallyCleared = true;
   }
 
-  async function publishLatestParameterFrame(): Promise<void> {
+  async function publishLatestParameterFrame(mirrorChange = false): Promise<void> {
     const request = ++frameRequest;
     const runtimeExportPayload = input.mappingState.getRuntimeExportPayload();
     const observation = captureTrackingObservation(input.inputState);
@@ -141,6 +161,8 @@ export function registerModelMappingBridgeHandlers(
     const frame = createRuntimeParameterFrame({
       runtimeExportPayload,
       ...observation.withProfile(inputProfile),
+      motionMirror: input.getMotionMirror?.() ?? true,
+      ...(mirrorChange && previous?.isCurrent() ? { reuseUnchangedValues: previous.values } : {}),
       slots: input.mappingState.getSlots(),
       sequence: ++liveFrameSequence,
       producedAtMs: nowMs(),
@@ -155,9 +177,11 @@ export function registerModelMappingBridgeHandlers(
 
     automaticallyCleared = false;
     input.liveParameters.publishFrame(frame);
+    previous = { isCurrent: observation.isCurrent, values: frame.parameterValues };
   }
 
   function clearLiveParameterFrame(): void {
+    previous = undefined;
     ++frameRequest;
     automaticallyCleared = false;
     input.liveParameters.clear();
@@ -168,10 +192,10 @@ export function registerModelMappingBridgeHandlers(
     message: string
   ): Promise<RuntimePlayerMappingActionResult> {
     const status = input.mappingState.getStatus();
-    sendToControlWindow(
+    sendControlEvent(
       input.windows.controlWindow,
       modelMappingBridgeChannels.statusChanged,
-      status
+      status, "settings"
     );
     await publishLatestParameterFrame();
 
@@ -182,10 +206,13 @@ export function registerModelMappingBridgeHandlers(
     };
   }
 
-  ipcMain.handle(modelMappingBridgeChannels.getStatus, () =>
-    input.mappingState.getStatus()
-  );
-  ipcMain.handle(modelMappingBridgeChannels.regenerateAutoMapping, async () => {
+  ipcMain.handle(modelMappingBridgeChannels.getStatus, event => {
+    assertControlSender(event, input.windows.controlWindow, "settings");
+    return input.mappingState.getStatus();
+  });
+  ipcMain.handle(modelMappingBridgeChannels.regenerateAutoMapping, async (event, expected: unknown) => {
+    assertControlSender(event, input.windows.controlWindow, "settings");
+    assertWrite(expected);
     const status = input.mappingState.regenerateAutoMapping();
 
     if (status === null) {
@@ -200,7 +227,9 @@ export function registerModelMappingBridgeHandlers(
 
     return publishActionResult("ok", "Auto Mapping regenerated.");
   });
-  ipcMain.handle(modelMappingBridgeChannels.resetToAutoMap, async () => {
+  ipcMain.handle(modelMappingBridgeChannels.resetToAutoMap, async (event, expected: unknown) => {
+    assertControlSender(event, input.windows.controlWindow, "settings");
+    assertWrite(expected);
     const status = input.mappingState.regenerateAutoMapping();
 
     if (status === null) {
@@ -223,7 +252,9 @@ export function registerModelMappingBridgeHandlers(
 
     return publishActionResult("ok", "Reset to Auto Map saved.");
   });
-  ipcMain.handle(modelMappingBridgeChannels.retryProfileSave, async () => {
+  ipcMain.handle(modelMappingBridgeChannels.retryProfileSave, async (event, expected: unknown) => {
+    assertControlSender(event, input.windows.controlWindow, "settings");
+    assertWrite(expected);
     const saveOutcome = await profileSaveController?.saveNow();
 
     if (saveOutcome === undefined || saveOutcome.result === "unavailable") {
@@ -241,10 +272,19 @@ export function registerModelMappingBridgeHandlers(
   });
   ipcMain.handle(
     modelMappingBridgeChannels.updateSlot,
-    async (_event, request: unknown) => {
+    async (event, request: unknown, expected: unknown) => {
+      assertControlSender(event, input.windows.controlWindow, "settings");
+      assertWrite(expected);
       try {
         const command = readMappingSlotUpdateRequest(request);
-        input.mappingState.updateSlot(command);
+        if (request && typeof request === "object" && "reset" in request && request.reset === true) {
+          const payload = input.mappingState.getRuntimeExportPayload();
+          const initial = payload && createAutoMappingSlots(payload).find(slot => slot.slotId === command.slotId);
+          if (!initial) return publishActionResult("unavailable", "割り当てが見つかりません。");
+          input.mappingState.updateSlot(initial);
+        } else {
+          input.mappingState.updateSlot(command);
+        }
         input.bodyFollowState?.reset();
         profileSaveController?.scheduleSave();
       } catch (error) {
@@ -256,7 +296,9 @@ export function registerModelMappingBridgeHandlers(
   );
   ipcMain.handle(
     modelMappingBridgeChannels.setVowelLipsyncEnabled,
-    async (_event, request: unknown) => {
+    async (event, request: unknown, expected: unknown) => {
+      assertControlSender(event, input.windows.controlWindow, "settings");
+      assertWrite(expected);
       try {
         const command = readMappingVowelLipsyncUpdateRequest(request);
 
@@ -282,22 +324,11 @@ export function registerModelMappingBridgeHandlers(
     publishStatus,
     setRuntimeExportPayload,
     clearRuntimeExport,
+    setProfileWritesBlocked(blocked) { writesBlocked = blocked; },
     flushPendingProfileSave,
     publishLatestParameterFrame,
     clearLiveParameterFrame
   };
-}
-
-function sendToControlWindow(
-  window: BrowserWindow,
-  channel: string,
-  payload: RuntimePlayerMappingStatus
-): void {
-  if (window.isDestroyed() || window.webContents.isDestroyed()) {
-    return;
-  }
-
-  window.webContents.send(channel, payload);
 }
 
 function toErrorMessage(error: unknown): string {

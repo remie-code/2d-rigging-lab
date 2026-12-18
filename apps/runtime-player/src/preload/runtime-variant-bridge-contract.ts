@@ -43,6 +43,7 @@ export type RuntimePlayerVariantControlGroup = {
 };
 
 export type RuntimePlayerVariantControllerStatus = {
+  readonly generation?: number;
   readonly schemaVersion: typeof runtimePlayerVariantControllerStatusSchemaVersion;
   readonly state: RuntimePlayerVariantControllerState;
   readonly statusLabel: string;
@@ -75,12 +76,12 @@ export type RuntimePlayerVariantActionResult = {
 export type RuntimePlayerVariantControllerApi = {
   readonly getStatus: () => Promise<RuntimePlayerVariantControllerStatus>;
   readonly selectSingle: (
-    request: RuntimePlayerVariantSingleSelectRequest
+    request: RuntimePlayerVariantSingleSelectRequest & { generation: number }
   ) => Promise<RuntimePlayerVariantActionResult>;
   readonly toggleMulti: (
-    request: RuntimePlayerVariantMultiToggleRequest
+    request: RuntimePlayerVariantMultiToggleRequest & { generation: number }
   ) => Promise<RuntimePlayerVariantActionResult>;
-  readonly resetToDefault: () => Promise<RuntimePlayerVariantActionResult>;
+  readonly resetToDefault: (request: { generation: number }) => Promise<RuntimePlayerVariantActionResult>;
   readonly onStatusChanged: (
     callback: (status: RuntimePlayerVariantControllerStatus) => void
   ) => () => void;

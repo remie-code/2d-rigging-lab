@@ -96,6 +96,16 @@ export class RuntimePlayerInputSessionState {
     return this.sessionNeutral;
   }
 
+  getCalibrationFrame(nowMs = this.nowMs()): TrackingFrame | null {
+    const frame = this.latestTrackingFrame;
+    if (this.getConnectionState(nowMs) !== "receiving" || !frame?.head.rotationEulerDeg ||
+        frame.debug?.malformedSegmentCount || (frame.blendshapes.trackingStatus !== undefined &&
+          frame.blendshapes.trackingStatus !== 0.01)) return null;
+    // The 2D adapter scales every numeric blendshape by 1/100, including
+    // trackingStatus-1. Older senders omit this field altogether.
+    return frame;
+  }
+
   captureLookForward(
     nowMs = this.nowMs()
   ):
@@ -107,15 +117,16 @@ export class RuntimePlayerInputSessionState {
         readonly result: "unavailable";
         readonly message: string;
       } {
-    if (this.latestTrackingFrame === undefined) {
+    const frame = this.getCalibrationFrame(nowMs);
+    if (frame === null) {
       return {
         result: "unavailable",
-        message: "Look Forward needs a received tracking frame."
+        message: "Look Forward needs a current, valid tracking frame."
       };
     }
 
     const neutral = createSessionNeutralSnapshot(
-      this.latestTrackingFrame,
+      frame,
       nowMs
     );
     this.sessionNeutral = neutral;
@@ -205,7 +216,11 @@ export class RuntimePlayerInputSessionState {
     return this.getStatus(nowMs);
   }
 
-  setError(errorMessage: string, nowMs = this.nowMs()): RuntimePlayerInputStatus {
+  setError(errorMessage: string, nowMs = this.nowMs(), config?: RuntimePlayerInputSessionConfig): RuntimePlayerInputStatus {
+    if (config) {
+      this.receivePort = config.receivePort;
+      this.iphoneHost = config.iphoneHost;
+    }
     this.connectionState = "error";
     this.errorMessage = errorMessage;
     this.diagnostics = {

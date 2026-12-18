@@ -366,14 +366,10 @@ export class RuntimePlayerPhysiologyState {
     }
 
     if (loadResult.state === "read-failed" || loadResult.profile === null) {
-      // Stale / unreadable (裁定4: schemaVersion reject or fingerprint mismatch).
-      // The knobs fall back to the universal defaults; nothing is silently applied.
+      // A wholly unreadable profile (including a newer schema) is protected.
+      // Reserve "stale" for a restored profile with recoverable warnings.
       this.profileStatus = createProfileStatus(
-        loadResult.warningMessages.some((message) =>
-          message.includes("schema version")
-        )
-          ? "stale"
-          : "load-warning",
+        "load-warning",
         "Profile ignored; using universal physiology",
         loadResult.warningMessages
       );

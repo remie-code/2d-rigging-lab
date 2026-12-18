@@ -1,0 +1,54 @@
+.tracking-page .settings-section > h2 {
+  font-size: 16px;
+  color: var(--player-muted);
+  border-bottom: 1px solid var(--player-line);
+  padding-bottom: 6px;
+  margin-bottom: 0;
+}
+.tracking-page .settings-row { border-bottom: 0; }
+.tracking-page .settings-row > .player-button { flex: none; }
+.tracking-page .settings-row > span > .settings-note { display: block; }
+.tracking-actions, .tracking-readiness, .tracking-dialog header, .tracking-dialog footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.tracking-readiness { gap: 6px; font-size: 14px; color: var(--player-muted); }
+.tracking-readiness svg { color: var(--player-mint); }
+.tracking-page select, .tracking-dialog input {
+  height: 36px;
+  border: 1px solid var(--player-line);
+  border-radius: 7px;
+  padding-inline: 10px;
+  background: var(--player-panel);
+  color: var(--player-text);
+  width: min(52%, 280px);
+}
+.tracking-page select { text-overflow: ellipsis; }
+.tracking-page [role=alert], .tracking-dialog [role=alert] { color: var(--player-error); }
+.tracking-dialog {
+  color: var(--player-text);
+  background: var(--player-bg);
+  width: min(540px, 92vw);
+  max-height: 88vh;
+  overflow: auto;
+  margin: auto;
+  padding: 20px 24px;
+  border-radius: 14px;
+  border: 1px solid var(--player-line);
+  overflow-wrap: anywhere;
+}
+.tracking-dialog::backdrop { background: #0009; }
+.tracking-dialog h2, .tracking-dialog h3 { font-size: 20px; font-weight: 600; }
+.tracking-dialog header { justify-content: space-between; margin-bottom: 10px; }
+.tracking-dialog footer { justify-content: flex-end; margin-top: 18px; }
+.tracking-dialog progress { width: 100%; accent-color: var(--player-mint); }
+.tracking-dialog dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 20px; }
+.tracking-dialog dt { color: var(--player-muted); }
+.tracking-dialog dd { text-align: right; user-select: text; }
+.tracking-dialog summary { cursor: pointer; }
+.tracking-dialog > .tracking-actions, .tracking-dialog p, .tracking-dialog details { margin-block: 12px; }
+@media (max-height: 600px) {
+  .tracking-page .settings-section + .settings-section { margin-top: 10px; }
+  .tracking-page .settings-row { min-height: 44px; padding-block: 4px; }
+}

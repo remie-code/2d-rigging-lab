@@ -273,6 +273,7 @@ export class InputProfileCalibrationSession {
     if (frame === null) {
       this.updatePrompt(prompt.key, {
         status: "needs-more",
+        rejection: "missing-frame",
         message: "No tracking frame is available."
       });
 
@@ -290,6 +291,7 @@ export class InputProfileCalibrationSession {
       this.range = createInitialRange(values);
       this.updatePrompt(prompt.key, {
         status: "ok",
+        rejection: undefined,
         sampleCount: 1,
         message: "Forward neutral recorded."
       });
@@ -304,6 +306,7 @@ export class InputProfileCalibrationSession {
     if (this.neutral === null || this.range === null) {
       this.updatePrompt(prompt.key, {
         status: "needs-more",
+        rejection: "missing-neutral",
         message: "Record look forward before this prompt."
       });
 
@@ -327,6 +330,8 @@ export class InputProfileCalibrationSession {
     if (!evaluation.accepted) {
       this.updatePrompt(prompt.key, {
         status: "needs-more",
+        rejection: prompt.key.startsWith("head-position-") && (!values.headPositionRaw || !this.neutral.headPositionRaw)
+          ? "missing-position" : "insufficient-movement",
         message: evaluation.message
       });
 
@@ -347,6 +352,7 @@ export class InputProfileCalibrationSession {
     this.recordLearnedSign(prompt.key, evaluation.learnedSign);
     this.updatePrompt(prompt.key, {
       status: complete ? "ok" : "needs-more",
+      rejection: undefined,
       sampleCount: nextSampleCount,
       stableDirection: evaluation.direction,
       message: complete
@@ -376,6 +382,7 @@ export class InputProfileCalibrationSession {
 
     this.updatePrompt(prompt.key, {
       status: complete ? "ok" : "needs-more",
+      rejection: undefined,
       sampleCount: window.length,
       message: complete
         ? "Vowel window captured."
@@ -1108,6 +1115,7 @@ function toPromptSnapshot(
 ): RuntimePlayerInputCalibrationPromptSnapshot {
   return {
     key: prompt.key,
+    ...(prompt.rejection && { rejection: prompt.rejection }),
     label: prompt.label,
     status: prompt.status,
     sampleCount: prompt.sampleCount,

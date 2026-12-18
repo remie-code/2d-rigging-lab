@@ -23,6 +23,7 @@ import type {
   RuntimeExportRestoreLastDirectoryResult,
   RuntimeExportSummary
 } from "../../preload/runtime-export-bridge-contract";
+import { bindSettingsWindow } from "../window-management/control-ipc";
 import type { RuntimePlayerWindowSet } from "../window-management/runtime-player-windows";
 import { RuntimeExportLoaderError } from "./runtime-export-errors";
 import { registerRuntimeExportBridgeHandlers } from "./runtime-export-bridge-handlers";
@@ -56,6 +57,58 @@ function targets(savedPath: string | null = null) {
 }
 
 describe("registerRuntimeExportBridgeHandlers startup restore", () => {
+  it("restricts the picker to Settings and rejects a stale picker after window replacement", async () => {
+    const windows = createFakeWindows();
+    registerRuntimeExportBridgeHandlers({ windows, ...targets() });
+    const picker = handlers.get(runtimeExportBridgeChannels.openDirectory)!;
+    await expect(picker({ sender, senderFrame: sender.mainFrame })).rejects.toThrow("このウィンドウ");
+    expect(electronMocks.showOpenDialog).not.toHaveBeenCalled();
+    electronMocks.showOpenDialog.mockImplementationOnce(async () => {
+      bindSettingsWindow(windows.controlWindow, createFakeWindow() as unknown as RuntimePlayerWindowSet["controlWindow"]);
+      return { canceled: false, filePaths: ["late"] };
+    });
+    await expect(invokeHandler(runtimeExportBridgeChannels.openDirectory)).rejects.toThrow("このウィンドウ");
+    expect(() => invokeHandler(runtimeExportBridgeChannels.getLoadedPayload)).toThrow();
+    expect(() => invokeHandler(runtimeExportBridgeChannels.getStatus)).toThrow();
+  });
+
+  it("discards a dialog completed during confirmed stop without publishing a loading state", async () => {
+    const use = { release: vi.fn() };
+    const onRequest = vi.fn();
+    let finish!: () => void;
+    const waiting = new Promise<void>(resolve => { finish = resolve; });
+    const session = registerRuntimeExportBridgeHandlers({
+      windows: createFakeWindows(), ...targets("active"), onRequest, onStop: () => waiting,
+      acquireUse: async () => use,
+      loadDirectory: async directoryPath => ({ directoryPath, payload: createLoadedPayload(directoryPath) })
+    });
+    await session.restore("startup-restore");
+    onRequest.mockClear();
+    let choose!: () => void;
+    electronMocks.showOpenDialog.mockImplementationOnce(() =>
+      new Promise(resolve => { choose = () => resolve({ canceled: false, filePaths: ["late"] }); }));
+    const late = invokeHandler(runtimeExportBridgeChannels.openDirectory);
+    const stopping = session.stop(use);
+    await setImmediate();
+    choose();
+    expect(await late).toEqual({ result: "superseded" });
+    finish();
+    await stopping;
+    expect(onRequest).not.toHaveBeenCalled();
+    expect(session.getStatus().status).toBe("empty");
+  });
+  it("allows only the current Stage main frame to recover the payload after recreation", () => {
+    const windows = createFakeWindows();
+    registerRuntimeExportBridgeHandlers({ windows, ...targets() });
+    const payload = handlers.get(runtimeExportBridgeChannels.getLoadedPayload)!;
+    const previous = windows.stageWindow.webContents;
+    const from = (sender: typeof previous) => payload({ sender, senderFrame: sender.mainFrame });
+    expect(from(previous)).toBeNull();
+    Object.assign(windows, { stageWindow: createFakeWindow() });
+    expect(() => from(previous)).toThrow();
+    expect(from(windows.stageWindow.webContents)).toBeNull();
+    expect(() => payload({ sender: windows.stageWindow.webContents, senderFrame: {} })).toThrow();
+  });
   it.each(["loaded", "error"])("ignores a late restore (%s) after a manual open", async (outcome) => {
     const windows = createFakeWindows();
     const selection = targets("old");
@@ -195,7 +248,7 @@ describe("registerRuntimeExportBridgeHandlers startup restore", () => {
     expect(onRuntimeExportLoaded).toHaveBeenCalledWith(payload, expect.any(Function), expect.any(Function));
     expect(selection.save).toHaveBeenCalledWith(savedPath);
     expect(electronMocks.showOpenDialog).not.toHaveBeenCalled();
-    expect(windows.controlWindow.webContents.send).toHaveBeenCalledWith(
+    expect(settings.webContents.send).toHaveBeenCalledWith(
       runtimeExportBridgeChannels.statusChanged,
       expect.objectContaining({
         status: "loading",
@@ -240,7 +293,7 @@ describe("registerRuntimeExportBridgeHandlers startup restore", () => {
       }
     });
     expect(selection.save).not.toHaveBeenCalled();
-    expect(windows.controlWindow.webContents.send).toHaveBeenCalledWith(
+    expect(settings.webContents.send).toHaveBeenCalledWith(
       runtimeExportBridgeChannels.statusChanged,
       expect.objectContaining({
         status: "error",
@@ -284,7 +337,7 @@ describe("registerRuntimeExportBridgeHandlers startup restore", () => {
       }
     });
     expect(selection.save).not.toHaveBeenCalled();
-    expect(windows.controlWindow.webContents.send).toHaveBeenCalledWith(
+    expect(settings.webContents.send).toHaveBeenCalledWith(
       runtimeExportBridgeChannels.statusChanged,
       expect.objectContaining({
         status: "error",
@@ -327,12 +380,20 @@ function invokeHandler<TResult>(
 ): TResult {
   const handler = handlers.get(channel);
   expect(handler).toBeTypeOf("function");
-  return handler?.({}, ...args) as TResult;
+  const source = channel === runtimeExportBridgeChannels.openDirectory ? settings.webContents : sender;
+  return handler?.({ sender: source, senderFrame: source.mainFrame }, ...args) as TResult;
 }
 
+let settings: ReturnType<typeof createFakeWindow>;
+let sender: ReturnType<typeof createFakeWindow>["webContents"];
 function createFakeWindows(): RuntimePlayerWindowSet {
+  const controlWindow = createFakeWindow();
+  sender = controlWindow.webContents;
+  settings = createFakeWindow();
+  bindSettingsWindow(controlWindow as unknown as RuntimePlayerWindowSet["controlWindow"],
+    settings as unknown as RuntimePlayerWindowSet["controlWindow"]);
   return {
-    controlWindow: createFakeWindow() as unknown as RuntimePlayerWindowSet["controlWindow"],
+    controlWindow: controlWindow as unknown as RuntimePlayerWindowSet["controlWindow"],
     stageWindow: createFakeWindow() as unknown as RuntimePlayerWindowSet["stageWindow"]
   };
 }
@@ -340,6 +401,7 @@ function createFakeWindows(): RuntimePlayerWindowSet {
 function createFakeWindow() {
   return {
     webContents: {
+      mainFrame: {},
       isDestroyed: vi.fn(() => false),
       send: vi.fn()
     },

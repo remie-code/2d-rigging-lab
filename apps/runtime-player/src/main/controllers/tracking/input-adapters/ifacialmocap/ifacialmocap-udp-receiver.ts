@@ -45,13 +45,13 @@ export class IFacialMocapUdpReceiver {
   private readonly nowMs: () => number;
   private readonly handlers: IFacialMocapUdpReceiverHandlers;
   private socket: IFacialMocapUdpSocket | null = null;
-  private stopped = true;
+  private cancelStart: (() => void) | undefined;
 
   constructor(options: IFacialMocapUdpReceiverOptions = {}) {
     this.receivePort = options.receivePort ?? IFACIALMOCAP_DEFAULT_UDP_PORT;
     this.iphoneHost = options.iphoneHost;
     this.createUdpSocket =
-      options.createUdpSocket ?? (() => createSocket({ type: "udp4", reuseAddr: true }));
+      options.createUdpSocket ?? (() => createSocket("udp4"));
     this.nowMs = options.nowMs ?? Date.now;
     this.handlers = options.handlers ?? {};
   }
@@ -63,10 +63,9 @@ export class IFacialMocapUdpReceiver {
 
     const socket = this.createUdpSocket();
     this.socket = socket;
-    this.stopped = false;
 
     socket.on("message", (message: Buffer, remoteInfo: RemoteInfo) => {
-      if (this.stopped) {
+      if (this.socket !== socket) {
         return;
       }
 
@@ -76,15 +75,22 @@ export class IFacialMocapUdpReceiver {
       });
     });
     socket.on("error", (error: Error) => {
-      if (this.stopped) {
+      if (this.socket !== socket) {
         return;
       }
 
       this.handlers.onError?.(error);
     });
 
-    await this.bindSocket(socket);
-    await this.sendStartRequestIfConfigured(socket);
+    const cancelled = new Promise<void>(resolve => { this.cancelStart = resolve; });
+    try {
+      await Promise.race([this.bindSocket(socket), cancelled]);
+      if (this.socket === socket) {
+        await Promise.race([this.sendStartRequestIfConfigured(socket), cancelled]);
+      }
+    } finally {
+      if (this.socket === socket) this.cancelStart = undefined;
+    }
   }
 
   async stop(): Promise<void> {
@@ -95,7 +101,8 @@ export class IFacialMocapUdpReceiver {
     }
 
     this.socket = null;
-    this.stopped = true;
+    this.cancelStart?.();
+    this.cancelStart = undefined;
 
     await new Promise<void>((resolve) => {
       try {
@@ -109,6 +116,7 @@ export class IFacialMocapUdpReceiver {
   private async bindSocket(socket: IFacialMocapUdpSocket): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       socket.once("listening", () => {
+        if (this.socket !== socket) return;
         const address = socket.address();
         if (typeof address !== "string") {
           this.handlers.onListening?.(address);
@@ -151,6 +159,7 @@ export class IFacialMocapUdpReceiver {
           target.port,
           target.address,
           (error) => {
+            if (this.socket !== socket) return;
             const sendError = error ?? undefined;
             this.handlers.onStartRequestChanged?.(
               createStartRequestResult({

@@ -5,10 +5,10 @@ import {
 } from "../../preload/runtime-player-bridge-contract";
 
 export const controlWindowDefaultBounds = {
-  width: 1040,
-  height: 760,
-  minWidth: 820,
-  minHeight: 620
+  width: 440,
+  height: 332,
+  minWidth: 440,
+  minHeight: 332
 } as const;
 
 export const stageWindowDefaultBounds = {
@@ -23,16 +23,29 @@ export function createControlWindowOptions(
   restoredBounds?: RuntimePlayerWindowBounds,
   options: {
     readonly title?: string;
+    readonly height?: number;
+    readonly workArea?: RuntimePlayerWindowBounds;
   } = {}
 ): BrowserWindowConstructorOptions {
+  const { workArea, height = controlWindowDefaultBounds.height } = options;
+  const width = controlWindowDefaultBounds.width;
+  const position = restoredBounds && {
+    x: workArea ? Math.max(workArea.x, Math.min(restoredBounds.x, workArea.x + workArea.width - width)) : restoredBounds.x,
+    y: workArea ? Math.max(workArea.y, Math.min(restoredBounds.y, workArea.y + workArea.height - height)) : restoredBounds.y
+  };
   return {
-    ...createRestoredBoundsOptions(
-      controlWindowDefaultBounds,
-      restoredBounds
-    ),
+    ...position,
+    width, height, minWidth: width, minHeight: height,
+    frame: false,
+    // Avoid the invisible Windows resize border shrinking the fixed control viewport.
+    thickFrame: false,
+    useContentSize: true,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
     title: options.title ?? "Runtime Player",
     show: false,
-    backgroundColor: "#101214",
+    backgroundColor: "#14161b",
     webPreferences: {
       preload: preloadFilePath,
       nodeIntegration: false,
@@ -73,7 +86,7 @@ export function createStageWindowOptions(
 }
 
 function createRestoredBoundsOptions(
-  defaults: typeof controlWindowDefaultBounds | typeof stageWindowDefaultBounds,
+  defaults: typeof stageWindowDefaultBounds,
   restoredBounds: RuntimePlayerWindowBounds | undefined
 ): Pick<
   BrowserWindowConstructorOptions,

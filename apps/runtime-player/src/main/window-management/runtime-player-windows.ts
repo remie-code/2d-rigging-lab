@@ -1,4 +1,4 @@
-import { BrowserWindow } from "electron";
+import { BrowserWindow, screen } from "electron";
 
 import {
   createControlWindowOptions,
@@ -45,6 +45,7 @@ export type CreateRuntimePlayerWindowsOptions = {
   readonly windowState?: RuntimePlayerWindowStateDocument;
   readonly getWindowStateDocument?: () => RuntimePlayerWindowStateDocument;
   readonly controlWindowTitle?: string;
+  readonly controlWindowHeight?: number;
   readonly stageWindowTitle?: string;
 };
 
@@ -53,14 +54,13 @@ export function createRuntimePlayerWindows(
 ): RuntimePlayerWindowSetWithLifecycle {
   const controlPreloadFilePath = getControlPreloadFilePath();
   const stagePreloadFilePath = getStagePreloadFilePath();
+  const bounds = options.windowState?.windows.control?.bounds;
   const controlWindow = new BrowserWindow(
-    createControlWindowOptions(
-      controlPreloadFilePath,
-      options.windowState?.windows.control?.bounds,
-      options.controlWindowTitle === undefined
-        ? {}
-        : { title: options.controlWindowTitle }
-    )
+    createControlWindowOptions(controlPreloadFilePath, bounds, {
+      ...(bounds && { workArea: screen.getDisplayMatching(bounds).workArea }),
+      ...(options.controlWindowHeight && { height: options.controlWindowHeight }),
+      ...(options.controlWindowTitle && { title: options.controlWindowTitle })
+    })
   );
   const stageWindowLifecycle = createStageWindowLifecycle({
     stagePreloadFilePath,
@@ -107,10 +107,15 @@ export async function loadRuntimePlayerWindows(
   ]);
 }
 
-async function loadRendererEntry(
+export async function loadRendererEntry(
   window: BrowserWindow,
   entry: RuntimePlayerRendererEntry
 ): Promise<void> {
+  // Only the application may load an entry into a privileged renderer.
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.on("will-navigate", event => event.preventDefault());
+  window.webContents.on("will-frame-navigate", event => event.preventDefault());
+  window.webContents.on("will-redirect", event => event.preventDefault());
   const devUrl = getRendererDevUrl(entry);
 
   if (devUrl) {

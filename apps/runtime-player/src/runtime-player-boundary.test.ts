@@ -9,10 +9,11 @@ import { describe, expect, it } from "vitest";
 const sourceRoot = path.dirname(fileURLToPath(import.meta.url));
 const mainRoot = path.join(sourceRoot, "main");
 const controlRoot = path.join(sourceRoot, "control");
+const settingsRoot = path.join(sourceRoot, "settings");
 const stageRoot = path.join(sourceRoot, "stage");
 const outputsRoot = path.join(sourceRoot, "outputs");
 const twoDRoot = path.join(sourceRoot, "runtimes", "two-d");
-const displayRoots = [controlRoot, stageRoot, outputsRoot];
+const displayRoots = [controlRoot, settingsRoot, stageRoot, outputsRoot];
 const rendererRoots = [...displayRoots, twoDRoot];
 
 describe("Runtime Player process boundaries", () => {
@@ -36,6 +37,7 @@ describe("Runtime Player process boundaries", () => {
     const files = [
       ...collectProductionFiles(path.join(sourceRoot, "shared")),
       ...collectProductionFiles(controlRoot),
+      ...collectProductionFiles(settingsRoot),
       ...stageFiles
     ];
 
@@ -158,6 +160,7 @@ describe("Runtime Player process boundaries", () => {
     expect(importsFrom(rendererRoots, nested, "../../outputs/sender")).toBe(false);
     expect(importsFrom(rendererRoots, nested, "../../../stage/stage-window-app")).toBe(true);
     expect(importsFrom(rendererRoots, nested, "../../../control")).toBe(true);
+    expect(importsFrom(rendererRoots, nested, "../../../settings")).toBe(true);
     expect(importsFrom(rendererRoots, nested, "../../../runtimes/two-d/evaluation")).toBe(true);
     expect(importsFrom(rendererRoots, nested, "../../../outputs/spout2")).toBe(true);
   });

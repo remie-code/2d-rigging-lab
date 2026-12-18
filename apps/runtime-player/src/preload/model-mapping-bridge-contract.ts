@@ -130,14 +130,16 @@ export type RuntimePlayerMappingVowelLipsyncUpdateRequest = {
 
 export type RuntimePlayerModelMappingApi = {
   readonly getStatus: () => Promise<RuntimePlayerMappingStatus>;
-  readonly regenerateAutoMapping: () => Promise<RuntimePlayerMappingActionResult>;
-  readonly resetToAutoMap: () => Promise<RuntimePlayerMappingActionResult>;
-  readonly retryProfileSave: () => Promise<RuntimePlayerMappingActionResult>;
+  readonly regenerateAutoMapping: (expected: RuntimePlayerMappingRuntimeExportRef) => Promise<RuntimePlayerMappingActionResult>;
+  readonly resetToAutoMap: (expected: RuntimePlayerMappingRuntimeExportRef) => Promise<RuntimePlayerMappingActionResult>;
+  readonly retryProfileSave: (expected: RuntimePlayerMappingRuntimeExportRef) => Promise<RuntimePlayerMappingActionResult>;
   readonly updateSlot: (
-    request: RuntimePlayerMappingSlotUpdateRequest
+    request: RuntimePlayerMappingSlotUpdateRequest | { slotId: RuntimePlayerMappingSlotId; reset: true },
+    expected: RuntimePlayerMappingRuntimeExportRef
   ) => Promise<RuntimePlayerMappingActionResult>;
   readonly setVowelLipsyncEnabled: (
-    request: RuntimePlayerMappingVowelLipsyncUpdateRequest
+    request: RuntimePlayerMappingVowelLipsyncUpdateRequest,
+    expected: RuntimePlayerMappingRuntimeExportRef
   ) => Promise<RuntimePlayerMappingActionResult>;
   readonly onStatusChanged: (
     callback: (status: RuntimePlayerMappingStatus) => void

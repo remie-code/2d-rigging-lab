@@ -12,13 +12,14 @@ import {
 } from "../../window-state/window-state-document";
 import {
   createStageFramingStore,
-  type LegacyMigration,
+  type LegacyMigration, type RecentModel,
   type StageFramingDocument
 } from "../framing/stage-framing-store";
 import { readLegacyStageSelection, type LegacySlot } from "./legacy-stage-selection";
 
 export type ResolvedStageModel = Pick<RegisteredModel, "kind" | "modelId" | "directoryPath" | "packageId"> & {
   readonly transform: RuntimePlayerStageViewTransform;
+  readonly characterId?: string;
 };
 
 export type StageSelectionStatus = {
@@ -59,7 +60,7 @@ async function matchesPending(
 }
 
 export function createStageSelection(input: LegacySlot & {
-  readonly registry: Pick<CharacterRegistry, "read" | "register">;
+  readonly registry: Pick<CharacterRegistry, "read" | "registerLegacy">;
   readonly debounceMs?: number;
 }) {
   const store = createStageFramingStore(input.slotUserDataPath);
@@ -73,6 +74,15 @@ export function createStageSelection(input: LegacySlot & {
   // Live edits survive a failed write or a retry of an unreadable file.
   // Keep them keyed by the model that owned the view at edit time.
   const edits = new Map<string, RuntimePlayerStageViewTransform>();
+  const pendingRecent = new Map<string, RecentModel>();
+  function recent(base = saved) {
+    const models = new Map(base?.recent?.map(entry => [JSON.stringify([entry.characterId, entry.kind]), entry]));
+    for (const [key, entry] of pendingRecent) models.set(key, entry);
+    return [...models.values()];
+  }
+  function track({ characterId, modelId, kind }: ResolvedStageModel | RegisteredModel) {
+    if (characterId) pendingRecent.set(JSON.stringify([characterId, kind]), { characterId, modelId, kind });
+  }
   let selected: ResolvedStageModel | null = null;
   // A validated package must never revert to a path-only match on I/O
   // failure. Keep its checkpoint until a slot write actually succeeds.
@@ -106,6 +116,7 @@ export function createStageSelection(input: LegacySlot & {
     const committed = selected;
     const snapshot = {
       ...base,
+      recent: recent(base),
       migration: verifiedPending ?? base.migration,
       selectedModelId: committed?.modelId ?? base.selectedModelId,
       framing: new Map([...base.framing, ...edits])
@@ -115,9 +126,10 @@ export function createStageSelection(input: LegacySlot & {
     const pending = snapshot.migration;
     if (committed && pending.state === "pending" && pending.packageId === null &&
         await matchesPending(pending, committed)) {
-      snapshot.migration = {
-        ...pending, directoryPath: committed.directoryPath, packageId: committed.packageId
-      };
+      const retired = (await input.registry.read()).retired?.some(r => r.kind === "2d" &&
+        (r.directoryPath === pending.directoryPath || r.directoryPath === committed.directoryPath));
+      snapshot.migration = retired ? { state: "complete" } :
+        { ...pending, directoryPath: committed.directoryPath, packageId: committed.packageId };
     }
     if (snapshot.migration.state === "pending" && snapshot.migration.packageId !== null) {
       verifiedPending = snapshot.migration;
@@ -135,12 +147,15 @@ export function createStageSelection(input: LegacySlot & {
     for (const [id, view] of edits) {
       if (snapshot.framing.get(id) === view) edits.delete(id);
     }
+    for (const [key, entry] of pendingRecent) {
+      if (snapshot.recent.includes(entry)) pendingRecent.delete(key);
+    }
     if (selected === committed) selected = null;
     saveWarning = null;
   }
 
-  async function saveEdits(): Promise<void> {
-    if (selected === null && edits.size === 0 && !verifiedPending) return;
+  async function saveEdits(checkpoint = false): Promise<void> {
+    if (!checkpoint && !saveWarning && selected === null && edits.size === 0 && !pendingRecent.size && !verifiedPending) return;
     try {
       if (!saved) throw new Error("Stage selection could not be read.");
       await save(saved);
@@ -152,13 +167,36 @@ export function createStageSelection(input: LegacySlot & {
     }
   }
 
-  function flush(): Promise<void> {
+  function flush(checkpoint = false): Promise<void> {
     clearTimeout(timer);
-    return enqueue(saveEdits);
+    return enqueue(() => saveEdits(checkpoint));
   }
 
   async function migrate(retry: boolean): Promise<void> {
     saved ??= await store.read();
+    if (saved.selectedModelId || saved.recent?.length) {
+      const registry = await input.registry.read();
+      const selectedModel = registry.models.find(m => m.modelId === saved!.selectedModelId);
+      const retired = new Set(registry.retired?.map(m => m.modelId));
+      if (!selectedModel && saved.selectedModelId && !retired.has(saved.selectedModelId)) {
+        throw new Error("Saved model unavailable.");
+      }
+      const valid = saved.recent?.filter(entry => {
+        const found = registry.models.find(m => m.modelId === entry.modelId);
+        if (!found && retired.has(entry.modelId)) return false;
+        if (!found || found.characterId !== entry.characterId || found.kind !== entry.kind) {
+          throw new Error("Saved character or kind changed.");
+        }
+        return true;
+      });
+      if (selectedModel && !saved.recent && !pendingRecent.has(JSON.stringify([selectedModel.characterId, selectedModel.kind]))) {
+        track(selectedModel);
+      }
+      if ((!selectedModel && saved.selectedModelId && registry.retired?.some(r => r.modelId === saved!.selectedModelId))
+          || valid?.length !== saved.recent?.length) {
+        await save({ ...saved, selectedModelId: selectedModel?.modelId ?? null, recent: valid ?? [] });
+      }
+    }
     // Retry a failed checkpoint before looking at the directory again.
     if (verifiedPending) await save(saved);
     if (saved.migration.state === "unread") {
@@ -170,6 +208,14 @@ export function createStageSelection(input: LegacySlot & {
     const pending = saved.migration;
     if (pending.state !== "pending") return;
 
+    const canonical = await realpath(pending.directoryPath).catch(() => pending.directoryPath);
+    const isRetired = (await input.registry.read()).retired?.some(r => r.kind === "2d" &&
+      (r.directoryPath === canonical || r.directoryPath === pending.directoryPath) &&
+      (pending.packageId === null || pending.packageId === r.packageId));
+    if (isRetired) {
+      await save({ ...saved, migration: { state: "complete" } });
+      return;
+    }
     const loaded = await loadRuntimeExportDirectory(pending.directoryPath);
     const { packageId, modelDisplayName } = loaded.payload.summary;
     const directoryPath = await realpath(loaded.directoryPath);
@@ -180,13 +226,19 @@ export function createStageSelection(input: LegacySlot & {
     } else if (pending.packageId !== packageId || pending.directoryPath !== directoryPath) {
       throw new Error("The pending Runtime Export has been replaced.");
     }
-    const model = await input.registry.register({
+    const model = await input.registry.registerLegacy({
       kind: "2d", directoryPath, packageId, modelName: modelDisplayName
-    });
+    }, pending.packageId);
+    if (!model) {
+      await save({ ...saved, migration: { state: "complete" } });
+      return;
+    }
     if (model.kind === "3d") throw new Error("Expected a registered 2D Runtime Export.");
     const framing = new Map(saved.framing);
     if (!framing.has(model.modelId)) framing.set(model.modelId, pending.transform);
+    if (!saved.selectedModelId && !selected && !pendingRecent.has(JSON.stringify([model.characterId, model.kind]))) track(model);
     await save({
+      ...saved,
       selectedModelId: saved.selectedModelId ?? model.modelId,
       framing,
       migration: { state: "complete" }
@@ -213,6 +265,24 @@ export function createStageSelection(input: LegacySlot & {
     initialize: () => initialize(false),
     retry: () => initialize(true),
     getSelectedModelId,
+    getRecent: () => recent(),
+    forget(ids: ReadonlySet<string>) {
+      return enqueue(async () => {
+        if (!saved) throw new Error("Stage selection unavailable.");
+        if (selected && ids.has(selected.modelId)) selected = null;
+        for (const [key, entry] of pendingRecent) if (ids.has(entry.modelId)) pendingRecent.delete(key);
+        const selectedModelId = saved.selectedModelId && ids.has(saved.selectedModelId) ? null : saved.selectedModelId;
+        try {
+          await save({ ...saved, selectedModelId, recent: recent().filter(entry => !ids.has(entry.modelId)) });
+        } catch {
+          // The shared registry already committed. Retry will reconcile the
+          // old on-disk ID with its retirement record, even after a restart.
+          migrationWarning = "登録は解除されましたが、ステージの選択は未保存です。保存先を確認して再試行してください。";
+        } finally {
+          publish();
+        }
+      });
+    },
     getSavedModelId: () => saved?.selectedModelId ?? null,
     getStatus,
     subscribe(listener: () => void) {
@@ -224,10 +294,12 @@ export function createStageSelection(input: LegacySlot & {
       const model = registry.models.find(entry => entry.modelId === modelId);
       if (!model) throw new Error("The selected model is no longer registered.");
       const pending = verifiedPending ?? saved?.migration;
-      const inherited = pending?.state === "pending" && await matchesPending(pending, model)
+      const inherited = pending?.state === "pending" &&
+        !registry.retired?.some(r => r.kind === "2d" && r.directoryPath === model.directoryPath &&
+          (pending.packageId === null || pending.packageId === r.packageId)) && await matchesPending(pending, model)
         ? pending.transform : null;
       return {
-        modelId,
+        modelId, characterId: model.characterId,
         kind: model.kind ?? "2d",
         directoryPath: model.directoryPath,
         packageId: model.packageId,
@@ -239,6 +311,7 @@ export function createStageSelection(input: LegacySlot & {
     // the live selection intact and visible for the next retry.
     commitSelection(model: ResolvedStageModel): Promise<void> {
       selected = model;
+      track(model);
       publish();
       return flush();
     },

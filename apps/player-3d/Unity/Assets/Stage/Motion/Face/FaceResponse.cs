@@ -16,6 +16,7 @@ namespace RiggingLab.Stage3D.Motion
         internal float Yaw { get; private set; }
         internal float Blink { get; private set; }
         internal float EyeSmile { get; private set; }
+        internal void ReverseHorizontal() => Yaw = -Yaw;
         float lost, recovery;
 
         internal FaceResponse(StageFaceProfile profile)

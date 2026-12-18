@@ -1,6 +1,6 @@
 # 同じ配信枠でRemieの2Dと3Dを切り替える全体計画
 
-[Phase 4の通常環境への移行](player-stage-phase4-plan.md)と[切替・再起動の検証](../reviews/player-stage-phase4/_map.md)を終え、本人が動作を確認した。次はPhase 5のUI整理と3Dの動きの左右ミラーリングを議論する。実配信の確認はその後に行う。
+[Phase 5のUI整理と左右反転](player-stage-phase5-plan.md)を[通常版に反映し、本人の実機確認を終えた](../reviews/player-stage-phase5/_map.md)。次はPhase 6で実配信を確認する。
 
 2026-12-18。[利用体験](../../architecture/character-2d-3d-concept.md)・[両Playerの調査](../../research/player-responsibility-comparison.md)・[責務の合意](../../architecture/stage-and-runtime-boundaries.md)に基づく。[Phase 1の実測](../reviews/player-3d-feasibility/_map.md)から、Stageの再構成に先立ちPhase 1.5を開始した。
 
@@ -11,7 +11,7 @@
 | 2　[Stageと既存2Dの再構成](player-stage-phase2-plan.md) | 1 Playerに1 Stage。人物の共有登録、個別の選択・構図、独立して停止できるBrowser Source・Spout2を導入 | 既存の2D、校正、ブラウザソース、Cockpitとの接続、二人の独立運用が保たれる |
 | 3　[3Dの正式な制作・再生経路と配信枠](player-stage-phase3-plan.md) | Unity側の専用Exporterと3D Runtimeを接続し、同じキャラクターに姿を追加できる | 片方だけでも両方でも起動できる。Stageの出力先と配信枠を保って姿を切り替えられる |
 | 4　[通常環境への移行](player-stage-phase4-plan.md) | いつもの起動、選択、校正、OBS受信、終了と再開を配信開始直前まで通す | Remieだけを切り替えてもOBSの再設定が要らず、隣のチャッピーが動き続ける |
-| 5　UI整理と3Dの左右ミラーリング | 普段の操作に必要な情報を見つけやすくし、2Dで使っている動きの左右ミラーリングを3Dでも使えるようにする | 画面構成、反転する動きの範囲、設定の持ち方はこれから議論する |
+| 5　[UI整理と3Dの左右ミラーリング](player-stage-phase5-plan.md) | メインと設定を分離し、人物管理、自動接続、2D・3D共通の左右反転を整える | 普段の準備を小窓で完結し、登録と構図を維持して自然に切り替えられる |
 | 6　実配信 | 整理したUIで二人の実配信を通す | 長時間の実運用での判断基準は別途決める |
 
 Phase 1で判明した問題は、該当する経路に絞って再検証する。たとえば2D送信が不成立なら、3Dの自然さの結論とは分けて出力案を見直す。既存の起動経路やOBSの配信設定を実験で置き換えない。

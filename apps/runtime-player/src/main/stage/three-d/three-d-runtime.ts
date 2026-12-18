@@ -15,6 +15,8 @@ interface Pose {
 
 /** observedMs uses the Stage monotonic clock. The transport adds ageMs at write time. */
 export interface ThreeDInputSample extends Pose {
+  /** Independent of the raw axes and the profile's saved calibration. Omitted means legacy direction. */
+  motionMirror?: boolean;
   sampleSeq: number;
   observedMs: number;
   tracked: boolean;

@@ -39,7 +39,9 @@ describe("registerLiveParameterBridgeHandlers", () => {
     registration.publishFrame(frame, { deliverToStageWindow: false });
 
     expect(registration.getLatestFrame()).toBe(frame);
-    expect(invokeHandler(liveParameterBridgeChannels.getLatestFrame)).toBeNull();
+    expect(invokeHandler(windows.stageWindow)).toBeNull();
+    expect(() => invokeHandler(windows.controlWindow)).toThrow();
+    expect(() => invokeHandler(windows.stageWindow, {})).toThrow();
     expect(windows.stageWindow.webContents.send).not.toHaveBeenCalled();
   });
 
@@ -65,10 +67,10 @@ describe("registerLiveParameterBridgeHandlers", () => {
   });
 });
 
-function invokeHandler(channel: string): unknown {
-  const handler = handlers.get(channel);
+function invokeHandler(window: RuntimePlayerWindowSet["stageWindow"], senderFrame: unknown = window.webContents.mainFrame): unknown {
+  const handler = handlers.get(liveParameterBridgeChannels.getLatestFrame);
   expect(handler).toBeTypeOf("function");
-  return handler?.({});
+  return handler?.({ sender: window.webContents, senderFrame });
 }
 
 function createFakeWindows(): RuntimePlayerWindowSet {
@@ -81,6 +83,7 @@ function createFakeWindows(): RuntimePlayerWindowSet {
 function createFakeWindow() {
   return {
     webContents: {
+      mainFrame: {},
       isDestroyed: vi.fn(() => false),
       send: vi.fn()
     },

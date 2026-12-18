@@ -28,6 +28,11 @@ import type {
 } from "./performance-diagnostics-contract";
 import { installRuntimePlayerBridge } from "./runtime-player-bridge";
 import { stageViewBridgeChannels } from "./stage-view-bridge-channels";
+import { windowBridgeChannels } from "./window-bridge-channels";
+import { inputBridgeChannels } from "./input-bridge-channels";
+import { inputProfileBridgeChannels } from "./input-profile-bridge-channels";
+import { channelBridgeChannels } from "./channel-bridge-channels";
+import { inputPreferencesBridgeChannels } from "./input-preferences-bridge-channels";
 
 describe("installRuntimePlayerBridge stageView", () => {
   beforeEach(() => {
@@ -35,6 +40,43 @@ describe("installRuntimePlayerBridge stageView", () => {
     electronMocks.invoke.mockReset();
     electronMocks.on.mockReset();
     electronMocks.removeListener.mockReset();
+  });
+
+  it("routes window operations without target IDs and preserves saved input defaults", () => {
+    const api = installAndReadRuntimePlayerApi();
+    api.windows.getContext();
+    api.windows.openSettings();
+    api.windows.minimize();
+    api.windows.close();
+    api.input.connect();
+    api.input.connect({ receivePort: 51027 });
+    api.inputPreferences.getStatus();
+    api.channel.setAutoOpen(false);
+    expect(electronMocks.invoke.mock.calls).toEqual([
+      [windowBridgeChannels.getContext], [windowBridgeChannels.openSettings],
+      [windowBridgeChannels.minimize], [windowBridgeChannels.close],
+      [inputBridgeChannels.connect], [inputBridgeChannels.connect, { receivePort: 51027 }],
+      [inputPreferencesBridgeChannels.getStatus], [channelBridgeChannels.setAutoOpen, false]
+    ]);
+  });
+
+  it("forwards the displayed profile and generation for look-forward without changing legacy requests", () => {
+    const api = installAndReadRuntimePlayerApi();
+    const request = { kind: "3d", profileId: "profile", generation: 7 } as const;
+    api.inputProfile.lookForward();
+    api.inputProfile.lookForward(request);
+    expect(electronMocks.invoke.mock.calls).toEqual([
+      [inputProfileBridgeChannels.lookForward], [inputProfileBridgeChannels.lookForward, request]
+    ]);
+  });
+
+  it("returns the current Stage snapshot after retrying the window save", async () => {
+    const api = installAndReadRuntimePlayerApi();
+    const snapshot = { persistence: { status: "saved" } };
+    electronMocks.invoke.mockResolvedValueOnce(snapshot);
+    expect(await api.stageView.retryWindowSave()).toBe(snapshot);
+    expect(stageViewBridgeChannels.retryWindowSave).toBe("runtime-player:stage-view:retry-window-save");
+    expect(electronMocks.invoke.mock.calls).toEqual([[stageViewBridgeChannels.retryWindowSave]]);
   });
 
   it("maps Control stageView invocations to the Stage view IPC channels", () => {
@@ -167,14 +209,15 @@ describe("installRuntimePlayerBridge stageView", () => {
       expect.any(Function)
     );
     const listener = electronMocks.on.mock.calls[0]?.[1] as
-      | ((event: unknown, payload: RuntimePlayerStageRenderMetricsSnapshot) => void)
+      | ((event: unknown, payload: RuntimePlayerStageRenderMetricsSnapshot | null) => void)
       | undefined;
     expect(listener).toBeTypeOf("function");
 
     listener?.({}, payload);
+    listener?.({}, null);
     unsubscribe();
 
-    expect(callback).toHaveBeenCalledWith(payload);
+    expect(callback.mock.calls).toEqual([[payload], [null]]);
     expect(electronMocks.removeListener).toHaveBeenCalledWith(
       stageViewBridgeChannels.renderMetricsChanged,
       listener

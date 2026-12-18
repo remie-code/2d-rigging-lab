@@ -25,6 +25,7 @@ export class RuntimePlayerStageMotionRuntime {
   private runtimeState: RuntimePlayerStageMotionRuntimeState =
     createResetStageMotionRuntimeState();
   private previousFrameTimestampMs: number | null = null;
+  private mirror = true;
 
   reset(): void {
     this.runtimeState = createResetStageMotionRuntimeState();
@@ -35,6 +36,7 @@ export class RuntimePlayerStageMotionRuntime {
     readonly baseTransform: RuntimePlayerStageViewTransform;
     readonly settings: RuntimePlayerStageMotionSettings;
     readonly trackingFrame: TrackingFrame | null;
+    readonly mirror?: boolean;
     readonly inputProfile: InputProfile | null;
     readonly sessionNeutral: RuntimePlayerInputSessionNeutralSnapshot | null;
     /**
@@ -92,10 +94,16 @@ export class RuntimePlayerStageMotionRuntime {
       ? 0
       : Math.max(0, input.trackingFrame.timestampMs -
         this.previousFrameTimestampMs);
+    // Reorient the horizontal filter without disturbing the depth history.
+    const mirror = input.mirror ?? true;
+    if (mirror !== this.mirror) {
+      this.runtimeState = { ...this.runtimeState, smoothedOffsetX: -this.runtimeState.smoothedOffsetX };
+      this.mirror = mirror;
+    }
     const result = composeRuntimePlayerStageMotionTransform({
       baseTransform,
       settings: input.settings,
-      horizontalInput,
+      horizontalInput: mirror || horizontalInput === null ? horizontalInput : -horizontalInput,
       depthInput,
       elapsedMs,
       previousState: this.runtimeState

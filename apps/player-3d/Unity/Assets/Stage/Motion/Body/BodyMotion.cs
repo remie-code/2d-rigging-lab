@@ -32,6 +32,16 @@ namespace RiggingLab.Stage3D.Motion
             Clamp(v.X, low[0], high[0]), Clamp(v.Y, low[1], high[1]), Clamp(v.Z, low[2], high[2]));
         static float Follow(float dt, float seconds) => 1 - (float)Math.Exp(-dt / seconds);
 
+        internal void ReverseHorizontal()
+        {
+            filteredPosition.X = -filteredPosition.X;
+            filteredHead = ReverseAngles(filteredHead);
+            torsoAngles = ReverseAngles(torsoAngles);
+            armAngles = ReverseAngles(armAngles);
+        }
+
+        static Vector3 ReverseAngles(Vector3 angles) => new Vector3(angles.X, -angles.Y, -angles.Z);
+
         internal void Step(bool tracked, Vector3 angles, Vector3 position, float dt, float carry = 0)
         {
             if (dt <= 0) return;

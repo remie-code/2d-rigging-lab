@@ -1,15 +1,12 @@
-import { Check, RotateCw, Undo2 } from "lucide-react";
-import { useState } from "react";
-import type { RuntimePlayerOutputApi, RuntimePlayerOutputStatus } from "../../preload/output-bridge-contract";
+import { ArrowRight } from "lucide-react";
+import type { RuntimePlayerOutputStatus } from "../../preload/output-bridge-contract";
 import { defaultStageFrame, parseStageFrame, type StageFrame } from "../../shared/stage-frame";
-import { ErrorNotice, IconTextButton, StatusPill } from "../control-window-components";
+import { PlayerButton } from "../control-window-components";
 
-const fieldClass = "min-h-10 min-w-0 rounded-md border border-neutral-700 bg-neutral-950 px-2 text-sm text-neutral-100 outline-none focus:border-teal-500";
-const labelClass = "grid min-w-0 gap-1 text-xs font-semibold text-neutral-400";
 const baseWidth = defaultStageFrame.logicalWidth;
 const logicalHeight = defaultStageFrame.logicalHeight;
 const widths = [...Array.from({ length: 16 }, (_, i) => baseWidth + 180 * i), 3840];
-const scales = new Map([[1920, "Full"], [1440, "3/4"], [1280, "2/3"], [960, "1/2"]]);
+const scales = new Map([[1920, "等倍"], [1440, "3/4"], [1280, "2/3"], [960, "1/2"]]);
 
 // Vary one axis of the settings at a time. Never round a fractional output width.
 export function frameForOutput(logicalWidth: number, pixelHeight: number): StageFrame | null {
@@ -22,43 +19,8 @@ function outputSize(frame: StageFrame) {
   return `${frame.pixelWidth} × ${frame.pixelHeight} px`;
 }
 
-function sameFrame(a: StageFrame, b: StageFrame) {
+export function sameFrame(a: StageFrame, b: StageFrame) {
   return a.logicalWidth === b.logicalWidth && a.pixelHeight === b.pixelHeight;
-}
-
-export function StageFrameEditor({ api, status, onStatus }: {
-  readonly api: RuntimePlayerOutputApi;
-  readonly status: RuntimePlayerOutputStatus;
-  readonly onStatus: (next: RuntimePlayerOutputStatus) => void;
-}) {
-  const [draft, setDraft] = useState<StageFrame | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-
-  async function request(frame: StageFrame | null) {
-    setBusy(true);
-    setFailed(false);
-    try {
-      const next = await (frame ? api.setFrame(frame) : api.retryFrame());
-      onStatus(next);
-      // Reloading a repaired file can recover a different frame. Keep pending edits.
-      if (!next.frameError && draft && sameFrame(next.frame, draft)) setDraft(null);
-    } catch {
-      setFailed(true);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return <StageFrameControls
-    status={status} draft={draft} busy={busy} failed={failed}
-    onEdit={(next) => {
-      setDraft(next && !sameFrame(next, status.frame) ? next : null);
-      setFailed(false);
-    }}
-    onApply={() => { if (draft) void request(draft); }}
-    onReload={() => void request(null)}
-  />;
 }
 
 export function StageFrameControls({ status, draft, busy, failed, onEdit, onApply, onReload }: {
@@ -82,68 +44,51 @@ export function StageFrameControls({ status, draft, busy, failed, onEdit, onAppl
     if (next) onEdit(next);
   }
 
-  return (
-    <section aria-label="Stage Frame" className="grid min-w-0 gap-2 rounded-md border border-neutral-800 bg-[#111312] p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold text-neutral-100">Stage Frame</h3>
-        <span role="status" aria-atomic="true">
-          <StatusPill tone={dirty ? "amber" : "neutral"}>
-            {restoring ? "Restoring" : busy ? "Updating" : dirty ? "Unsaved" : outputSize(status.frame)}
-          </StatusPill>
-        </span>
-      </div>
-      <fieldset disabled={locked} className="grid min-w-0 gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr))]">
-        <label className={labelClass}>
-          Extra width per side
-          <select className={fieldClass} value={frame.logicalWidth}
-            onChange={event => select(Number(event.target.value), frame.pixelHeight)}>
-            {widthOptions.map(width => (
-              <option key={width} value={width} disabled={!frameForOutput(width, frame.pixelHeight)}>
-                {`+${(width - baseWidth) / 2} · ${width} × ${logicalHeight}`}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className={labelClass}>
-          Output resolution
-          <select className={fieldClass} value={frame.pixelHeight}
-            onChange={event => select(frame.logicalWidth, Number(event.target.value))}>
-            {heights.map(height => {
-              const option = frameForOutput(frame.logicalWidth, height);
-              return (
-                <option key={height} value={height} disabled={!option}>
-                  {scales.get(height) ?? "Custom"} · {option ? outputSize(option) : "Unavailable"}
-                </option>
-              );
-            })}
-          </select>
-        </label>
-      </fieldset>
-      <p className="text-xs text-neutral-300">
-        Widen both sides to keep the face in frame. Lower resolution keeps the same view.
-        Match the source height in OBS to keep the face the same size.
-      </p>
-      {widths.some(width => !frameForOutput(width, frame.pixelHeight)) && (
-        <p className="text-xs text-amber-200">Choose Full resolution to unlock all widths.</p>
-      )}
-      {dirty && <p role="status" className="text-xs text-neutral-300">
-        Current output {outputSize(status.frame)} → {outputSize(frame)}
-      </p>}
-      {status.frameError && <ErrorNotice title="Stage frame settings" details={[status.frameError]} />}
-      {failed && <ErrorNotice title="Could not confirm the frame settings." details={[]} />}
-      {(status.frameError || failed) && dirty && (
-        <p className="text-xs text-neutral-300">
-          Reload Frame reads the saved settings and keeps your edits in the form.
-        </p>
-      )}
-      <div className="flex flex-wrap gap-2">
-        <IconTextButton icon={Check} label="Apply Frame" variant="primary"
-          disabled={locked || !dirty} onClick={onApply} />
-        {dirty && <IconTextButton icon={Undo2} label="Discard" variant="ghost"
-          disabled={locked} onClick={() => onEdit(null)} />}
-        {(status.frameError || failed) && <IconTextButton icon={RotateCw} label="Reload Frame" variant="secondary"
-          disabled={locked} onClick={onReload} />}
-      </div>
-    </section>
-  );
+  const issue = status.frameError?.replaceAll("Reload Frame", "配信枠を再読込").replaceAll("Apply Frame", "配信枠を適用");
+  return <section className="settings-section stage-frame-fields">
+    <h2>配信枠 <small>ステージ共通</small></h2>
+    <fieldset disabled={locked}>
+      <label className="settings-row">
+        左右の余白
+        <select aria-label="左右の余白" value={frame.logicalWidth}
+          onChange={event => select(Number(event.target.value), frame.pixelHeight)}>
+          {widthOptions.map(width => (
+            <option key={width} value={width} disabled={!frameForOutput(width, frame.pixelHeight)}>
+              片側 {(width - baseWidth) / 2} px
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="settings-row">
+        出力解像度
+        <select aria-label="出力解像度" value={frame.pixelHeight}
+          onChange={event => select(frame.logicalWidth, Number(event.target.value))}>
+          {heights.map(height => {
+            const option = frameForOutput(frame.logicalWidth, height);
+            return <option key={height} value={height} disabled={!option}>
+              {scales.get(height) ?? "カスタム"}　{option ? outputSize(option) : "選択不可"}
+            </option>;
+          })}
+        </select>
+      </label>
+    </fieldset>
+    <div className="frame-preview-sizes" aria-live="polite">
+      <span>描画範囲　<strong>{frame.logicalWidth} × {logicalHeight}</strong></span>
+      <ArrowRight aria-hidden="true" size={22}/>
+      <span>出力　<strong>{frame.pixelWidth} × {frame.pixelHeight}</strong></span>
+    </div>
+    {widths.some(width => !frameForOutput(width, frame.pixelHeight)) &&
+      <p className="settings-note">等倍にすると、すべての余白を選べます。</p>}
+    {(issue || failed) && <p role="alert" className="integration-warning">
+      {issue} {failed && "配信枠を確認できませんでした。"} 再読込しても編集中の値は残ります。
+    </p>}
+    <div className="frame-apply">
+      {dirty && <span className="settings-note" role="status">未適用　現在の出力 {outputSize(status.frame)}</span>}
+      {(issue || failed) && <PlayerButton disabled={locked} onClick={onReload}>配信枠を再読込</PlayerButton>}
+      <PlayerButton disabled={locked || !dirty} onClick={() => onEdit(null)}>元に戻す</PlayerButton>
+      <PlayerButton variant="primary" disabled={locked || !dirty} onClick={onApply}>
+        {restoring ? "復元中…" : busy ? "処理中…" : "配信枠を適用"}
+      </PlayerButton>
+    </div>
+  </section>;
 }

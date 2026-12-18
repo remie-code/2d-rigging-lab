@@ -127,6 +127,7 @@ export class RuntimeSession implements ThreeDRuntime {
   private configure(): void {
     void this.request("configure", this.config, "ready", (message) => {
       check(this.phase === "starting");
+      check(message.supportsMotionMirror === true, "3D runtime does not support motion mirroring");
       check(message.modelId === this.config.modelId, "3D runtime loaded a different model");
       check(message.sha256 === this.config.sha256, "3D runtime loaded a different bundle");
       check(this.sameSize(message), "3D runtime initial frame size mismatch");

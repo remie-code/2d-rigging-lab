@@ -1,6 +1,7 @@
 export const stageViewBridgeChannels = {
   getStatus: "runtime-player:stage-view:get-status",
   getState: "runtime-player:stage-view:get-state",
+  retryWindowSave: "runtime-player:stage-view:retry-window-save",
   reportStatus: "runtime-player:stage-view:report-status",
   reportViewTransform: "runtime-player:stage-view:report-view-transform",
   focusStage: "runtime-player:stage-view:focus-stage",
