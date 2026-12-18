@@ -146,6 +146,7 @@ export const evaluateRigControlHierarchy = <
           })
         : evaluateRigControlNode({
             rigControl,
+            includeRigControls: input.includeRigControls !== false,
             parentWorldMatrix,
             descendantRigControlIds,
             affectedDrawableIds,
@@ -207,6 +208,7 @@ const groupRigControlSamples = (
 
 const evaluateRigControlNode = (input: {
   readonly rigControl: NormalizedRigControlNode;
+  readonly includeRigControls: boolean;
   readonly parentWorldMatrix: Affine2dMatrixDto;
   readonly descendantRigControlIds: readonly RigControlId[];
   readonly affectedDrawableIds: readonly DrawableId[];
@@ -308,6 +310,7 @@ const evaluateRotation2dRigControl = (input: {
 
 const evaluateWarpLatticeRigControl = (input: {
   readonly rigControl: NormalizedWarpLattice2dRigControl;
+  readonly includeRigControls: boolean;
   readonly parentWorldMatrix: Affine2dMatrixDto;
   readonly descendantRigControlIds: readonly RigControlId[];
   readonly affectedDrawableIds: readonly DrawableId[];
@@ -328,7 +331,8 @@ const evaluateWarpLatticeRigControl = (input: {
   });
   const evaluatedControlPoints = computeEvaluatedWarpControlPoints(
     input.rigControl.restControlPoints,
-    latticeEvaluation.localState.controlPointOffsets
+    latticeEvaluation.localState.controlPointOffsets,
+    input.includeRigControls
   );
 
   return {
@@ -364,12 +368,19 @@ const evaluateWarpLatticeRigControl = (input: {
  */
 const computeEvaluatedWarpControlPoints = (
   restControlPoints: readonly Vec2Dto[],
-  controlPointOffsets: readonly Vec2Dto[]
+  controlPointOffsets: readonly Vec2Dto[],
+  includeRigControls: boolean
 ): readonly Vec2Dto[] | undefined => {
   if (
     restControlPoints.length === 0 ||
     restControlPoints.length !== controlPointOffsets.length
   ) {
+    return undefined;
+  }
+
+  // Render frames discard these points. Check the same finite sums required by
+  // Vec2DtoSchema, falling back to full parsing for the original error paths.
+  if (!includeRigControls && hasFiniteControlPointSums(restControlPoints, controlPointOffsets)) {
     return undefined;
   }
 
@@ -380,6 +391,21 @@ const computeEvaluatedWarpControlPoints = (
       y: restPoint.y + offset.y
     };
   });
+};
+
+const hasFiniteControlPointSums = (
+  restControlPoints: readonly Vec2Dto[],
+  controlPointOffsets: readonly Vec2Dto[]
+): boolean => {
+  for (let index = 0; index < restControlPoints.length; index++) {
+    const rest = restControlPoints[index];
+    const offset = controlPointOffsets[index];
+    if (rest === undefined || offset === undefined ||
+        !Number.isFinite(rest.x + offset.x) || !Number.isFinite(rest.y + offset.y)) {
+      return false;
+    }
+  }
+  return true;
 };
 
 const applyRigControlTransformsToDrawables = <

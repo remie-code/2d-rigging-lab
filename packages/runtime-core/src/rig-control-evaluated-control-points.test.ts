@@ -8,12 +8,16 @@ import {
 } from "@private-2d-rigging-lab/contracts";
 import type { RectDto, Vec2Dto } from "@private-2d-rigging-lab/contracts";
 import { describe, expect, it } from "vitest";
+import { ZodError } from "zod";
 
 import { createInitialRuntimeState } from "./initial-state.js";
+import { sampleRuntimeKeyforms } from "./keyform-sampling.js";
 import type {
   NormalizedRuntimeGraph,
   NormalizedWarpLattice2dRigControl
 } from "./normalized-runtime-graph.js";
+import { evaluateRigControlHierarchy } from "./rig-control-evaluation.js";
+import { evaluateWarpLattice2dState } from "./rig-control-warp-lattice.js";
 import { evaluateRuntimeFrame } from "./runtime-core.js";
 import { RuntimeEvaluationInputSchema } from "./runtime-input.js";
 import { defaultRuntimeEvaluationOptions } from "./runtime-options.js";
@@ -53,6 +57,56 @@ const KEYFORM_OFFSETS: readonly Vec2Dto[] = [
 ];
 
 describe("evaluated warp lattice control points export (Wave104 §3.3)", () => {
+  it("allocates independent zero offsets for each point and each evaluation", () => {
+    const evaluate = () => evaluateWarpLattice2dState({
+      rigControl: createWarpRigControl(),
+      samples: [],
+      diagnostics: []
+    }).localState.controlPointOffsets;
+    const first = evaluate();
+    const second = evaluate();
+    expect(first).toEqual(REST_CONTROL_POINTS.map(() => ({ x: 0, y: 0 })));
+    expect(second).toEqual(first);
+    expect(new Set([...first, ...second]).size).toBe(2 * REST_CONTROL_POINTS.length);
+  });
+
+  it("reports the same overflowing control point sums even when rig controls are omitted", () => {
+    const graph = createWarpGraph();
+    const points = REST_CONTROL_POINTS.map(() => ({ x: Number.MAX_VALUE, y: -Number.MAX_VALUE }));
+    const { samples } = sampleRuntimeKeyforms({
+      graph,
+      effectiveParameterValues: new Map([[PARAMETER_ID, 1]])
+    });
+    const issues = (includeRigControls: boolean) => {
+      try {
+        evaluateRigControlHierarchy({
+          graph: {
+            ...graph,
+            rigControls: new Map([[WARP_RIG_ID, { ...createWarpRigControl(), restControlPoints: points }]])
+          },
+          drawables: [],
+          referenceVerticesByDrawableId: new Map(),
+          samples: samples.map((sample) => ({ ...sample, statePatch: points })),
+          hashPrecisionDecimals: 5,
+          includeRigControls
+        });
+      } catch (error) {
+        if (error instanceof ZodError) {
+          return error.issues;
+        }
+        throw error;
+      }
+      throw new Error("Expected validation of overflowing control point sums.");
+    };
+
+    const publicIssues = issues(true);
+    expect(publicIssues.map((issue) => issue.path)).toEqual(points.flatMap((_, index) => [
+      ["evaluatedControlPoints", index, "x"],
+      ["evaluatedControlPoints", index, "y"]
+    ]));
+    expect(issues(false)).toEqual(publicIssues);
+  });
+
   it("returns rest control points when there are no keyform offsets (rest pose)", () => {
     const snapshot = evaluateWarpFrame(createWarpGraph(), { [PARAMETER_ID]: 0 });
     const warp = requireWarp(snapshot);

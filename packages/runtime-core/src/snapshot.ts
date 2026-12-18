@@ -35,7 +35,7 @@ import {
   EvaluatedDrawableMeshEvidenceSchema,
   shouldEmitDrawableMeshEvidence
 } from "./mesh-evidence.js";
-import { applyKeyformTargetPatches } from "./keyform-target-application.js";
+import { applyOrderedKeyformTargetPatches } from "./keyform-target-application.js";
 import type { RuntimeKeyformSample } from "./keyform-sampling.js";
 import { sampleRuntimeKeyforms } from "./keyform-sampling.js";
 import {
@@ -574,23 +574,17 @@ const applySamplesInEvaluationOrder = <
   readonly drawables: readonly TDrawable[];
   readonly diagnostics: readonly DiagnosticDto[];
 } => {
-  let drawables = input.drawables;
-  const diagnostics: DiagnosticDto[] = [];
-
-  for (const sample of input.samples) {
-    const result = applyKeyformTargetPatches({
-      drawables,
-      patches: [sample],
-      hashPrecisionDecimals: input.hashPrecisionDecimals
-    });
-    drawables = result.drawables;
-    diagnostics.push(...result.diagnostics);
+  if (input.samples.length === 0) {
+    return { drawables: input.drawables, diagnostics: [] };
   }
 
-  return {
-    drawables,
-    diagnostics
-  };
+  // Ties follow binding order, not keyform ID. Clone and sort the drawables
+  // once for the entire sequence while applying patches in that exact order.
+  return applyOrderedKeyformTargetPatches({
+    drawables: input.drawables,
+    patches: input.samples,
+    hashPrecisionDecimals: input.hashPrecisionDecimals
+  });
 };
 
 const finalizeDrawablesForDetail = (

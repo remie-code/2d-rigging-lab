@@ -1,0 +1,7 @@
+{
+  "modelId": "synthetic",
+  "frames": [
+    { "frameIndex": 0, "deltaTimeMs": 0, "parameterValues": { "param_face_angle_x": 0 } },
+    { "frameIndex": 1, "deltaTimeMs": 16.7, "parameterValues": { "param_face_angle_x": -3 } }
+  ]
+}

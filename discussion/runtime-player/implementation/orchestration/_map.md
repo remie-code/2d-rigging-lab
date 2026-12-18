@@ -6,7 +6,8 @@
 
 | Path | Status | Content |
 |---|---|---|
-| [player-stage-roadmap.md](player-stage-roadmap.md) | 4段階の全体計画 | 3Dの成立性、Stageへの再構成、3D統合、配信確認 |
+| [player-stage-roadmap.md](player-stage-roadmap.md) | 全体計画 | 3Dの成立性、2D高速化、Stageへの再構成、3D統合、配信確認 |
+| [runtime-core-performance-plan.md](runtime-core-performance-plan.md) | Phase 1.5 本人確認を経て完了 | [実測と品質比較](../reviews/runtime-core-performance/_map.md) |
 | [player-3d-feasibility-plan.md](player-3d-feasibility-plan.md) | Phase 1 身体表現の本人確認済み | [各検証の結果](../reviews/player-3d-feasibility/_map.md)。髪は振り子版を基準にする。Spout2の実測と透過方式を記録 |
 | [closed-eye-smile-tracking-plan.md](closed-eye-smile-tracking-plan.md) | にっこり閉じ目のトラッキング | 既存の笑顔校正と目元の接続、普段のPlayerへの反映、配信サイズでの確認 |
 | [player-wave1-plan.md](player-wave1-plan.md) | Completed / final pass | Electron app shell, Control Window placeholder, Stage Window placeholder, no real runtime features |

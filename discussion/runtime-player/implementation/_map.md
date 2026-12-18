@@ -18,6 +18,8 @@ Editor本体の実装waveは `discussion/implementation/` に残し、Runtime Pl
 
 ## 3. Key Files
 
+2026-12-18　[Phase 1.5の性能改善](orchestration/runtime-core-performance-plan.md)を開始。Stage再構成前に両モデルの評価を高速化する。
+
 2026-12-18　[2D・3Dの全体計画](orchestration/player-stage-roadmap.md)と[最初の技術検証](orchestration/player-3d-feasibility-plan.md)。既存2DのWave番号とは別に管理する。[各検証の結果](reviews/player-3d-feasibility/_map.md)を参照。
 
 | Path | Status | Content |
