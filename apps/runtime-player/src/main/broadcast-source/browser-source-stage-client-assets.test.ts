@@ -78,6 +78,8 @@ describe("Browser Source Stage client assets", () => {
             `import "/@fs/${runtimePlayerViteDepPath}?v=fixture";`,
             'import "/stage/browser-source/browser-source-stage-app.tsx";',
             'import "/shared/runtime-export-variant-selection.ts";',
+            'import "/shared/stage-frame.ts";',
+            'import "/preload/dynamics-tuning-bridge-contract.ts";',
             'import "/preload/runtime-variant-bridge-contract.ts";',
             'import "/preload/performance-diagnostics-contract.ts";',
             'import "/node_modules/.vite/deps/react.js?v=fixture";',
@@ -107,6 +109,18 @@ describe("Browser Source Stage client assets", () => {
     expect(asset?.bytes.toString("utf8")).toContain(
       'import "/browser-source-dev-assets/stage/browser-source/browser-source-stage-app.tsx";'
     );
+    for (const dependency of ["shared/stage-frame.ts", "preload/dynamics-tuning-bridge-contract.ts"]) {
+      const requestPath = "/browser-source-dev-assets/" + dependency;
+      expect(asset?.bytes.toString("utf8")).toContain('import "' + requestPath + '";');
+      const imported = await readBrowserSourceStageDevAsset({
+        requestPath, requestSearch: "", rendererServerUrl: "http://127.0.0.1:5173/",
+        fetcher: async (url) => {
+          expect(url).toBe("http://127.0.0.1:5173/" + dependency);
+          return createFetchResponse(200, "text/javascript; charset=utf-8", "export {};");
+        }
+      });
+      expect(imported?.statusCode).toBe(200);
+    }
     expect(asset?.bytes.toString("utf8")).toContain(
       'import "/browser-source-dev-assets/shared/runtime-export-variant-selection.ts";'
     );
@@ -406,7 +420,7 @@ describe("Browser Source Stage client assets", () => {
         return createFetchResponse(
           200,
           "text/javascript; charset=utf-8",
-          "export const runtimePlayerStageViewCoordinateSpace = 'stage-viewport-px-v1';"
+          "export const runtimePlayerStageViewCoordinateSpace = 'stage-frame-center-v2';"
         );
       }
     });

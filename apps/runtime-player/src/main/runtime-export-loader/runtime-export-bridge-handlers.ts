@@ -55,14 +55,17 @@ export function registerRuntimeExportBridgeHandlers(
       return selection.canceled || !directory ? null : input.manualTarget(directory);
     }, "manual-open");
 
-    return result ?? { result: "canceled", runtimeExport: getStatus() };
+    return result && (result.result === "superseded" || "runtimeExport" in result)
+      ? result : { result: "canceled", runtimeExport: getStatus() };
   });
   ipcMain.handle(runtimeExportBridgeChannels.restoreLastDirectory, async (
     _event, request
   ): Promise<RuntimeExportRestoreLastDirectoryResult> => {
     const result = await restore(readRestoreOperation(request));
 
-    return result ?? { result: "not-configured", runtimeExport: getStatus() };
+    // 3D has its own status on the character bridge and no 2D payload.
+    return result && (result.result === "superseded" || "runtimeExport" in result)
+      ? result : { result: "not-configured", runtimeExport: getStatus() };
   });
 
   return { getStatus, getLoadedPayload, restore, ...workflow };

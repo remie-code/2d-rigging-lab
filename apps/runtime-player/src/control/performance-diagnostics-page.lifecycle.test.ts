@@ -1,3 +1,4 @@
+import { defaultStageFrame } from "../shared/stage-frame";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -387,6 +388,7 @@ function createBrowserSourceStatus(): RuntimePlayerBrowserSourceStatus {
     },
     latestFrame: null,
     stageDisplayState: {
+      frame: defaultStageFrame,
       stageWindow: {
         bounds: null
       },

@@ -4,6 +4,7 @@ import {
   type RuntimePlayerStageViewTransform,
   type RuntimePlayerWindowBounds
 } from "../../preload/runtime-player-bridge-contract";
+import { compensateStagePanForLegacyZoom } from "../../shared/stage-frame";
 import {
   normalizeRuntimePlayerStageMotionSettings,
   runtimePlayerDefaultStageMotionSettings
@@ -155,16 +156,19 @@ export function parseRuntimePlayerStageViewTransform(
     return null;
   }
 
-  if (value.coordinateSpace !== runtimePlayerStageViewCoordinateSpace) {
+  const legacy = value.coordinateSpace === "stage-viewport-px-v1";
+  if (!legacy && value.coordinateSpace !== runtimePlayerStageViewCoordinateSpace) {
     return null;
   }
 
   const zoomScale = readPositiveNumber(value.zoomScale);
-  const pan = parsePan(value.pan);
+  const savedPan = parsePan(value.pan);
 
-  if (zoomScale === null || pan === null) {
+  if (zoomScale === null || savedPan === null) {
     return null;
   }
+  const pan = legacy ? compensateStagePanForLegacyZoom(savedPan, zoomScale - 1) : savedPan;
+  if (!Number.isFinite(pan.x) || !Number.isFinite(pan.y)) return null;
 
   return {
     zoomScale,

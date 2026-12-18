@@ -2,6 +2,7 @@ import type {
   RuntimePlayerStageMotionSettings,
   RuntimePlayerStageViewTransform
 } from "../../preload/runtime-player-bridge-contract";
+import { compensateStagePanForLegacyZoom } from "../../shared/stage-frame";
 import { normalizeRuntimePlayerStageViewTransform } from "../window-state/window-state-document";
 
 export type RuntimePlayerStageMotionRuntimeState = {
@@ -88,14 +89,12 @@ export function composeRuntimePlayerStageMotionTransform(input: {
     smoothedScaleDelta
   };
 
+  const zoomScale = baseTransform.zoomScale * Math.max(0.0001, 1 + smoothedScaleDelta);
+  const pan = compensateStagePanForLegacyZoom(baseTransform.pan, zoomScale - baseTransform.zoomScale);
   return {
     transform: {
-      zoomScale: baseTransform.zoomScale *
-        Math.max(0.0001, 1 + smoothedScaleDelta),
-      pan: {
-        x: baseTransform.pan.x + smoothedOffsetX,
-        y: baseTransform.pan.y
-      },
+      zoomScale,
+      pan: { x: pan.x + smoothedOffsetX, y: pan.y },
       coordinateSpace: baseTransform.coordinateSpace
     },
     runtimeState,

@@ -1,6 +1,7 @@
 import { clipboard, ipcMain, type BrowserWindow } from "electron";
 
 import { stageViewBridgeChannels } from "../preload/stage-view-bridge-channels";
+import { defaultStageFrame, type StageFrame } from "../shared/stage-frame";
 import type {
   RuntimePlayerStageRenderMetricsSnapshot
 } from "../preload/performance-diagnostics-contract";
@@ -31,6 +32,7 @@ import {
 } from "./performance-diagnostics-metrics-validation";
 
 export interface RegisterStageViewBridgeHandlersInput {
+  readonly getFrame?: () => StageFrame;
   readonly windows: RuntimePlayerWindowSet;
   readonly windowState: RuntimePlayerWindowStateController;
   readonly state?: RuntimePlayerStageViewStatusState;
@@ -39,9 +41,12 @@ export interface RegisterStageViewBridgeHandlersInput {
     settings: RuntimePlayerStageMotionSettings
   ) => void;
   readonly onStageWindowReopened?: () => void | Promise<void>;
+  readonly focusThreeDPreview?: () => Promise<void> | null;
+  readonly isThreeD?: () => boolean;
 }
 
 export interface RuntimePlayerStageViewBridgeRegistration {
+  publishFrame(frame: StageFrame): void;
   readonly statusState: RuntimePlayerStageViewStatusState;
   getCaptureState(): RuntimePlayerStageCaptureState;
   focusStage(): Promise<RuntimePlayerStageViewActionResult>;
@@ -126,6 +131,7 @@ export function registerStageViewBridgeHandlers(
 
   ipcMain.handle(stageViewBridgeChannels.getStatus, () => statusState.getStatus());
   ipcMain.handle(stageViewBridgeChannels.getState, () => getState());
+  ipcMain.handle(stageViewBridgeChannels.getFrame, () => input.getFrame?.() ?? defaultStageFrame);
   ipcMain.handle(stageViewBridgeChannels.getArrangeState, () =>
     getArrangeState()
   );
@@ -148,7 +154,7 @@ export function registerStageViewBridgeHandlers(
   ipcMain.handle(
     stageViewBridgeChannels.reportViewTransform,
     (_event, transform: unknown) => {
-      input.windowState.updateStageViewTransform(transform);
+      if (!input.isThreeD?.()) input.windowState.updateStageViewTransform(transform);
       return getState();
     }
   );
@@ -165,13 +171,25 @@ export function registerStageViewBridgeHandlers(
       return latestRenderMetrics;
     }
   );
-  const focusStage = () =>
-    focusStageWindow({
+  const focusStage = async () => {
+    const preview = input.focusThreeDPreview?.();
+    if (preview) {
+      try {
+        await preview;
+        return createStageViewActionResult({ message: "3D preview shown.", status: getState() });
+      } catch {
+        return createStageViewActionResult({
+          result: "error", message: "3D preview could not be shown.", status: getState()
+        });
+      }
+    }
+    return focusStageWindow({
       input,
       mutableCaptureState,
       getState,
       publishCaptureState
     });
+  };
   ipcMain.handle(stageViewBridgeChannels.focusStage, () => focusStage());
   ipcMain.handle(stageViewBridgeChannels.setArrangeMode, (_event, enabled) =>
     setArrangeModeEnabled({
@@ -251,6 +269,8 @@ export function registerStageViewBridgeHandlers(
     getCaptureState: () =>
       createRuntimePlayerStageCaptureState(input, mutableCaptureState),
     focusStage,
+    publishFrame: (frame) =>
+      sendToWindow(input.windows.stageWindow, stageViewBridgeChannels.frameChanged, frame),
     publishDisplayViewTransform: (transform) => {
       sendToWindow(
         input.windows.stageWindow,
@@ -280,6 +300,7 @@ function sendToWindow(
   window: BrowserWindow,
   channel: string,
   payload: RuntimePlayerStageViewStatus |
+    StageFrame |
     RuntimePlayerStageStateSnapshot |
     RuntimePlayerStageRenderMetricsSnapshot |
     RuntimePlayerStageViewTransform |

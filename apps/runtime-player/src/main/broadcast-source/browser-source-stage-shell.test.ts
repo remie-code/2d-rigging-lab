@@ -7,7 +7,7 @@ import { createBrowserSourceStageShellHtml } from "./browser-source-stage-shell"
 describe("createBrowserSourceStageShellHtml", () => {
   it("keeps the Browser Source shell transparent and attaches client assets after config", () => {
     const html = createBrowserSourceStageShellHtml({
-      webSocketPath: "/ws?token=test",
+      webSocketPath: "/ws?token=test&v=2",
       runtimeExportStatusPath: "/runtime-export/status?token=test",
       runtimeExportPayloadPath: "/runtime-export/payload?token=test",
       clientDiagnosticsPath: "/browser-source/client-diagnostics?token=test",
@@ -69,7 +69,7 @@ describe("createBrowserSourceStageShellHtml", () => {
 
   it("injects the dev React Refresh preamble before module client scripts", () => {
     const html = createBrowserSourceStageShellHtml({
-      webSocketPath: "/ws?token=test",
+      webSocketPath: "/ws?token=test&v=2",
       runtimeExportStatusPath: "/runtime-export/status?token=test",
       runtimeExportPayloadPath: "/runtime-export/payload?token=test",
       clientDiagnosticsPath: "/browser-source/client-diagnostics?token=test",

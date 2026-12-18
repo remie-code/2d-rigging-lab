@@ -12,6 +12,7 @@ import { readInputConnectRequest } from "./input-connect-request-validation";
 import { RuntimePlayerInputDiagnosticsThrottle } from "./input-diagnostics-throttle";
 import {
   RuntimePlayerInputSessionState,
+  stalePacketAgeMs,
   type RuntimePlayerInputSessionConfig
 } from "./input-session-state";
 import type { RuntimePlayerWindowSet } from "../../window-management/runtime-player-windows";
@@ -45,7 +46,7 @@ export interface RegisterInputBridgeHandlersInput {
   readonly state?: RuntimePlayerInputSessionState;
   readonly createReceiver?: RuntimePlayerInputReceiverFactory;
   readonly nowMs?: () => number;
-  readonly onTrackingFrame?: () => void | Promise<void>;
+  readonly onTrackingFrame?: (rawFrame: string, observedMs: number) => void | Promise<void>;
   readonly onInputReset?: () => void | Promise<void>;
 }
 
@@ -62,12 +63,43 @@ export function registerInputBridgeHandlers(
   });
   const createReceiver = input.createReceiver ?? createIFacialMocapUdpReceiver;
   const throttle = new RuntimePlayerInputDiagnosticsThrottle({
-    emit: () => broadcastInputSnapshot(input.windows, state),
+    emit: publishSnapshot,
     ...(input.nowMs === undefined ? {} : { nowMs: input.nowMs })
   });
   let receiver: RuntimePlayerInputReceiver | null = null;
+  let generation = 0;
+  let staleTimer: NodeJS.Timeout | undefined;
+
+  function publishSnapshot(): void {
+    const status = broadcastInputSnapshot(input.windows, state);
+    watchSilence(status);
+  }
+
+  // The regular throttle runs only on packet arrival. Schedule one status
+  // transition after the last packet, independently of 3D observation validity.
+  function watchSilence(status: RuntimePlayerInputStatus): void {
+    clearTimeout(staleTimer);
+    staleTimer = undefined;
+    if (status.connectionState !== "receiving") return;
+    const delay = stalePacketAgeMs + 1 - (status.lastPacketAgeMs ?? 0);
+    const timer = setTimeout(() => {
+      if (staleTimer !== timer) return;
+      staleTimer = undefined;
+      const current = state.getStatus();
+      if (current.connectionState === "stale") {
+        throttle.cancel();
+        sendToControlWindow(input.windows.controlWindow, inputBridgeChannels.statusChanged, current);
+      } else {
+        watchSilence(current);
+      }
+    }, delay);
+    staleTimer = timer;
+  }
 
   async function stopReceiver(): Promise<void> {
+    clearTimeout(staleTimer);
+    staleTimer = undefined;
+    throttle.cancel();
     const receiverToStop = receiver;
     receiver = null;
 
@@ -80,29 +112,36 @@ export function registerInputBridgeHandlers(
 
   async function connect(request: unknown): Promise<RuntimePlayerInputStatus> {
     const config = readInputConnectRequest(request);
+    const current = ++generation;
     await stopReceiver();
-    throttle.cancel();
+    if (current !== generation) return state.getStatus();
     await input.onInputReset?.();
+    if (current !== generation) return state.getStatus();
 
     const nextReceiver = createReceiver({
       config,
       handlers: {
         onListening: () => {
+          if (current !== generation) return;
           state.setListening(config);
-          broadcastInputSnapshot(input.windows, state);
+          publishSnapshot();
         },
         onMessage: (rawFrame, remote) => {
+          if (current !== generation) return;
+          const observedMs = performance.now();
           state.recordReceivedFrame({ rawFrame, remote });
-          void input.onTrackingFrame?.();
+          void input.onTrackingFrame?.(rawFrame, observedMs);
           throttle.request();
         },
         onError: (error) => {
+          if (current !== generation) return;
           state.setError(error.message);
-          broadcastInputSnapshot(input.windows, state);
+          publishSnapshot();
         },
         onStartRequestChanged: (diagnostics) => {
+          if (current !== generation) return;
           state.setHandshakeDiagnostics(diagnostics);
-          broadcastInputSnapshot(input.windows, state);
+          publishSnapshot();
         }
       }
     });
@@ -112,20 +151,25 @@ export function registerInputBridgeHandlers(
     try {
       await nextReceiver.start();
     } catch (error) {
+      if (current !== generation) return state.getStatus();
+      const failed = ++generation;
       await stopReceiver();
+      if (failed !== generation) return state.getStatus();
       state.setError(toErrorMessage(error));
-      broadcastInputSnapshot(input.windows, state);
+      publishSnapshot();
     }
 
     return state.getStatus();
   }
 
   async function disconnect(): Promise<RuntimePlayerInputStatus> {
+    const current = ++generation;
     await stopReceiver();
-    throttle.cancel();
+    if (current !== generation) return state.getStatus();
     const status = state.setIdle();
     await input.onInputReset?.();
-    broadcastInputSnapshot(input.windows, state);
+    if (current !== generation) return state.getStatus();
+    publishSnapshot();
     return status;
   }
 
@@ -162,7 +206,7 @@ function createIFacialMocapUdpReceiver(
 function broadcastInputSnapshot(
   windows: RuntimePlayerWindowSet,
   state: RuntimePlayerInputSessionState
-): void {
+): RuntimePlayerInputStatus {
   const status = state.getStatus();
 
   sendToControlWindow(
@@ -175,6 +219,7 @@ function broadcastInputSnapshot(
     inputBridgeChannels.diagnosticsChanged,
     state.getDiagnostics()
   );
+  return status;
 }
 
 function sendToControlWindow(

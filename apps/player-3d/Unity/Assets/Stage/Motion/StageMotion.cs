@@ -1,0 +1,115 @@
+using RiggingLab.Stage3D.Format;
+using RiggingLab.Stage3D.Input;
+using UnityEngine;
+
+namespace RiggingLab.Stage3D.Motion
+{
+    public sealed class StageMotion
+    {
+        readonly Transform root;
+        readonly StageBindings bindings;
+        readonly StageMotionProfile profile;
+        readonly (Transform bone, Vector3 position, Quaternion rotation)[] rest;
+        readonly SkinnedMeshRenderer portrait;
+        readonly (int index, float weight)[] shapes;
+        BodyDriver body;
+        FaceDriver face;
+        HairDriver hair;
+        TieDriver tie;
+        long revision;
+        float waited, observationAge;
+
+#if STAGE_MOTION_REPLAY
+        internal BodyDriver Body => body;
+        internal FaceDriver Face => face;
+        internal HairDriver Hair => hair;
+        internal TieDriver Tie => tie;
+        internal void Reset() => Restore();
+#endif
+
+        public StageMotion(Transform root, StageBindings bindings, StageMotionProfile profile)
+        {
+            this.root = root;
+            this.bindings = bindings;
+            this.profile = profile;
+            rest = new (Transform, Vector3, Quaternion)[bindings.Bones.Count];
+            int i = 0;
+            foreach (var bone in bindings.Bones.Values)
+                rest[i++] = (bone, bone.localPosition, bone.localRotation);
+            portrait = bindings.Renderers["Portrait"];
+            shapes = new (int, float)[bindings.Shapes.Count];
+            i = 0;
+            foreach (var index in bindings.Shapes.Values)
+                shapes[i++] = (index, portrait.GetBlendShapeWeight(index));
+            // Detect invalid rig geometry before the player can announce readiness.
+            InitializeDynamics();
+        }
+
+        void InitializeDynamics()
+        {
+            hair = new HairDriver(bindings, profile.hair);
+            tie = new TieDriver(bindings, profile.tie);
+        }
+
+        void Restore()
+        {
+            foreach (var joint in rest)
+            {
+                joint.bone.localPosition = joint.position;
+                joint.bone.localRotation = joint.rotation;
+            }
+            foreach (var shape in shapes)
+                portrait.SetBlendShapeWeight(shape.index, shape.weight);
+            body = null;
+            face = null;
+            InitializeDynamics();
+            waited = observationAge = 0;
+        }
+
+        public void Tick(StageInputFrame frame, float dt)
+        {
+            var sample = frame.Sample;
+            if (sample != null)
+            {
+                var neutral = sample.Calibration;
+                if (body != null && (!neutral.Valid || neutral.Revision != revision)) Restore();
+                if (!neutral.Valid) return;
+                if (body == null)
+                {
+                    revision = neutral.Revision;
+                    body = new BodyDriver(root, bindings, profile.body, neutral);
+                    face = new FaceDriver(root, bindings, profile.face, neutral);
+                }
+            }
+            if (body == null || !(dt > 0) || float.IsInfinity(dt)) return;
+
+            bool tracking = frame.State == StageInputState.Tracking && sample != null && sample.Tracked;
+            bool fresh = tracking && frame.IsNewSample;
+            // An interrupted render loop may resume with a fresh sample already in the inbox.
+            // Advance the interruption as missing time before restarting the observation filters.
+            if (fresh && dt > .1f)
+            {
+                const float resumeStep = 1 / 60f;
+                Advance(null, false, dt - resumeStep, observationAge);
+                dt = resumeStep;
+                waited = observationAge = 0;
+            }
+
+            // The first missing tick must include the age of the last fresh observation
+            // at consumption. Later ticks already account for that age in the filters.
+            // Only a short wait between fresh observations counts towards active response.
+            float carry = fresh ? (waited + dt <= FaceResponse.HoldSec ? waited : 0) : observationAge;
+            Advance(sample, fresh, dt, carry);
+            observationAge = fresh ? (float)frame.MissingSeconds : 0;
+            waited = tracking && !fresh && frame.MissingSeconds <= FaceResponse.HoldSec ? waited + dt : 0;
+        }
+
+        void Advance(StageInputSample sample, bool tracked, float dt, float carry)
+        {
+            body.Apply(sample, tracked, dt, carry);
+            face.Apply(sample, tracked, dt, carry);
+            hair.Apply(dt);
+            tie.Apply(dt);
+        }
+    }
+}

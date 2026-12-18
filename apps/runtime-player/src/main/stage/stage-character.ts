@@ -3,6 +3,7 @@ import type { RuntimeExportLoadOperation, RuntimeExportStatus } from "../../prel
 import type { RuntimePlayerStageViewTransform } from "../../preload/runtime-player-bridge-contract";
 import { stageViewBridgeChannels } from "../../preload/stage-view-bridge-channels";
 import type { CharacterRegistry } from "../characters/character-registry";
+import { resolveStage3dModel } from "../models/three-d/stage3d-manifest";
 import type { registerRuntimeExportBridgeHandlers } from "../runtime-export-loader/runtime-export-bridge-handlers";
 import type { RuntimeExportDirectoryLoadResult } from "../runtime-export-loader/runtime-export-directory-loader";
 import type { RuntimeExportAttachment, RuntimeExportTarget } from "../runtime-export-loader/runtime-export-load-workflow";
@@ -31,12 +32,24 @@ function sameView(a: RuntimePlayerStageViewTransform, b: RuntimePlayerStageViewT
   return a.zoomScale === b.zoomScale && a.pan.x === b.pan.x && a.pan.y === b.pan.y;
 }
 
-export function createStageCharacter({ windows, registry, selection, windowState }: StageCharacterInput) {
+export function createStageCharacter(
+  { windows, registry, selection, windowState }: StageCharacterInput,
+  supports3d: boolean,
+  sendView: (view: RuntimePlayerStageViewTransform) => void
+) {
   let disposed = false;
   let lastSave = Promise.resolve();
   let displayed: DisplayedModel | null = null;
   let applyingView = false;
   let retrySequence = 0;
+  let requestedModelId: string | null = null;
+  // Keep an unregistered picker target private to this Stage. A failed open
+  // must never make Retry display the previously saved character instead.
+  let manualDirectory: string | null = null;
+  let errorMessage: string | null = null;
+  let inputWarning: string | null = null;
+  let loading = false;
+  let previewVisible = false;
   let unregistered: { loaded: RuntimeExportDirectoryLoadResult; edited: boolean } | null = null;
   let lastView = windowState.getStageViewTransform();
   let publishStatus = () => {};
@@ -49,6 +62,7 @@ export function createStageCharacter({ windows, registry, selection, windowState
     if (lastView === view) return;
     const changed = !sameView(lastView, view);
     lastView = view;
+    if (displayed?.model.kind === "3d" && changed) sendView(view);
     if (applyingView) return;
     if (displayed && (changed || displayed.provisional)) {
       displayed.edited = true;
@@ -71,14 +85,26 @@ export function createStageCharacter({ windows, registry, selection, windowState
   }
 
   function getStatus(): CharacterSelectionStatus {
-    if (unregistered) return {
+    const base = unregistered ? {
       selectedModelId: null,
       warningMessage: "This model is displayed but could not be registered. Check the shared list and retry."
+    } : selection.getStatus();
+    return {
+      selectedModelId: base.selectedModelId,
+      warningMessage: base.warningMessage,
+      requestedModelId,
+      displayedModelId: displayed?.model.modelId ?? null,
+      displayedKind: displayed?.model.kind ?? (unregistered ? "2d" : null),
+      savedModelId: selection.getSavedModelId(),
+      supports3d, loading, errorMessage, previewVisible,
+      ...(displayed?.model.kind === "3d" && { inputWarning })
     };
-    return selection.getStatus();
   }
 
   function remember(model: ResolvedStageModel, edited = false): Promise<void> {
+    loading = false;
+    manualDirectory = null;
+    requestedModelId = model.modelId;
     displayed = { model, edited, provisional: selection.getStatus().protectLegacyWindowState };
     // The selection owns the warning and keeps edits in memory for retry.
     lastSave = selection.commitSelection(model).catch(() => undefined);
@@ -94,7 +120,24 @@ export function createStageCharacter({ windows, registry, selection, windowState
 
   async function registeredTarget(modelId: string): Promise<RuntimeExportTarget> {
     const expected = await selection.resolve(modelId);
+    if (expected.kind === "3d") {
+      const { directoryPath } = expected;
+      if (!supports3d) return {
+        modelId, directoryPath, declined: "3D models require a Stage with tracking input."
+      };
+      return {
+        modelId, directoryPath,
+        async prepareThreeD() {
+          const manifest = await resolveStage3dModel(expected);
+          const latest = await selection.resolve(modelId);
+          if (latest.kind !== "3d" || latest.directoryPath !== directoryPath ||
+              latest.packageId !== expected.packageId) throw new Error("3D registration changed.");
+          return { manifest, model: latest, ...attachment(latest) };
+        }
+      };
+    }
     return {
+      modelId,
       directoryPath: expected.directoryPath,
       async prepare(loaded) {
         await assertStageModelMatches(expected, loaded);
@@ -134,6 +177,7 @@ export function createStageCharacter({ windows, registry, selection, windowState
         return {
           applyView: () => applyView(createResetRuntimePlayerStageViewTransform()),
           async remember() {
+            loading = false;
             unregistered = { loaded, edited: false };
             publishStatus();
           }
@@ -172,7 +216,8 @@ export function createStageCharacter({ windows, registry, selection, windowState
       !current.edited && selection.getSelectedModelId() === modelId;
     if (!stillCurrent()) return;
     const recovered = await selection.resolve(modelId);
-    if (!stillCurrent() || recovered.modelId !== modelId || recovered.directoryPath !== directoryPath ||
+    if (!stillCurrent() || recovered.kind !== current.model.kind ||
+        recovered.modelId !== modelId || recovered.directoryPath !== directoryPath ||
         recovered.packageId !== packageId) return;
     current.provisional = selection.getStatus().protectLegacyWindowState;
     if (!sameView(lastView, recovered.transform)) applyView(recovered.transform);
@@ -185,8 +230,9 @@ export function createStageCharacter({ windows, registry, selection, windowState
     if (operation === "retry-restore") await retrySettings();
     if (disposed) return null;
     const { status } = getSessionStatus();
-    if (status === "loaded" || status === "loading") return null;
-    const id = selection.getSelectedModelId();
+    if (displayed || loading || status === "loaded" || status === "loading") return null;
+    if (manualDirectory !== null) return manualTarget(manualDirectory);
+    const id = requestedModelId ?? selection.getSelectedModelId();
     const { warningMessage, pendingDirectoryPath } = selection.getStatus();
     if (!id) {
       return warningMessage
@@ -196,7 +242,7 @@ export function createStageCharacter({ windows, registry, selection, windowState
     try {
       return await registeredTarget(id);
     } catch (error) {
-      return { directoryPath: "", error };
+      return { modelId: id, directoryPath: "", error };
     }
   }
 
@@ -224,14 +270,43 @@ export function createStageCharacter({ windows, registry, selection, windowState
 
   function detach(): void {
     displayed = null;
-    if (unregistered) {
-      unregistered = null;
-      publishStatus();
-    }
+    unregistered = null;
+    previewVisible = false;
+    inputWarning = null;
+    publishStatus();
   }
 
   return {
     manualTarget, restoreTarget, connect, detach,
+    begin(target: RuntimeExportTarget) {
+      ++retrySequence;
+      requestedModelId = target.modelId ?? null;
+      manualDirectory = !target.modelId && "prepare" in target ? target.directoryPath : null;
+      loading = true;
+      errorMessage = null;
+      publishStatus();
+    },
+    restoreDeclined(modelId: string, message: string) {
+      requestedModelId = modelId;
+      errorMessage = message;
+      publishStatus();
+    },
+    fail(message: string) {
+      loading = false;
+      errorMessage = message;
+      publishStatus();
+      return message;
+    },
+    setPreviewVisible(visible: boolean) {
+      previewVisible = visible;
+      publishStatus();
+    },
+    setInputDelay(delayed: boolean) {
+      inputWarning = delayed
+        ? "3D tracking input is delayed. If it does not resume, select this model again."
+        : null;
+      publishStatus();
+    },
     async flush() {
       await lastSave;
       await selection.flush();

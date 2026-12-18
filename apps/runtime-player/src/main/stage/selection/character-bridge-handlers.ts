@@ -6,6 +6,7 @@ import type {
 } from "../../../preload/character-bridge-contract";
 import type { RuntimeExportLoadResult } from "../../../preload/runtime-export-bridge-contract";
 import type { CharacterRegistry } from "../../characters/character-registry";
+import { readStage3dManifest } from "../../models/three-d/stage3d-manifest";
 import { loadRuntimeExportDirectory } from "../../runtime-export-loader/runtime-export-directory-loader";
 import { toRuntimeExportLoadError } from "../../runtime-export-loader/runtime-export-errors";
 
@@ -18,14 +19,18 @@ function isName(value: unknown): value is string {
 }
 
 function parseRegistration(input: unknown): RegisterCharacterRequest {
-  if (typeof input === "object" && input !== null && Object.keys(input).length === 2 &&
+  if (typeof input === "object" && input !== null && !Array.isArray(input) &&
+      Object.keys(input).length === ("kind" in input ? 3 : 2) &&
       "modelName" in input && isName(input.modelName)) {
     const modelName = input.modelName.trim();
+    const kind = "kind" in input ? input.kind : "2d";
+    if (kind !== "2d" && kind !== "3d") throw new Error("Invalid model kind.");
+    const model = "kind" in input ? { modelName, kind } as const : { modelName };
     if ("characterName" in input && isName(input.characterName)) {
-      return { modelName, characterName: input.characterName.trim() };
+      return { ...model, characterName: input.characterName.trim() };
     }
     if ("characterId" in input && isId(input.characterId)) {
-      return { modelName, characterId: input.characterId };
+      return { ...model, characterId: input.characterId };
     }
   }
   throw new Error("Invalid character registration.");
@@ -36,7 +41,9 @@ export function registerCharacterBridgeHandlers(input: {
   readonly registry: Pick<CharacterRegistry, "read" | "register">;
   readonly getStatus: () => CharacterSelectionStatus;
   readonly retry: () => Promise<CharacterSelectionStatus>;
-  readonly selectModel: (modelId: string) => Promise<RuntimeExportLoadResult | null>;
+  readonly selectModel: (modelId: string) => Promise<
+    RuntimeExportLoadResult | { result: "loaded" } | { result: "error"; message: string } | null
+  >;
 }) {
   const { controlWindow, registry } = input;
 
@@ -48,8 +55,22 @@ export function registerCharacterBridgeHandlers(input: {
   }
 
   function status(): CharacterSelectionStatus {
-    const { selectedModelId, warningMessage } = input.getStatus();
-    return { selectedModelId, warningMessage };
+    const {
+      selectedModelId, warningMessage, requestedModelId, displayedModelId, displayedKind,
+      savedModelId, supports3d, loading, errorMessage, inputWarning, previewVisible
+    } = input.getStatus();
+    return {
+      selectedModelId, warningMessage,
+      ...(requestedModelId !== undefined && { requestedModelId }),
+      ...(displayedModelId !== undefined && { displayedModelId }),
+      ...(displayedKind !== undefined && { displayedKind }),
+      ...(savedModelId !== undefined && { savedModelId }),
+      ...(supports3d !== undefined && { supports3d }),
+      ...(loading !== undefined && { loading }),
+      ...(errorMessage !== undefined && { errorMessage }),
+      ...(inputWarning !== undefined && { inputWarning }),
+      ...(previewVisible !== undefined && { previewVisible })
+    };
   }
 
   ipcMain.handle(channels.read, async (event): ReturnType<CharacterApi["read"]> => {
@@ -57,7 +78,9 @@ export function registerCharacterBridgeHandlers(input: {
     try {
       const snapshot = await registry.read();
       const characters = snapshot.characters.map(({ characterId, name }) => ({ characterId, name }));
-      const models = snapshot.models.map(({ modelId, characterId, name }) => ({ modelId, characterId, name }));
+      const models = snapshot.models.map(({ modelId, characterId, name, kind }) => ({
+        modelId, characterId, name, kind: kind ?? "2d"
+      }));
       return { list: { characters, models }, status: status() };
     } catch {
       return { list: null, status: status() };
@@ -67,18 +90,35 @@ export function registerCharacterBridgeHandlers(input: {
   ipcMain.handle(channels.register, async (event, request: unknown): ReturnType<CharacterApi["register"]> => {
     assertControl(event);
     const registration = parseRegistration(request);
-    const choice = await dialog.showOpenDialog(controlWindow, {
+    const is3d = registration.kind === "3d";
+    const choice = await dialog.showOpenDialog(controlWindow, is3d ? {
+      title: "Register 3D Model (model.stage3d.json)",
+      buttonLabel: "Register Model",
+      properties: ["openFile"],
+      filters: [{ name: "3D model manifest", extensions: ["json"] }]
+    } : {
       title: "Register 2D Runtime Export",
       buttonLabel: "Register Model",
       properties: ["openDirectory"]
     });
-    const directory = choice.filePaths[0];
-    if (choice.canceled || !directory) return { result: "canceled" };
+    const picked = choice.filePaths[0];
+    if (choice.canceled || !picked) return { result: "canceled" };
 
-    let loaded;
+    let directoryPath: string;
+    let packageId: string;
     try {
-      loaded = await loadRuntimeExportDirectory(directory);
+      if (is3d) {
+        ({ directoryPath, packageId } = await readStage3dManifest(picked));
+      } else {
+        const loaded = await loadRuntimeExportDirectory(picked);
+        directoryPath = loaded.directoryPath;
+        packageId = loaded.payload.summary.packageId;
+      }
     } catch (error) {
+      if (is3d) return {
+        result: "error",
+        message: "Choose a valid model.stage3d.json with its matching avatar.bundle."
+      };
       return {
         result: "error",
         message: `Choose a valid Runtime Export folder (${toRuntimeExportLoadError(error).code}).`
@@ -86,11 +126,7 @@ export function registerCharacterBridgeHandlers(input: {
     }
     assertControl(event);
     try {
-      const model = await registry.register({
-        ...registration,
-        directoryPath: loaded.directoryPath,
-        packageId: loaded.payload.summary.packageId
-      });
+      const model = await registry.register({ ...registration, directoryPath, packageId });
       return { result: "registered", modelId: model.modelId };
     } catch {
       return {
@@ -112,6 +148,7 @@ export function registerCharacterBridgeHandlers(input: {
     }
     if (!outcome) return { result: "error", message: "Model unavailable. Refresh the list and try again." };
     if (outcome.result === "error") {
+      if ("message" in outcome) return { result: "error", message: outcome.message };
       return { result: "error", message: `Could not load this model (${outcome.runtimeExport.error.code}).` };
     }
     return { result: outcome.result };

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { defaultStageFrame, type StageFrame } from "../../shared/stage-frame";
+import { describe, expect, it, vi } from "vitest";
 
 import type { RuntimePlayerLiveParameterFrame } from "../../preload/live-parameter-bridge-contract";
 import type {
@@ -18,7 +19,6 @@ import type {
 import {
   BrowserSourceStageClient,
   type BrowserSourceAnimationFrames,
-  type BrowserSourceStageClientFetch,
   type BrowserSourceStageClientTimers,
   type BrowserSourceWebSocketEventMap,
   type BrowserSourceWebSocketFactory,
@@ -27,16 +27,15 @@ import {
 import type { BrowserSourceStageRenderer } from "./browser-source-stage-renderer";
 
 describe("BrowserSourceStageClient", () => {
-  it("fetches the current payload, connects, requests resync, and applies live frames", async () => {
+  it("waits for the WebSocket snapshot without a parallel HTTP payload and applies live frames", async () => {
     const renderer = new FakeStageRenderer();
     const sockets = createFakeWebSocketFactory();
     const timers = createManualTimers();
-    const requestedUrls: string[] = [];
+    const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected HTTP fetch"));
     const client = new BrowserSourceStageClient({
       config: createConfig(),
       renderer,
       webgl2Available: "available",
-      fetcher: createFetch(createLoadedResponse(), requestedUrls),
       webSocketFactory: sockets.factory,
       location: createLocation(),
       timers,
@@ -48,25 +47,32 @@ describe("BrowserSourceStageClient", () => {
     sockets.instances[0]?.open();
     await flushAsync();
 
-    expect(requestedUrls).toEqual([
-      "http://127.0.0.1:49200/runtime-export/payload?token=test"
-    ]);
+    // An incremental model cannot be rendered until this connection has a current frame and view.
+    sockets.instances[0]?.message(JSON.stringify({ ...resync(true), type: "runtime-export-changed" }));
+    try {
+      expect(renderer.payloads).toHaveLength(0);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+    }
+    expect(readSentMessageTypes(sockets.instances[0])).not.toContain("browser-source-resync-request");
+    sockets.instances[0]?.message(JSON.stringify(resync(true)));
     expect(sockets.instances[0]?.url).toBe(
-      "ws://127.0.0.1:49200/ws?token=test"
+      "ws://127.0.0.1:49200/ws?token=test&v=2"
     );
     expect(renderer.payloads).toHaveLength(1);
+    expect(renderer.stageFrames).toEqual([defaultStageFrame]);
     expect(renderer.transforms).toEqual([createStageViewTransform()]);
     expect(readSentMessageTypes(sockets.instances[0])).toEqual(
       expect.arrayContaining([
         "browser-source-client-heartbeat",
-        "browser-source-resync-request",
         "browser-source-renderer-diagnostics"
       ])
     );
 
     sockets.instances[0]?.message(JSON.stringify({
       type: "live-parameter-frame",
-      protocolVersion: 1,
+      protocolVersion: 2,
       sentAtIso: "2026-06-23T01:00:02.000Z",
       frame: createLiveParameterFrame({
         sequence: 43,
@@ -94,14 +100,116 @@ describe("BrowserSourceStageClient", () => {
     });
   });
 
-  it("reconnects and requests resync after a WebSocket close", () => {
+  it("drops obsolete socket deliveries on disconnect and resyncs the selected view after reconnect", async () => {
+    const renderer = new FakeStageRenderer();
+    const sockets = createFakeWebSocketFactory();
+    const timers = createManualTimers();
+    const client = new BrowserSourceStageClient({
+      config: createConfig(), renderer, webgl2Available: "available",
+      webSocketFactory: sockets.factory, location: createLocation(), timers, heartbeatIntervalMs: 0
+    });
+    client.start();
+    const socket = sockets.instances[0]!;
+    socket.open();
+    await flushAsync();
+    const frame = { logicalWidth: 1620, logicalHeight: 1920, pixelWidth: 1080, pixelHeight: 1280 };
+    const transform = createStageViewTransform({ pan: { x: 41.25, y: -8 } });
+    const current = {
+      type: "runtime-export-resync", protocolVersion: 2, sentAtIso: "2026-06-23T01:00:03.000Z",
+      ...createLoadedResponse(), stageDisplayState: { ...createStageDisplayState({ transform }), frame },
+      latestFrame: null
+    };
+    socket.message(JSON.stringify(current));
+    expect(renderer.stageFrames).toEqual([frame]);
+    expect(renderer.payloads).toHaveLength(1);
+    const resized = { ...frame, pixelWidth: 1620, pixelHeight: 1920 };
+    socket.message(JSON.stringify({
+      type: "stage-display-state-changed", protocolVersion: 2, sentAtIso: "2026-06-23T01:00:04.000Z",
+      stageDisplayState: { ...current.stageDisplayState, frame: resized }
+    }));
+    await flushAsync();
+    expect(renderer.stageFrames).toEqual([frame, resized]);
+    expect(renderer.transforms).toEqual([transform, transform]);
+    expect(renderer.payloads).toHaveLength(1);
+    socket.close();
+    expect(renderer.clearCount).toBe(1);
+    expect(client.getSnapshot().runtimeExportLoaded).toBe(false);
+    socket.message(JSON.stringify(current));
+    expect(renderer.payloads).toHaveLength(1);
+    timers.runTimeouts();
+    sockets.instances[1]!.open();
+    socket.message(JSON.stringify(current));
+    sockets.instances[1]!.message(JSON.stringify(resync(false)));
+    expect(renderer.payloads).toHaveLength(1);
+    sockets.instances[1]!.message(JSON.stringify(current));
+    expect(renderer.payloads).toHaveLength(2);
+    expect(renderer.stageFrames.at(-1)).toEqual(frame);
+    client.stop();
+  });
+
+  it("clears the model directly, drops late input and re-applies the same identity after a transparent interval", () => {
+    const renderer = new FakeStageRenderer();
+    const client = new BrowserSourceStageClient({
+      config: createConfig(), renderer, webgl2Available: "available",
+      webSocketFactory: createFakeWebSocketFactory().factory, location: createLocation(),
+      timers: createManualTimers(), heartbeatIntervalMs: 0
+    });
+    const receive = (message: unknown) => client.handleServerMessageData(JSON.stringify(message));
+    const sentAtIso = "2026-06-23T01:00:06.000Z";
+    const sample = {
+      type: "live-parameter-frame", protocolVersion: 2, sentAtIso,
+      frame: createLiveParameterFrame({ sequence: 22, sourceFrameTimestampMs: 1240, producedAtIso: sentAtIso })
+    };
+    receive({ ...resync(true), effectiveDynamicsTuning: createEffectiveDynamicsTuning(1) });
+    receive(sample);
+    const calls = [renderer.activeVariantSelections.length, renderer.dynamicsTuningProfiles.length];
+    receive({ ...resync(false), type: "runtime-export-changed" });
+    expect(renderer.clearCount).toBe(1);
+    expect(renderer.clearFrameCount).toBe(0);
+    expect([renderer.activeVariantSelections.length, renderer.dynamicsTuningProfiles.length]).toEqual(calls);
+    receive(sample);
+    receive({ ...resync(false), latestFrame: sample.frame });
+    expect(renderer.frames).toHaveLength(1);
+    expect(client.getSnapshot()).toMatchObject({
+      runtimeExportLoaded: false, renderStatus: "idle", frameAgeMs: null, fps: null
+    });
+    receive({ ...resync(true), type: "runtime-export-changed" });
+    expect(renderer.payloads).toHaveLength(2);
+    expect(renderer.dynamicsTuningProfiles.at(-1)).toBeNull();
+    expect(client.getSnapshot()).toMatchObject({ runtimeExportLoaded: true, renderStatus: "rendering" });
+  });
+
+  it("clears immediately on a socket error and still reconnects if clearing the canvas fails", () => {
+    const renderer = new FakeStageRenderer();
+    const sockets = createFakeWebSocketFactory();
+    const timers = createManualTimers();
+    const client = new BrowserSourceStageClient({
+      config: createConfig(), renderer, webgl2Available: "available", webSocketFactory: sockets.factory,
+      location: createLocation(), timers, heartbeatIntervalMs: 0
+    });
+    client.start();
+    const first = sockets.instances[0]!;
+    first.open();
+    first.message(JSON.stringify(resync(true)));
+    expect(client.getSnapshot().runtimeExportLoaded).toBe(true);
+    vi.spyOn(renderer, "clear").mockImplementationOnce(() => { throw new Error("context lost"); });
+    first.error();
+    expect(client.getSnapshot()).toMatchObject({ runtimeExportLoaded: false, renderStatus: "error" });
+    timers.runTimeouts();
+    expect(sockets.instances).toHaveLength(2);
+    sockets.instances[1]!.open();
+    sockets.instances[1]!.message(JSON.stringify(resync(false)));
+    expect(client.getSnapshot()).toMatchObject({ runtimeExportLoaded: false, renderStatus: "idle" });
+    client.stop();
+  });
+
+  it("reconnects without requesting a duplicate snapshot and supports explicit resync", () => {
     const timers = createManualTimers();
     const sockets = createFakeWebSocketFactory();
     const client = new BrowserSourceStageClient({
       config: createConfig(),
       renderer: new FakeStageRenderer(),
       webgl2Available: "available",
-      fetcher: createFetch({ ...createNotLoadedResponse() }),
       webSocketFactory: sockets.factory,
       location: createLocation(),
       timers,
@@ -119,6 +227,8 @@ describe("BrowserSourceStageClient", () => {
     expect(sockets.instances).toHaveLength(2);
 
     sockets.instances[1]?.open();
+    expect(readSentMessageTypes(sockets.instances[1])).not.toContain("browser-source-resync-request");
+    client.requestResync();
     expect(readSentMessageTypes(sockets.instances[1])).toContain(
       "browser-source-resync-request"
     );
@@ -131,7 +241,6 @@ describe("BrowserSourceStageClient", () => {
       config: createConfig(),
       renderer: new FakeStageRenderer(),
       webgl2Available: "available",
-      fetcher: createFetch(createNotLoadedResponse()),
       webSocketFactory: sockets.factory,
       location: createLocation(),
       timers: createManualTimers(),
@@ -148,7 +257,7 @@ describe("BrowserSourceStageClient", () => {
       "ws-open-attempt"
     ]);
     expect(sockets.instances[0]?.url).toBe(
-      "ws://127.0.0.1:49200/ws?token=test"
+      "ws://127.0.0.1:49200/ws?token=test&v=2"
     );
   });
 
@@ -158,7 +267,6 @@ describe("BrowserSourceStageClient", () => {
       config: createConfig(),
       renderer,
       webgl2Available: "available",
-      fetcher: createFetch(createNotLoadedResponse()),
       webSocketFactory: createFakeWebSocketFactory().factory,
       location: createLocation(),
       timers: createManualTimers(),
@@ -167,7 +275,7 @@ describe("BrowserSourceStageClient", () => {
 
     client.handleServerMessageData(JSON.stringify({
       type: "runtime-export-resync",
-      protocolVersion: 1,
+      protocolVersion: 2,
       runtimeExport: createBrowserSourcePayload(),
       runtimeExportStatus: createLoadedStatus(),
       stageDisplayState: createStageDisplayState({
@@ -218,7 +326,7 @@ describe("BrowserSourceStageClient", () => {
 
     client.handleServerMessageData(JSON.stringify({
       type: "live-parameter-cleared",
-      protocolVersion: 1,
+      protocolVersion: 2,
       sentAtIso: "2026-06-23T01:00:04.000Z"
     }));
 
@@ -237,7 +345,6 @@ describe("BrowserSourceStageClient", () => {
       config: createConfig(),
       renderer,
       webgl2Available: "available",
-      fetcher: createFetch(createNotLoadedResponse()),
       webSocketFactory: createFakeWebSocketFactory().factory,
       location: createLocation(),
       timers: createManualTimers(),
@@ -246,7 +353,7 @@ describe("BrowserSourceStageClient", () => {
 
     client.handleServerMessageData(JSON.stringify({
       type: "stage-display-state-changed",
-      protocolVersion: 1,
+      protocolVersion: 2,
       stageDisplayState: createStageDisplayState({
         transform: createStageViewTransform({
           zoomScale: 2.5,
@@ -272,7 +379,6 @@ describe("BrowserSourceStageClient", () => {
       config: createConfig(),
       renderer,
       webgl2Available: "available",
-      fetcher: createFetch(createNotLoadedResponse()),
       webSocketFactory: createFakeWebSocketFactory().factory,
       location: createLocation(),
       timers: createManualTimers(),
@@ -281,7 +387,7 @@ describe("BrowserSourceStageClient", () => {
 
     client.handleServerMessageData(JSON.stringify({
       type: "runtime-export-resync",
-      protocolVersion: 1,
+      protocolVersion: 2,
       runtimeExport: createBrowserSourcePayload(),
       runtimeExportStatus: createLoadedStatus(),
       stageDisplayState: createStageDisplayState(),
@@ -293,7 +399,7 @@ describe("BrowserSourceStageClient", () => {
     }));
     client.handleServerMessageData(JSON.stringify({
       type: "active-variant-selection-changed",
-      protocolVersion: 1,
+      protocolVersion: 2,
       activeVariantSelection: createActiveVariantSelection("var_smile"),
       sentAtIso: "2026-06-23T01:00:04.000Z"
     }));
@@ -323,7 +429,6 @@ describe("BrowserSourceStageClient", () => {
       config: createConfig(),
       renderer,
       webgl2Available: "available",
-      fetcher: createFetch(createNotLoadedResponse()),
       webSocketFactory: createFakeWebSocketFactory().factory,
       location: createLocation(),
       timers: createManualTimers(),
@@ -332,7 +437,7 @@ describe("BrowserSourceStageClient", () => {
 
     client.handleServerMessageData(JSON.stringify({
       type: "runtime-export-resync",
-      protocolVersion: 1,
+      protocolVersion: 2,
       runtimeExport: createBrowserSourcePayload(),
       runtimeExportStatus: createLoadedStatus(),
       stageDisplayState: createStageDisplayState(),
@@ -343,7 +448,7 @@ describe("BrowserSourceStageClient", () => {
     }));
     client.handleServerMessageData(JSON.stringify({
       type: "dynamics-tuning-changed",
-      protocolVersion: 1,
+      protocolVersion: 2,
       effectiveDynamicsTuning: createEffectiveDynamicsTuning(2),
       sentAtIso: "2026-06-23T01:00:04.000Z"
     }));
@@ -364,7 +469,6 @@ describe("BrowserSourceStageClient", () => {
       config: createConfig(),
       renderer,
       webgl2Available: "available",
-      fetcher: createFetch(createNotLoadedResponse()),
       webSocketFactory: sockets.factory,
       location: createLocation(),
       timers,
@@ -375,13 +479,14 @@ describe("BrowserSourceStageClient", () => {
 
     client.start();
     sockets.instances[0]?.open();
+    sockets.instances[0]?.message(JSON.stringify(resync(true)));
     await flushAsync();
     const initialDiagnosticsCount = readDiagnostics(sockets.instances[0]).length;
 
     nowMs = baseMs + 10;
     client.handleServerMessageData(JSON.stringify({
       type: "live-parameter-frame",
-      protocolVersion: 1,
+      protocolVersion: 2,
       frame: createLiveParameterFrame({
         sequence: 45,
         sourceFrameTimestampMs: 1050,
@@ -392,7 +497,7 @@ describe("BrowserSourceStageClient", () => {
     nowMs = baseMs + 20;
     client.handleServerMessageData(JSON.stringify({
       type: "live-parameter-frame",
-      protocolVersion: 1,
+      protocolVersion: 2,
       frame: createLiveParameterFrame({
         sequence: 46,
         sourceFrameTimestampMs: 1066,
@@ -426,7 +531,6 @@ describe("BrowserSourceStageClient", () => {
       config: createConfig(),
       renderer,
       webgl2Available: "available",
-      fetcher: createFetch(createNotLoadedResponse()),
       webSocketFactory: sockets.factory,
       location: createLocation(),
       timers,
@@ -436,6 +540,7 @@ describe("BrowserSourceStageClient", () => {
 
     client.start();
     sockets.instances[0]?.open();
+    sockets.instances[0]?.message(JSON.stringify(resync(false)));
     await flushAsync();
 
     animationFrames.runNext(100);
@@ -463,7 +568,6 @@ describe("BrowserSourceStageClient", () => {
       config: createConfig(),
       renderer,
       webgl2Available: "available",
-      fetcher: createFetch(createNotLoadedResponse()),
       webSocketFactory: createFakeWebSocketFactory().factory,
       location: createLocation(),
       timers: createManualTimers(),
@@ -473,7 +577,7 @@ describe("BrowserSourceStageClient", () => {
 
     client.handleServerMessageData(JSON.stringify({
       type: "runtime-export-resync",
-      protocolVersion: 1,
+      protocolVersion: 2,
       runtimeExport,
       runtimeExportStatus: createLoadedStatus(),
       stageDisplayState: createStageDisplayState(),
@@ -483,7 +587,7 @@ describe("BrowserSourceStageClient", () => {
     }));
     client.handleServerMessageData(JSON.stringify({
       type: "runtime-export-resync",
-      protocolVersion: 1,
+      protocolVersion: 2,
       runtimeExport,
       runtimeExportStatus: createLoadedStatus(),
       stageDisplayState: createStageDisplayState(),
@@ -497,7 +601,7 @@ describe("BrowserSourceStageClient", () => {
 
     client.handleServerMessageData(JSON.stringify({
       type: "runtime-export-changed",
-      protocolVersion: 1,
+      protocolVersion: 2,
       runtimeExport: createBrowserSourcePayload({
         packageRevision: 8,
         loadedAtIso: "2026-06-23T01:01:00.000Z"
@@ -518,7 +622,6 @@ describe("BrowserSourceStageClient", () => {
       renderer: null,
       webgl2Available: "unavailable",
       initialMessage: "Stage WebGL2 context is unavailable.",
-      fetcher: createFetch(createLoadedResponse()),
       webSocketFactory: sockets.factory,
       location: createLocation(),
       timers: createManualTimers(),
@@ -527,6 +630,7 @@ describe("BrowserSourceStageClient", () => {
 
     client.start();
     sockets.instances[0]?.open();
+    sockets.instances[0]?.message(JSON.stringify(resync(true)));
     await flushAsync();
 
     expect(client.getSnapshot()).toMatchObject({
@@ -544,6 +648,11 @@ describe("BrowserSourceStageClient", () => {
 });
 
 class FakeStageRenderer implements BrowserSourceStageRenderer {
+  readonly stageFrames: StageFrame[] = [];
+  setFrame(frame: StageFrame): void {
+    this.stageFrames.push(frame);
+  }
+
   readonly payloads: RuntimeExportLoadedPayload[] = [];
   readonly frames: RuntimePlayerLiveParameterFrame[] = [];
   readonly transforms: RuntimePlayerBrowserSourceStageViewTransform[] = [];
@@ -627,6 +736,10 @@ class FakeWebSocket implements BrowserSourceWebSocketLike {
 
   close(): void {
     this.emit("close", {});
+  }
+
+  error(): void {
+    this.emit("error", {});
   }
 
   open(): void {
@@ -748,16 +861,13 @@ function createManualAnimationFrames(): BrowserSourceAnimationFrames & {
   };
 }
 
-function createFetch(
-  response: RuntimePlayerBrowserSourceRuntimeExportResponse,
-  requestedUrls: string[] = []
-): BrowserSourceStageClientFetch {
-  return async (url) => {
-    requestedUrls.push(url);
-    return {
-      ok: true,
-      json: async () => response
-    };
+function resync(loaded: boolean) {
+  const { status: _status, ...data } = loaded ? createLoadedResponse() : createNotLoadedResponse();
+  return {
+    ...data,
+    type: "runtime-export-resync", protocolVersion: 2, latestFrame: null,
+    sentAtIso: "2026-06-23T01:00:02.000Z",
+    stageDisplayState: loaded ? data.stageDisplayState : createStageDisplayState({ transform: null })
   };
 }
 
@@ -788,8 +898,8 @@ function readDiagnostics(
 
 function createConfig() {
   return {
-    protocolVersion: 1,
-    webSocketPath: "/ws?token=test",
+    protocolVersion: 2,
+    webSocketPath: "/ws?token=test&v=2",
     runtimeExportStatusPath: "/runtime-export/status?token=test",
     runtimeExportPayloadPath: "/runtime-export/payload?token=test",
     clientDiagnosticsPath: "/browser-source/client-diagnostics?token=test"
@@ -958,6 +1068,7 @@ function createStageDisplayState(input: {
   readonly transform?: RuntimePlayerBrowserSourceStageViewTransform | null;
 } = {}) {
   return {
+    frame: defaultStageFrame,
     stageWindow: {
       bounds: {
         x: 100,
@@ -985,7 +1096,7 @@ function createStageViewTransform(input: {
       x: 16,
       y: -20
     },
-    coordinateSpace: "stage-viewport-px-v1"
+    coordinateSpace: "stage-frame-center-v2"
   };
 }
 

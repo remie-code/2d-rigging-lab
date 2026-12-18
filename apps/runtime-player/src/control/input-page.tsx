@@ -30,6 +30,7 @@ import {
   isInputReceiverActive
 } from "./control-window-formatters";
 import type { RuntimePlayerInputStatus } from "../preload/input-bridge-contract";
+import { ThreeDCalibrationStatus } from "./three-d-calibration-status";
 import type {
   RuntimePlayerInputCalibrationSectionStatus,
   RuntimePlayerInputProfileStartCalibrationRequest,
@@ -103,9 +104,10 @@ export function InputPage({
   const inputActive = isInputReceiverActive(inputStatus);
   const inputDisconnectEnabled =
     inputStatus !== null && inputStatus.connectionState !== "idle";
-  const calibration = profileStatus?.calibration ?? null;
+  const threeD = profileStatus?.threeDCalibration;
+  const calibration = threeD ? null : profileStatus?.calibration ?? null;
   const activeProfile = profileStatus?.activeProfile ?? null;
-  const calibrationSections = activeProfile?.calibrationSections ?? [];
+  const calibrationSections = threeD ? [] : activeProfile?.calibrationSections ?? [];
   const hasMissingCalibrationSection = calibrationSections.some(
     (section) => section.status === "missing"
   );
@@ -194,12 +196,20 @@ export function InputPage({
 
         <Panel title="Input Profile">
           <StatusRow label="Profile" value={getProfileStatusLabel(profileStatus)} />
+          {threeD ? (
+            <ThreeDCalibrationStatus
+              status={threeD}
+              onLookForward={onLookForward}
+              disabled={!lookForwardAvailable}
+            />
+          ) : (
+            <StatusRow
+              label="Range"
+              value={profileStatus?.activeProfile?.rangeStatus ?? "Not calibrated"}
+            />
+          )}
           <StatusRow
-            label="Range"
-            value={profileStatus?.activeProfile?.rangeStatus ?? "Not calibrated"}
-          />
-          <StatusRow
-            label="Neutral"
+            label={threeD ? "2D Neutral" : "Neutral"}
             value={
               profileStatus?.sessionNeutral === null ||
               profileStatus === null
@@ -222,10 +232,11 @@ export function InputPage({
                 Saved profile
               </span>
               <select
-                value={profileStatus.activeProfileId ?? ""}
+                value={profileStatus.temporaryDefaultsActive ? "" : profileStatus.activeProfileId ?? ""}
                 onChange={(event) => onSetActiveProfile(event.target.value)}
                 className="min-h-10 rounded-md border border-neutral-700 bg-neutral-950 px-3 text-neutral-100 outline-none focus:border-teal-500"
               >
+                {profileStatus.temporaryDefaultsActive ? <option value="" disabled>Temporary defaults</option> : null}
                 {profileStatus.profiles.map((profile) => (
                   <option key={profile.profileId} value={profile.profileId}>
                     {profile.displayName}
@@ -261,34 +272,30 @@ export function InputPage({
             </div>
           ) : null}
           <div className="mt-4 flex flex-wrap gap-2">
-            <IconTextButton
-              icon={Crosshair}
-              label="Look Forward"
-              onClick={onLookForward}
-              variant="secondary"
-              disabled={!lookForwardAvailable}
-            />
-            <IconTextButton
-              icon={Play}
-              label="Run Missing Only"
-              onClick={() =>
-                onStartCalibration({
-                  mode: "missing-only"
-                })
-              }
-              variant="secondary"
-              disabled={missingOnlyDisabled}
-            />
-            <IconTextButton
-              icon={RefreshCcw}
-              label="Full Calibration"
-              onClick={() =>
-                onStartCalibration({
-                  mode: "full"
-                })
-              }
-              variant="ghost"
-            />
+            {!threeD && (
+              <>
+                <IconTextButton
+                  icon={Crosshair}
+                  label="Look Forward"
+                  onClick={onLookForward}
+                  variant="secondary"
+                  disabled={!lookForwardAvailable}
+                />
+                <IconTextButton
+                  icon={Play}
+                  label="Run Missing Only"
+                  onClick={() => onStartCalibration({ mode: "missing-only" })}
+                  variant="secondary"
+                  disabled={missingOnlyDisabled}
+                />
+                <IconTextButton
+                  icon={RefreshCcw}
+                  label="Full Calibration"
+                  onClick={() => onStartCalibration({ mode: "full" })}
+                  variant="ghost"
+                />
+              </>
+            )}
             <IconTextButton
               icon={SlidersHorizontal}
               label="Use Temporary Defaults"

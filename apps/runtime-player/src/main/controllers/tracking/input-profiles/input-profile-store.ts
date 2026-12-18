@@ -1,4 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { renameSync } from "node:fs";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -27,6 +29,7 @@ export type InputProfileStoreOptions = {
 export class InputProfileStore {
   private readonly profileFilePath: string;
   private snapshot: InputProfileStoreSnapshot | null = null;
+  private initialRead?: Promise<InputProfileStoreSnapshot>;
 
   constructor(options: InputProfileStoreOptions) {
     if (options.profileFilePath !== undefined) {
@@ -50,16 +53,25 @@ export class InputProfileStore {
     return this.profileFilePath;
   }
 
+  getCachedSnapshot(): InputProfileStoreSnapshot | null {
+    return this.snapshot;
+  }
+
   async getSnapshot(): Promise<InputProfileStoreSnapshot> {
     if (this.snapshot !== null) {
       return this.snapshot;
     }
 
-    this.snapshot = await this.readSnapshot();
-    return this.snapshot;
+    // Startup IPC and Stage binding may both need the initial profile. A
+    // second, slower read must never replace a selection made after the first.
+    this.initialRead ??= this.readSnapshot().then(snapshot => this.snapshot = snapshot);
+    return this.initialRead;
   }
 
-  async saveProfile(profile: InputProfile): Promise<InputProfileStoreSnapshot> {
+  async saveProfile(
+    profile: InputProfile,
+    isCurrent: () => boolean = () => true
+  ): Promise<InputProfileStoreSnapshot> {
     const current = await this.getSnapshot();
     const profiles = [
       ...current.document.profiles.filter(
@@ -73,19 +85,12 @@ export class InputProfileStore {
       profiles
     };
 
-    await this.writeDocument(document);
-
-    this.snapshot = {
-      document,
-      state: "loaded",
-      warningMessages: []
-    };
-
-    return this.snapshot;
+    return this.writeDocument(document, isCurrent);
   }
 
   async setActiveProfileId(
-    profileId: string
+    profileId: string,
+    isCurrent: () => boolean = () => true
   ): Promise<InputProfileStoreSnapshot> {
     const current = await this.getSnapshot();
     const matchingProfile = current.document.profiles.find(
@@ -102,15 +107,7 @@ export class InputProfileStore {
       profiles: current.document.profiles
     };
 
-    await this.writeDocument(document);
-
-    this.snapshot = {
-      document,
-      state: "loaded",
-      warningMessages: []
-    };
-
-    return this.snapshot;
+    return this.writeDocument(document, isCurrent);
   }
 
   private async readSnapshot(): Promise<InputProfileStoreSnapshot> {
@@ -167,13 +164,25 @@ export class InputProfileStore {
     };
   }
 
-  private async writeDocument(document: InputProfileDocument): Promise<void> {
+  private async writeDocument(
+    document: InputProfileDocument,
+    isCurrent: () => boolean
+  ): Promise<InputProfileStoreSnapshot> {
     await mkdir(path.dirname(this.profileFilePath), { recursive: true });
-    await writeFile(
-      this.profileFilePath,
-      `${JSON.stringify(document, null, 2)}\n`,
-      "utf8"
-    );
+    const temporary = this.profileFilePath + "." + randomUUID() + ".tmp";
+    let installed = false;
+    try {
+      await writeFile(temporary, JSON.stringify(document, null, 2) + "\n", { flag: "wx" });
+      // Both saving a calibration and choosing a profile change activeProfileId.
+      // Check ownership immediately before replacing the file and cache together.
+      if (!isCurrent()) return this.getSnapshot();
+      renameSync(temporary, this.profileFilePath);
+      installed = true;
+      this.snapshot = { document, state: "loaded", warningMessages: [] };
+      return this.snapshot;
+    } finally {
+      if (!installed) await unlink(temporary).catch(() => {});
+    }
   }
 }
 

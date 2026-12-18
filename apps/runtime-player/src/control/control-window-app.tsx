@@ -23,6 +23,7 @@ import {
 } from "./control-window-formatters";
 import {
   ControlWindowShell,
+  isThreeDPage,
   type ControlWindowPage
 } from "./control-window-shell";
 import {
@@ -38,7 +39,10 @@ import { MappingPage } from "./mapping-page";
 import { OverviewPage } from "./overview-page";
 import { PerformanceDiagnosticsPage } from "./performance-diagnostics-page";
 import { StagePage } from "./stage-page";
-import { StageSettingsWarning } from "./stage-settings-warning";
+import { ThreeDPreviewPanel } from "./three-d-preview-panel";
+import { ThreeDCalibrationStatus } from "./three-d-calibration-status";
+import { StageSettingsWarning, subscribeStageSettingsWarning } from "./stage-settings-warning";
+import type { CharacterSelectionStatus } from "../preload/character-bridge-contract";
 import type {
   RuntimePlayerDynamicsTuningActionResult,
   RuntimePlayerDynamicsTuningGroupUpdateRequest,
@@ -102,6 +106,10 @@ let runtimeExportStartupRestoreRequested = false;
 export function ControlWindowApp(): ReactElement {
   const [activePage, setActivePage] =
     useState<ControlWindowPage>("overview");
+  const [selectionStatus, setSelectionStatus] = useState<CharacterSelectionStatus | null>(null);
+  const [selectionWarning, setSelectionWarning] = useState<string | null>(null);
+  const threeD = selectionStatus?.displayedKind === "3d";
+  const visiblePage = threeD && !isThreeDPage(activePage) ? "overview" : activePage;
   const [startupStatus, setStartupStatus] =
     useState<RuntimePlayerStartupStatus | null>(null);
   const [runtimeExportStatus, setRuntimeExportStatus] =
@@ -112,6 +120,8 @@ export function ControlWindowApp(): ReactElement {
     useState<RuntimePlayerInputDiagnosticsSnapshot | null>(null);
   const [inputProfileStatus, setInputProfileStatus] =
     useState<RuntimePlayerInputProfileStatus | null>(null);
+  const profileVersion = useRef(0);
+  const calibrationSession = useRef<string | undefined>(undefined);
   const [mappingStatus, setMappingStatus] =
     useState<RuntimePlayerMappingStatus | null>(null);
   const [dynamicsTuningStatus, setDynamicsTuningStatus] =
@@ -147,6 +157,13 @@ export function ControlWindowApp(): ReactElement {
     setActivePage("overview");
     window.scrollTo(0, 0);
   }
+
+  useEffect(() => subscribeStageSettingsWarning(
+    window.runtimePlayer.characters, setSelectionWarning, setSelectionStatus
+  ), []);
+  useEffect(() => {
+    if (selectionStatus?.loading) setFeedback(null);
+  }, [selectionStatus?.loading]);
 
   useEffect(() => {
     let active = true;
@@ -321,8 +338,12 @@ export function ControlWindowApp(): ReactElement {
     },
     onDiagnostics: setInputDiagnostics,
     onProfile(status) {
+      profileVersion.current++;
       setInputProfileStatus(status);
-      if (status.calibration !== null) setCalibrationName(status.calibration.displayName);
+      if (status.calibration && status.calibration.sessionId !== calibrationSession.current) {
+        setCalibrationName(status.calibration.displayName);
+      }
+      calibrationSession.current = status.calibration?.sessionId;
     },
     onMapping: setMappingStatus,
     onError: (error) => setFeedback({ tone: "error", message: getErrorMessage(error) })
@@ -516,9 +537,11 @@ export function ControlWindowApp(): ReactElement {
   async function runInputProfileAction(
     action: () => Promise<RuntimePlayerInputProfileActionResult>
   ): Promise<void> {
+    const version = profileVersion.current;
     try {
       const result = await action();
-      setInputProfileStatus(result.status);
+      if (result.superseded) return;
+      if (version === profileVersion.current) setInputProfileStatus(result.status);
       setFeedback({
         message: result.message,
         tone: result.result === "ok" ? "success" : "error"
@@ -652,12 +675,13 @@ export function ControlWindowApp(): ReactElement {
       : startupStatus?.stage.windowState === "created"
         ? "Created"
         : "Checking";
-  const runtimeExportLabel =
-    runtimeExportStatus?.statusLabel ?? pendingStatusLabel;
+  const runtimeExportLabel = selectionStatus?.loading ? "Loading model" :
+    threeD ? "3D model on Stage" : runtimeExportStatus?.statusLabel ?? pendingStatusLabel;
   const runtimeExportLoadedLabel =
     getRuntimeExportLoadedLabel(runtimeExportStatus);
-  const lookForwardAvailable =
-    inputDiagnostics?.trackingFrame !== undefined;
+  const calibration = inputProfileStatus?.threeDCalibration;
+  const lookForwardAvailable = !selectionStatus?.loading &&
+    (calibration?.canLookForward ?? (!threeD && inputDiagnostics?.trackingFrame !== undefined));
   // DATA: subsystem-availability markers (both are autonomous-host専有). The
   // Autonomous Host drives the body from physiology + channel, so its tracking
   // surfaces show品位ある空状態 and its header reads「Drive: Physiology」— never a
@@ -666,7 +690,8 @@ export function ControlWindowApp(): ReactElement {
   const providesChannel = channelStatus?.available === true;
   const drivenByPhysiology = providesPhysiology;
   const page = renderActivePage({
-    activePage,
+    activePage: visiblePage,
+    selectionStatus,
     runtimeExportStatus,
     inputStatus,
     inputProfileStatus,
@@ -714,7 +739,8 @@ export function ControlWindowApp(): ReactElement {
 
   return (
     <ControlWindowShell
-      activePage={activePage}
+      activePage={visiblePage}
+      selectionStatus={selectionStatus}
       hasTracking={physiologyAvailable === false}
       role={startupStatus?.role ?? null}
       runtimeExportLabel={runtimeExportLoadedLabel}
@@ -729,7 +755,7 @@ export function ControlWindowApp(): ReactElement {
       })}
       profileLabel={getProfileStatusLabel(inputProfileStatus)}
       profileTone={getProfileTone(inputProfileStatus)}
-      liveLabel={getLiveReadinessLabel({
+      liveLabel={threeD ? getThreeDLiveLabel(inputProfileStatus) : getLiveReadinessLabel({
         runtimeExportStatus,
         inputStatus,
         profileStatus: inputProfileStatus,
@@ -743,7 +769,7 @@ export function ControlWindowApp(): ReactElement {
         )
       }
       onFocusStage={() =>
-        void runStageAction(() => window.runtimePlayer.focusStage())
+        void runStageAction(() => window.runtimePlayer.stageView.focusStage())
       }
       lookForwardDisabled={!lookForwardAvailable}
       runtimeExportBusy={runtimeExportStatus?.status === "loading"}
@@ -764,12 +790,12 @@ export function ControlWindowApp(): ReactElement {
       ) : (
         <p role="status" className="text-sm text-neutral-300">Checking input availability</p>
       ))}
-      {activePage !== "overview" && (
-        <StageSettingsWarning api={window.runtimePlayer.characters} onOpenOverview={openOverview} />
+      {visiblePage !== "overview" && (
+        <StageSettingsWarning warning={selectionWarning} onOpenOverview={openOverview} />
       )}
       {page}
 
-      {physiologyAvailable === false && shouldRenderInputDiagnosticsPanel(activePage) ? (
+      {!threeD && physiologyAvailable === false && shouldRenderInputDiagnosticsPanel(visiblePage) ? (
         <InputDiagnosticsPanel
           status={inputStatus}
           diagnostics={inputDiagnostics}
@@ -786,6 +812,14 @@ export function ControlWindowApp(): ReactElement {
       />
     </ControlWindowShell>
   );
+}
+
+function getThreeDLiveLabel(profile: RuntimePlayerInputProfileStatus | null): string {
+  const calibration = profile?.threeDCalibration;
+  if (!calibration || calibration.phase === "loading") return "Checking";
+  if (calibration.phase === "calibrating") return "Calibrating";
+  if (calibration.tracking !== "tracked") return "Waiting for tracking";
+  return calibration.valid ? "Tracking" : "Needs 3D calibration";
 }
 
 // Tracking handlers only exist when the physiology subsystem is absent.
@@ -1032,6 +1066,7 @@ export function renderControlWindowDynamicsTuneRoute(input: {
 
 function renderActivePage(input: {
   readonly activePage: ControlWindowPage;
+  readonly selectionStatus: CharacterSelectionStatus | null;
   readonly runtimeExportStatus: RuntimeExportStatus | null;
   readonly inputStatus: RuntimePlayerInputStatus | null;
   readonly inputProfileStatus: RuntimePlayerInputProfileStatus | null;
@@ -1097,7 +1132,23 @@ function renderActivePage(input: {
     input.activePage === "input" || input.activePage === "mapping" || input.activePage === "physiology"
   )) return null;
   const motionDrive = input.physiologyStatus === null ? null : input.drivenByPhysiology;
+  if (input.selectionStatus?.loading && input.activePage !== "overview") {
+    return <p role="status" className="text-sm text-neutral-300">Loading model</p>;
+  }
   if (input.activePage === "live-controller") {
+    if (input.selectionStatus?.displayedKind === "3d") {
+      return (
+        <section className="grid min-w-0 gap-4 lg:grid-cols-2">
+          <ThreeDPreviewPanel selectionStatus={input.selectionStatus}
+            onFocusStage={() => void input.runStageAction(() => window.runtimePlayer.stageView.focusStage())} />
+          {input.inputProfileStatus?.threeDCalibration && (
+            <ThreeDCalibrationStatus status={input.inputProfileStatus.threeDCalibration}
+              disabled={!input.lookForwardAvailable}
+              onLookForward={() => void input.runInputProfileAction(() => window.runtimePlayer.inputProfile.lookForward())} />
+          )}
+        </section>
+      );
+    }
     return (
       <LiveControllerPage
         variantStatus={input.variantStatus}
@@ -1155,6 +1206,9 @@ function renderActivePage(input: {
   }
 
   if (input.activePage === "input") {
+    if (input.selectionStatus?.displayedKind === "3d" && !input.inputProfileStatus?.threeDCalibration) {
+      return <p role="status" className="text-sm text-neutral-300">Checking 3D calibration</p>;
+    }
     return (
       <InputPage
         inputStatus={input.inputStatus}
@@ -1289,6 +1343,7 @@ function renderActivePage(input: {
   if (input.activePage === "stage") {
     return (
       <StagePage
+        selectionStatus={input.selectionStatus}
         onOpenOverview={input.openOverview}
         stageState={input.stageState}
         inputProfileStatus={input.inputProfileStatus}
@@ -1297,7 +1352,7 @@ function renderActivePage(input: {
         drivenByPhysiology={motionDrive}
         stagePngCaptureBusy={input.stagePngCaptureBusy}
         onFocusStage={() =>
-          void input.runStageAction(() => window.runtimePlayer.focusStage())
+          void input.runStageAction(() => window.runtimePlayer.stageView.focusStage())
         }
         onResetView={() =>
           void input.runStageAction(() =>
@@ -1374,6 +1429,7 @@ function renderActivePage(input: {
 
   return (
     <OverviewPage
+      selectionStatus={input.selectionStatus}
       characters={window.runtimePlayer.characters}
       outputs={window.runtimePlayer.outputs}
       browserSourceStatus={input.browserSourceStatus}

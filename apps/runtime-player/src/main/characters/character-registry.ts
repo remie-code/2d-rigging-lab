@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 
@@ -9,6 +9,7 @@ export type RegisteredCharacter = {
 };
 
 export type RegisteredModel = {
+  readonly kind: "2d" | "3d";
   readonly modelId: string;
   readonly characterId: string;
   readonly name: string;
@@ -23,6 +24,7 @@ export type CharacterRegistrySnapshot = {
 };
 
 type Registration = {
+  readonly kind?: RegisteredModel["kind"];
   readonly directoryPath: string;
   readonly packageId: string;
   readonly modelName: string;
@@ -37,6 +39,7 @@ type Rename = {
 };
 
 type Registry = CharacterRegistrySnapshot & {
+  readonly version: 1 | 2;
   readonly lastEdited: ReadonlyMap<string, number>;
 };
 
@@ -55,7 +58,11 @@ function parseCharacter(value: unknown): RegisteredCharacter {
   return { characterId: value.characterId, name: value.name };
 }
 
-function parseModel(value: unknown): RegisteredModel {
+export function isStage3dPackageId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(value);
+}
+
+function parseModel(value: unknown, version: 1 | 2): RegisteredModel {
   if (
     !isRecord(value) || !isText(value.modelId) || !isText(value.characterId) ||
     !isText(value.name) || !isText(value.directoryPath) || !path.isAbsolute(value.directoryPath) ||
@@ -64,7 +71,11 @@ function parseModel(value: unknown): RegisteredModel {
     throw new Error("Invalid registered model.");
   }
   const { modelId, characterId, name, directoryPath, packageId } = value;
-  return { modelId, characterId, name, directoryPath, packageId };
+  if (version === 1 && "kind" in value) throw new Error("Unexpected model kind in v1 registry.");
+  const kind = version === 1 ? "2d" : value.kind;
+  if (kind !== "2d" && kind !== "3d") throw new Error("Invalid registered model kind.");
+  if (kind === "3d" && !isStage3dPackageId(packageId)) throw new Error("Invalid 3D package ID.");
+  return { kind, modelId, characterId, name, directoryPath, packageId };
 }
 
 function isRevision(value: unknown): value is number {
@@ -73,13 +84,13 @@ function isRevision(value: unknown): value is number {
 
 function parseRegistry(value: unknown): Registry {
   if (
-    !isRecord(value) || value.version !== 1 || !isRevision(value.revision) ||
+    !isRecord(value) || (value.version !== 1 && value.version !== 2) || !isRevision(value.revision) ||
     !Array.isArray(value.characters) || !Array.isArray(value.models) ||
     !value.models.length || value.revision < value.models.length
   ) {
     throw new Error("Unsupported or invalid character registry.");
   }
-  const revision = value.revision;
+  const { version, revision } = value;
   const lastEdited = new Map<string, number>();
   const characters = value.characters.map((entry: unknown) => {
     const character = parseCharacter(entry);
@@ -95,8 +106,8 @@ function parseRegistry(value: unknown): Registry {
   const modelIds = new Set<string>();
   const locations = new Set<string>();
   const models = value.models.map((entry: unknown) => {
-    const model = parseModel(entry);
-    const key = JSON.stringify([model.directoryPath, model.packageId]);
+    const model = parseModel(entry, version);
+    const key = JSON.stringify([model.kind, model.directoryPath, model.packageId]);
     if (!lastEdited.has(model.characterId) || modelIds.has(model.modelId) || locations.has(key)) {
       throw new Error("Duplicate model or unknown character.");
     }
@@ -104,20 +115,35 @@ function parseRegistry(value: unknown): Registry {
     locations.add(key);
     return model;
   });
-  return { revision, characters, models, lastEdited };
+  return { version, revision, characters, models, lastEdited };
 }
 
-async function loadRegistry(file: string): Promise<Registry> {
+async function loadRegistry(file: string): Promise<Registry & { v1Bytes?: Buffer }> {
   let bytes: Buffer;
   try {
     bytes = await readFile(file);
   } catch (error) {
     if (isRecord(error) && error.code === "ENOENT") {
-      return { revision: 0, characters: [], models: [], lastEdited: new Map() };
+      return { version: 1, revision: 0, characters: [], models: [], lastEdited: new Map() };
     }
     throw error;
   }
-  return parseRegistry(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+  const state = parseRegistry(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+  return state.version === 1 ? { ...state, v1Bytes: bytes } : state;
+}
+
+// A failed publication can leave the backup behind. Reuse it only if it
+// contains the exact same snapshot, never overwrite or follow a link.
+async function preserveV1(file: string, bytes: Buffer) {
+  const backup = file + ".v1.bak";
+  try {
+    await writeFile(backup, bytes, { flag: "wx", flush: true });
+  } catch (error) {
+    if (!isRecord(error) || error.code !== "EEXIST") throw error;
+    if (!(await lstat(backup)).isFile() || !(await readFile(backup)).equals(bytes)) {
+      throw new Error("The existing character registry backup does not match the current v1 file.");
+    }
+  }
 }
 
 // SQLite owns the OS file lock. A writer never tries to infer ownership from
@@ -141,13 +167,13 @@ async function acquireWriter(file: string) {
 
 async function saveRegistry(file: string, state: Registry) {
   const contents = JSON.stringify({
-    version: 1,
+    version: state.version,
     revision: state.revision,
     characters: state.characters.map((character) => ({
       ...character,
       editedAt: state.lastEdited.get(character.characterId)
     })),
-    models: state.models
+    models: state.version === 1 ? state.models.map(({ kind: _, ...model }) => model) : state.models
   });
   // Only the lock holder touches this fixed staging path, including cleanup
   // after a crash. Never follow a leftover link when opening it for writing.
@@ -190,9 +216,11 @@ export function createCharacterRegistry(defaultUserDataPath: string) {
     await mkdir(defaultUserDataPath, { recursive: true });
     const writer = await acquireWriter(file + ".lock");
     try {
-      const { result, next } = prepare(await loadRegistry(file));
+      const current = await loadRegistry(file);
+      const { result, next } = prepare(current);
       if (next) {
         if (!isRevision(next.revision)) throw new Error("Character registry revision overflow.");
+        if (current.v1Bytes && next.version === 2) await preserveV1(file, current.v1Bytes);
         await saveRegistry(file, next);
       }
       return result;
@@ -202,12 +230,12 @@ export function createCharacterRegistry(defaultUserDataPath: string) {
   }
 
   async function register(input: Registration): Promise<RegisteredModel> {
-    const { packageId, modelName, characterId, characterName } = input;
+    const { kind = "2d", packageId, modelName, characterId, characterName } = input;
     const directoryPath = await realpath(input.directoryPath);
     if (!(await stat(directoryPath)).isDirectory()) throw new Error("Expected a model directory.");
     return update((state) => {
       const existing = state.models.find((model) =>
-        model.directoryPath === directoryPath && model.packageId === packageId
+        model.kind === kind && model.directoryPath === directoryPath && model.packageId === packageId
       );
       if (existing) {
         if (characterId !== undefined && existing.characterId !== characterId) {
@@ -223,12 +251,13 @@ export function createCharacterRegistry(defaultUserDataPath: string) {
         ? parseCharacter({ characterId: id, name: characterName ?? modelName })
         : null;
       const model = parseModel({
-        modelId: randomUUID(), characterId: id, name: modelName, directoryPath, packageId
-      });
+        kind, modelId: randomUUID(), characterId: id, name: modelName, directoryPath, packageId
+      }, 2);
       const revision = state.revision + 1;
       return {
         result: model,
         next: {
+          version: kind === "3d" ? 2 : state.version,
           revision,
           characters: character ? [...state.characters, character] : state.characters,
           models: [...state.models, model],
@@ -250,6 +279,7 @@ export function createCharacterRegistry(defaultUserDataPath: string) {
       return {
         result: character,
         next: {
+          version: state.version,
           revision,
           characters: state.characters.map((entry) => entry.characterId === characterId ? character : entry),
           models: state.models,

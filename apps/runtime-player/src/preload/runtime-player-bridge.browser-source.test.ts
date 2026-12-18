@@ -1,3 +1,4 @@
+import { defaultStageFrame } from "../shared/stage-frame";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const electronMocks = vi.hoisted(() => ({
@@ -121,6 +122,7 @@ function createStatus(
     },
     latestFrame: null,
     stageDisplayState: {
+      frame: defaultStageFrame,
       stageWindow: {
         bounds: null
       },

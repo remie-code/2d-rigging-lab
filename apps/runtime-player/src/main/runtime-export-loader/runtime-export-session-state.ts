@@ -20,6 +20,11 @@ export class RuntimeExportSessionState {
     return this.#loadedPayload;
   }
 
+  clear(): RuntimeExportStatus {
+    this.#loadedPayload = null;
+    return this.#status = createEmptyRuntimeExportStatus();
+  }
+
   setLoading(
     directoryPath: string,
     operation: RuntimeExportLoadOperation = "manual-open"

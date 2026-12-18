@@ -8,6 +8,8 @@ import type {
   RuntimeExportStatus
 } from "../../preload/runtime-export-bridge-contract";
 import type { RuntimePlayerWindowSet } from "../window-management/runtime-player-windows";
+import type { Stage3dManifest } from "../models/three-d/stage3d-manifest";
+import type { ResolvedStageModel } from "../stage/selection/stage-selection";
 import type { RuntimeExportDirectoryLoadResult } from "./runtime-export-directory-loader";
 import { toRuntimeExportLoadError } from "./runtime-export-errors";
 import type { RuntimeExportSessionState } from "./runtime-export-session-state";
@@ -23,17 +25,34 @@ export type RuntimeExportAttachment = {
   readonly remember: () => Promise<void>;
 };
 
+export type ThreeDAttachment = RuntimeExportAttachment & {
+  readonly model: ResolvedStageModel;
+  readonly manifest: Stage3dManifest;
+};
+
+type StageLoadResult = RuntimeExportLoadResult | { result: "loaded" } | { result: "error"; message: string };
+
 // A request owns the registration it resolved, even while other directories
 // are being loaded. Prepare verifies the actual export before any attachment.
 export type RuntimeExportTarget = {
   readonly directoryPath: string;
+  readonly modelId?: string;
+} & ({
   readonly prepare: (
     loaded: RuntimeExportDirectoryLoadResult,
     isCurrent: () => boolean
   ) => Promise<RuntimeExportAttachment>;
-} | { readonly directoryPath: string; readonly error: unknown };
+} | { readonly error: unknown } | { readonly declined: string }
+  | { readonly prepareThreeD: () => Promise<ThreeDAttachment> });
 
 export type RuntimeExportLifecycleCallbacks = {
+  readonly onRequest?: (target: RuntimeExportTarget) => void;
+  readonly onRestoreDeclined?: (modelId: string, message: string) => void;
+  readonly onTwoDPresented?: () => MaybePromise<void>;
+  readonly onFailure?: (error: unknown, threeD: boolean) => string;
+  readonly onThreeDLoaded?: (
+    attachment: ThreeDAttachment, isCurrent: () => boolean, fail: (error: Error) => void
+  ) => Promise<void>;
   readonly onRuntimeExportChanging?: () => MaybePromise<void>;
   readonly onRuntimeExportLoaded?: (
     payload: RuntimeExportLoadedPayload,
@@ -66,7 +85,7 @@ export function createRuntimeExportLoadWorkflow(input: RuntimeExportLifecycleCal
   async function select(
     resolveDirectory: () => MaybePromise<RuntimeExportTarget | null>,
     operation: RuntimeExportLoadOperation
-  ): Promise<RuntimeExportLoadResult | null> {
+  ): Promise<StageLoadResult | null> {
     if (disposed) return superseded;
 
     // Preserve invocation order even when a dialog or registry read is
@@ -81,21 +100,58 @@ export function createRuntimeExportLoadWorkflow(input: RuntimeExportLifecycleCal
     }
     if (disposed || request < current) return superseded;
     if (target === null) return null;
+    if ("declined" in target) {
+      if (operation !== "manual-open" && target.modelId) {
+        input.onRestoreDeclined?.(target.modelId, target.declined);
+      }
+      return { result: "error", message: target.declined };
+    }
     const { directoryPath } = target;
 
     current = request;
     const isCurrent = () => !disposed && current === request;
     const { windows, session } = input;
+    input.onRequest?.(target);
+    const threeD = "prepareThreeD" in target;
+    const fail = async (error: unknown): Promise<StageLoadResult> => {
+      if (!isCurrent()) return superseded;
+      await input.onRuntimeExportCleared?.();
+      if (!isCurrent()) return superseded;
+      const message = input.onFailure?.(error, threeD) ?? "Could not load the model.";
+      if (threeD) {
+        broadcastStatus(windows, session.clear());
+        return { result: "error", message };
+      }
+      const status = session.setError({
+        directoryPath,
+        error: toRuntimeExportLoadError(error),
+        failedAtIso: new Date().toISOString(),
+        operation
+      });
+      broadcastStatus(windows, status);
+      return { result: "error", runtimeExport: status };
+    };
     try {
       await exclusive(async () => {
         if (!isCurrent()) return;
         await input.onRuntimeExportChanging?.();
         if (isCurrent()) {
-          broadcastStatus(windows, session.setLoading(directoryPath, operation));
+          broadcastStatus(windows, threeD ? session.clear() : session.setLoading(directoryPath, operation));
         }
       });
       if (!isCurrent()) return superseded;
       if ("error" in target) throw target.error;
+      if ("prepareThreeD" in target) {
+        const attachment = await target.prepareThreeD();
+        return await exclusive(async (): Promise<StageLoadResult> => {
+          if (!isCurrent()) return superseded;
+          if (!input.onThreeDLoaded) throw new Error("3D is unavailable.");
+          await input.onThreeDLoaded(attachment, isCurrent, error => {
+            void exclusive(() => fail(error));
+          });
+          return isCurrent() ? { result: "loaded" } : superseded;
+        });
+      }
       const loaded = await input.loadDirectory(directoryPath);
       if (!isCurrent()) return superseded;
       const attachment = await target.prepare(loaded, isCurrent);
@@ -109,27 +165,17 @@ export function createRuntimeExportLoadWorkflow(input: RuntimeExportLifecycleCal
         broadcastStatus(windows, status);
         sendToWindow(windows.stageWindow, runtimeExportBridgeChannels.loadedPayload, loaded.payload);
         await attachment.remember();
+        if (isCurrent()) await input.onTwoDPresented?.();
         return isCurrent() ? { result: "loaded", runtimeExport: status } : superseded;
       });
     } catch (error) {
-      return exclusive(async (): Promise<RuntimeExportLoadResult> => {
-        if (!isCurrent()) return superseded;
-        const status = session.setError({
-          directoryPath,
-          error: toRuntimeExportLoadError(error),
-          failedAtIso: new Date().toISOString(),
-          operation
-        });
-        await input.onRuntimeExportCleared?.();
-        if (!isCurrent()) return superseded;
-        broadcastStatus(windows, status);
-        return { result: "error", runtimeExport: status };
-      });
+      return exclusive(() => fail(error));
     }
   }
 
   return {
     select,
+    drain: () => pending,
     dispose: () => { disposed = true; }
   };
 }

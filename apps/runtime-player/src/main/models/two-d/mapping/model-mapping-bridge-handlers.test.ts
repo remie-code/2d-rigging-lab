@@ -25,6 +25,8 @@ import type { ModelMappingProfileDocument } from "./profiles/model-mapping-profi
 import { ModelMappingProfileStore } from "./profiles/model-mapping-profile-store";
 import { createModelMappingProfileTestPayload } from "./profiles/model-mapping-profile-test-fixtures.test-support";
 import { registerModelMappingBridgeHandlers } from "./model-mapping-bridge-handlers";
+import { createTemporaryDefaultInputProfile } from "../../../controllers/tracking/input-profiles/input-profile-defaults";
+import type { InputProfile } from "../../../controllers/tracking/input-profiles/input-profile-document";
 import type { TrackingObservationSource } from "../../../controllers/tracking/tracking-drive";
 import type { RuntimePlayerLiveParameterBridgeRegistration } from "../../../live-parameter-bridge-handlers";
 import type { RuntimePlayerWindowSet } from "../../../window-management/runtime-player-windows";
@@ -44,6 +46,110 @@ beforeEach(() => {
 });
 
 describe("registerModelMappingBridgeHandlers", () => {
+  it("clears once across unconfigured packets, resumes immediately and clears on the next loss", async () => {
+    const { bridge, readProfile, observe, live, smooth } = createFrameHarness();
+    await bridge.setRuntimeExportPayload(createModelMappingProfileTestPayload());
+    for (let i = 0; i < 120; ++i) {
+      observe.mockReturnValue(trackingSample(i));
+      await bridge.publishLatestParameterFrame();
+    }
+    expect(readProfile).toHaveBeenCalledTimes(120);
+    expect(live.clear).toHaveBeenCalledOnce();
+    expect(live.publishFrame).not.toHaveBeenCalled();
+    expect(smooth).not.toHaveBeenCalled();
+
+    const profile = createTemporaryDefaultInputProfile();
+    readProfile.mockResolvedValue(profile);
+    await bridge.publishLatestParameterFrame();
+    await bridge.publishLatestParameterFrame();
+    expect(live.publishFrame).toHaveBeenCalledTimes(2);
+    expect(live.publishFrame).toHaveBeenLastCalledWith(expect.objectContaining({
+      sequence: 2, sourceFrameTimestampMs: 119
+    }));
+    expect(smooth).toHaveBeenCalled();
+    smooth.mockClear();
+    readProfile.mockResolvedValue(null);
+    await bridge.publishLatestParameterFrame();
+    await bridge.publishLatestParameterFrame();
+    expect(live.clear).toHaveBeenCalledTimes(2);
+    expect(smooth).not.toHaveBeenCalled();
+    readProfile.mockResolvedValue(profile);
+    await bridge.publishLatestParameterFrame();
+    expect(live.publishFrame).toHaveBeenLastCalledWith(expect.objectContaining({ sequence: 3 }));
+  });
+
+  it("starts a new clear interval on attach, same-model reload, replacement and detach", async () => {
+    const { bridge, readProfile, observe, live } = createFrameHarness();
+    const model = createModelMappingProfileTestPayload();
+    const other = createModelMappingProfileTestPayload({ packageId: "other" });
+    const repeat = async () => {
+      await bridge.publishLatestParameterFrame();
+      await bridge.publishLatestParameterFrame();
+    };
+    await repeat();
+    expect(live.clear).toHaveBeenCalledOnce();
+    observe.mockReturnValue(null);
+    for (const payload of [model, model, other]) {
+      await bridge.setRuntimeExportPayload(payload);
+      await repeat();
+    }
+    expect(readProfile).not.toHaveBeenCalled();
+    expect(live.clear).toHaveBeenCalledTimes(4);
+    observe.mockReturnValue(trackingSample(2));
+    await repeat();
+    expect(readProfile).toHaveBeenCalledTimes(2);
+    expect(live.clear).toHaveBeenCalledTimes(4);
+    bridge.clearRuntimeExport();
+    await repeat();
+    expect(live.clear).toHaveBeenCalledTimes(5);
+    expect(live.publishFrame).not.toHaveBeenCalled();
+  });
+
+  it("always sends explicit resets and discards the profile read they interrupt", async () => {
+    const { bridge, readProfile, live, smooth } = createFrameHarness();
+    await bridge.setRuntimeExportPayload(createModelMappingProfileTestPayload());
+    await bridge.publishLatestParameterFrame();
+    let complete!: (profile: InputProfile) => void;
+    readProfile.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+    const pending = bridge.publishLatestParameterFrame();
+    bridge.clearLiveParameterFrame();
+    bridge.clearLiveParameterFrame();
+    complete(createTemporaryDefaultInputProfile());
+    await pending;
+    expect(live.clear).toHaveBeenCalledTimes(3);
+    await bridge.publishLatestParameterFrame();
+    await bridge.publishLatestParameterFrame();
+    expect(live.clear).toHaveBeenCalledTimes(4);
+    expect(live.publishFrame).not.toHaveBeenCalled();
+    expect(smooth).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("ignores late reads when the newer profile is available: %s", async available => {
+    const { bridge, readProfile, live } = createFrameHarness();
+    const profile = createTemporaryDefaultInputProfile();
+    await bridge.setRuntimeExportPayload(createModelMappingProfileTestPayload());
+    let complete!: (profile: InputProfile | null) => void;
+    readProfile.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }))
+      .mockResolvedValueOnce(available ? profile : null);
+    const pending = bridge.publishLatestParameterFrame();
+    await bridge.publishLatestParameterFrame();
+    complete(available ? null : profile);
+    await pending;
+    expect(live.clear).toHaveBeenCalledTimes(available ? 0 : 1);
+    expect(live.publishFrame).toHaveBeenCalledTimes(available ? 1 : 0);
+    await bridge.publishLatestParameterFrame();
+    expect(live.clear).toHaveBeenCalledOnce();
+  });
+
+  it("retries an automatic clear that failed before delivery", async () => {
+    const { bridge, live } = createFrameHarness();
+    vi.mocked(live.clear).mockImplementationOnce(() => { throw new Error("delivery"); });
+    await expect(bridge.publishLatestParameterFrame()).rejects.toThrow("delivery");
+    await bridge.publishLatestParameterFrame();
+    await bridge.publishLatestParameterFrame();
+    expect(live.clear).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["detach", "replace"])("discards delayed mapping profile loads after %s", async change => {
     const mappingState = new RuntimePlayerLiveMappingState();
     const profileStore = new ModelMappingProfileStore({ userDataPath: "unused" });
@@ -133,6 +239,28 @@ describe("registerModelMappingBridgeHandlers", () => {
     });
   });
 });
+
+function trackingSample(timestampMs: number) {
+  return { timestampMs, blendshapes: {}, head: { rotationEulerDeg: { x: 0, y: -15, z: 0 } } };
+}
+
+function createFrameHarness() {
+  const live = createFakeLiveParameters();
+  const bodyFollowState = new RuntimePlayerBodyFollowState();
+  const smooth = vi.spyOn(bodyFollowState, "apply");
+  const observe = vi.fn<TrackingObservationSource["getLatestTrackingFrame"]>()
+    .mockReturnValue(trackingSample(1));
+  const readProfile = vi.fn<() => Promise<InputProfile | null>>().mockResolvedValue(null);
+  const bridge = registerModelMappingBridgeHandlers({
+    windows: createFakeWindows(),
+    inputState: { getLatestTrackingFrame: observe, getSessionNeutral: () => null },
+    mappingState: new RuntimePlayerLiveMappingState(),
+    liveParameters: live,
+    bodyFollowState,
+    getActiveInputProfile: readProfile
+  });
+  return { bridge, readProfile, observe, live, smooth };
+}
 
 class CountingBodyFollowState extends RuntimePlayerBodyFollowState {
   resetCalls = 0;

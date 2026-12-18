@@ -1,3 +1,4 @@
+import { createStageFrameGl } from "./stage-frame-gl.fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const rendererMocks = vi.hoisted(() => ({
@@ -126,12 +127,14 @@ describe("StaticStageCanvasRenderer live suspension behavior", () => {
 
     expect(onViewTransformChanged).toHaveBeenCalledTimes(1);
     windowStub.runAnimationFrame(1);
-    expect(readLatestViewportTranslateX()).toBeCloseTo(91.2, 1);
+    const displayScale = 360 / 1920;
+    const left = 320 - 1080 * 0.84 * displayScale / 2;
+    expect(readLatestViewportTranslateX()).toBeCloseTo(left + 40 * displayScale, 9);
 
     renderer.setDisplayViewTransform(null);
     windowStub.runAnimationFrame(2);
 
-    expect(readLatestViewportTranslateX()).toBeCloseTo(56.2, 1);
+    expect(readLatestViewportTranslateX()).toBeCloseTo(left + 5 * displayScale, 9);
   });
 });
 
@@ -170,6 +173,7 @@ function createWindowStub(): {
 }
 
 function createCanvasStub(): {
+  readonly getContext: () => ReturnType<typeof createStageFrameGl>;
   width: number;
   height: number;
   readonly clientWidth: number;
@@ -186,7 +190,9 @@ function createCanvasStub(): {
   readonly releasePointerCapture: ReturnType<typeof vi.fn>;
   readonly hasPointerCapture: ReturnType<typeof vi.fn>;
 } {
+  const gl = createStageFrameGl();
   return {
+    getContext: () => gl,
     width: 0,
     height: 0,
     clientWidth: 640,

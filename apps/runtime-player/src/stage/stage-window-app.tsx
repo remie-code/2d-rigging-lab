@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
+import type { StageFrame } from "../shared/stage-frame";
 
-import type {
-  RuntimeExportStatus,
-  RuntimeExportLoadedPayload
-} from "../preload/runtime-export-bridge-contract";
+import type { RuntimeExportLoadedPayload } from "../preload/runtime-export-bridge-contract";
 import type {
   RuntimePlayerEffectiveDynamicsTuningProfile
 } from "../preload/dynamics-tuning-bridge-contract";
 import type {
   RuntimePlayerStageArrangeState,
+  RuntimePlayerStageViewTransform,
   RuntimePlayerStageViewStatusReport
 } from "../preload/runtime-player-bridge-contract";
 import type {
@@ -39,6 +38,7 @@ export function StageWindowApp(): ReactElement {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [renderState, setRenderState] = useState<StageRenderState>("empty");
   const [arrangeModeEnabled, setArrangeModeEnabled] = useState(false);
+  const [frame, setFrame] = useState<StageFrame | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -77,7 +77,6 @@ export function StageWindowApp(): ReactElement {
       };
     }
 
-    applyStoredStageViewTransform(renderer);
     applyActiveVariantSelection(renderer);
     applyEffectiveDynamicsTuning(renderer);
     reportStageViewStatus(createStageEmptyStatusReport());
@@ -91,16 +90,37 @@ export function StageWindowApp(): ReactElement {
       setArrangeModeEnabled(state.arrangeModeEnabled);
     };
 
+    // A reopened window can receive a model before its frame and saved view.
+    // Only the newest payload may render once both have arrived.
+    let hasFrame = false;
+    let hasView = false;
+    let payloadChanged = false;
+    let liveRevision = 0;
+    let pendingPayload: RuntimeExportLoadedPayload | null = null;
     const renderPayload = (payload: RuntimeExportLoadedPayload): void => {
       if (!active) {
         return;
       }
+      if (!hasFrame || !hasView) {
+        pendingPayload = payload;
+        return;
+      }
+      pendingPayload = null;
 
       try {
         const result = renderer.setPayload(payload);
         reportStageViewStatus(createStageLoadedStatusReport(result));
         setRenderState("loaded");
-        applyLatestLiveParameterFrame(renderer);
+        const revision = ++liveRevision;
+        window.runtimePlayerStage.liveParameters.getLatestFrame()
+          .then((latest) => {
+            if (active && revision === liveRevision && latest !== null) {
+              renderer.setLiveParameterFrame(latest);
+            }
+          })
+          .catch((error: unknown) => {
+            console.error("Stage live parameter frame read failed.", error);
+          });
       } catch (error) {
         console.error("Stage render failed.", error);
         clearRendererAfterError(renderer);
@@ -116,6 +136,8 @@ export function StageWindowApp(): ReactElement {
       if (!active) {
         return;
       }
+      pendingPayload = null;
+      liveRevision++;
 
       try {
         renderer.clear();
@@ -131,8 +153,48 @@ export function StageWindowApp(): ReactElement {
       }
     };
 
+    const reportViewError = (error: unknown): void => {
+      if (!active) return;
+      clearRendererAfterError(renderer);
+      reportStageViewStatus(createStageErrorStatusReport({
+        message: "Stage frame or view could not be applied.",
+        error
+      }));
+      setRenderState("error");
+    };
+    const applyFrame = (next: StageFrame): void => {
+      if (!active) return;
+      try {
+        renderer.setFrame(next);
+        setFrame(next);
+        hasFrame = true;
+        if (pendingPayload) renderPayload(pendingPayload);
+      } catch (error) {
+        reportViewError(error);
+      }
+    };
+    const applyView = (transform: RuntimePlayerStageViewTransform): void => {
+      if (!active) return;
+      try {
+        renderer.setViewTransform(readStageViewTransform(transform), { notify: false });
+        hasView = true;
+        if (pendingPayload) renderPayload(pendingPayload);
+      } catch (error) {
+        reportViewError(error);
+      }
+    };
+    const { stageView } = window.runtimePlayerStage;
+    const unsubscribeFrame = stageView.onFrameChanged(applyFrame);
+    const unsubscribeStageViewTransform = stageView.onApplyViewTransformRequested(applyView);
+    stageView.getFrame()
+      .then((initial) => { if (!hasFrame) applyFrame(initial); })
+      .catch((error: unknown) => { if (!hasFrame) reportViewError(error); });
+    stageView.getViewTransform()
+      .then((initial) => { if (!hasView) applyView(initial); })
+      .catch((error: unknown) => { if (!hasView) reportViewError(error); });
     window.runtimePlayerStage.runtimeExport.getLoadedPayload()
       .then((payload) => {
+        if (payloadChanged) return;
         if (payload === null) {
           clearStage();
           return;
@@ -140,15 +202,19 @@ export function StageWindowApp(): ReactElement {
 
         renderPayload(payload);
       })
-      .catch(clearStage);
+      .catch(() => { if (!payloadChanged) clearStage(); });
 
     const unsubscribe =
       window.runtimePlayerStage.runtimeExport.onLoadedPayload((payload) => {
+        payloadChanged = true;
         renderPayload(payload);
       });
     const unsubscribeStatus =
       window.runtimePlayerStage.runtimeExport.onStatusChanged((status) => {
-        handleStatusChange(status, clearStage);
+        if (status.status !== "loaded") {
+          payloadChanged = true;
+          clearStage();
+        }
       });
     const unsubscribeVariantStatus =
       window.runtimePlayerStage.variants.onStatusChanged((status) => {
@@ -178,26 +244,6 @@ export function StageWindowApp(): ReactElement {
           }
         }
       );
-    const unsubscribeStageViewTransform =
-      window.runtimePlayerStage.stageView.onApplyViewTransformRequested((transform) => {
-        if (!active) {
-          return;
-        }
-
-        try {
-          renderer.setViewTransform(readStageViewTransform(transform), {
-            notify: false
-          });
-        } catch (error) {
-          console.error("Stage view transform apply failed.", error);
-          clearRendererAfterError(renderer);
-          reportStageViewStatus(createStageErrorStatusReport({
-            message: "Stage view transform apply failed.",
-            error
-          }));
-          setRenderState("error");
-        }
-      });
     const unsubscribeStageDisplayViewTransform =
       window.runtimePlayerStage.stageView.onApplyDisplayViewTransformRequested(
         (transform) => {
@@ -235,6 +281,7 @@ export function StageWindowApp(): ReactElement {
           return;
         }
 
+        liveRevision++;
         renderer.setLiveParameterFrame(frame);
       });
     const unsubscribeLiveParameterClear =
@@ -243,6 +290,7 @@ export function StageWindowApp(): ReactElement {
           return;
         }
 
+        liveRevision++;
         renderer.clearLiveParameterFrame();
       });
     const unsubscribePngCapture =
@@ -263,6 +311,7 @@ export function StageWindowApp(): ReactElement {
       unsubscribeStatus();
       unsubscribeVariantStatus();
       unsubscribeDynamicsTuning();
+      unsubscribeFrame();
       unsubscribeStageViewTransform();
       unsubscribeStageDisplayViewTransform();
       unsubscribeArrangeState();
@@ -284,8 +333,29 @@ export function StageWindowApp(): ReactElement {
         aria-hidden="true"
         className="stage-render-canvas"
       />
+      {frame !== null && <StageFrameGuide frame={frame} />}
       <StageArrangeOverlay enabled={arrangeModeEnabled} />
     </main>
+  );
+}
+
+// Keep the guide outside the drawing buffer used for PNG capture.
+export function StageFrameGuide({ frame }: { readonly frame: StageFrame }): ReactElement {
+  const aspect = frame.logicalWidth / frame.logicalHeight;
+  return (
+    <div
+      className="stage-frame-guide"
+      aria-hidden="true"
+      style={{
+        position: "absolute",
+        pointerEvents: "none",
+        inset: 0,
+        margin: "auto",
+        width: `min(100vw, ${100 * aspect}vh)`,
+        height: `min(100vh, ${100 / aspect}vw)`,
+        boxShadow: "inset 0 0 0 1px #86e8dc, inset 0 0 0 2px #102a2acc"
+      }}
+    />
   );
 }
 
@@ -336,15 +406,6 @@ export function StageArrangeOverlay({
       </div>
     </div>
   );
-}
-
-function handleStatusChange(
-  status: RuntimeExportStatus,
-  clearStage: () => void
-): void {
-  if (status.status !== "loaded") {
-    clearStage();
-  }
 }
 
 function createStageLoadedStatusReport(input: {
@@ -419,34 +480,6 @@ function reportStageRenderMetrics(
     .reportRenderMetrics(snapshot)
     .catch((error: unknown) => {
       console.error("Stage render metrics report failed.", error);
-    });
-}
-
-function applyStoredStageViewTransform(
-  renderer: StaticStageCanvasRenderer
-): void {
-  window.runtimePlayerStage.stageView.getViewTransform()
-    .then((transform) => {
-      renderer.setViewTransform(readStageViewTransform(transform), {
-        notify: false
-      });
-    })
-    .catch((error: unknown) => {
-      console.error("Stage view transform read failed.", error);
-    });
-}
-
-function applyLatestLiveParameterFrame(
-  renderer: StaticStageCanvasRenderer
-): void {
-  window.runtimePlayerStage.liveParameters.getLatestFrame()
-    .then((frame) => {
-      if (frame !== null) {
-        renderer.setLiveParameterFrame(frame);
-      }
-    })
-    .catch((error: unknown) => {
-      console.error("Stage live parameter frame read failed.", error);
     });
 }
 

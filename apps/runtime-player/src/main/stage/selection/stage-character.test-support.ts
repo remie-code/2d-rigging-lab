@@ -48,6 +48,13 @@ class FakeWindow extends EventEmitter {
     if (previous.width !== bounds.width || previous.height !== bounds.height) this.emit("resize");
   }
   isDestroyed = () => false;
+  isMinimized = () => false;
+  private visible = true;
+  isVisible = () => this.visible;
+  show = () => { this.visible = true; };
+  showInactive = this.show;
+  focus = vi.fn();
+  hide = () => { this.visible = false; };
   setIgnoreMouseEvents = vi.fn();
   setAlwaysOnTop = vi.fn();
   setTitle = vi.fn();
@@ -114,18 +121,22 @@ export async function launchStage(defaultUserDataPath: string, role: RuntimePlay
     quit,
     controlSend: context.windows[0]!.webContents.send,
     previewSend: context.windows[1]!.webContents.send,
+    previewVisible: context.windows[1]!.isVisible,
     previewBounds: context.windows[1]!.getBounds,
     movePreview: (bounds: RuntimePlayerWindowBounds) => run(() => context.windows[1]!.setBounds(bounds)),
     state: () => run(() => context.invoke(viewIpc.getState)),
+    focusPreview: () => run(() => context.invoke(viewIpc.focusStage)),
     resetView: () => run(() => context.invoke(viewIpc.resetView)),
     alwaysOnTop: (value: boolean) => run(() => context.invoke(viewIpc.setAlwaysOnTop, value)),
     setReaction: (reaction: number) => run(() => context.invoke(viewIpc.updateStageMotionSettings, { reaction })),
     read: () => run(characters.read),
     retry: () => run(characters.retry),
     select: (modelId: string) => run(() => characters.select(modelId)),
-    async register(directory: string, name: string) {
+    async register(directory: string, name: string, kind: "2d" | "3d" = "2d") {
       choose(directory);
-      const result = await run(() => characters.register({ characterName: name, modelName: name }));
+      const result = await run(() => characters.register({
+        characterName: name, modelName: name, ...(kind === "3d" && { kind })
+      }));
       expect(result).toMatchObject({ result: "registered" });
       if (result.result !== "registered") throw new Error("Registration failed");
       return result.modelId;

@@ -4,12 +4,30 @@ import { describe, expect, it } from "vitest";
 
 import {
   applyRuntimeVariantStatusToStageRenderer,
-  StageArrangeOverlay
+  StageArrangeOverlay,
+  StageFrameGuide
 } from "./stage-window-app";
 import type {
   RuntimePlayerActiveVariantSelectionState,
   RuntimePlayerVariantControllerStatus
 } from "../preload/runtime-variant-bridge-contract";
+
+describe("StageFrameGuide", () => {
+  it("centres the non-interactive preview guide at the frame aspect for either output resolution", () => {
+    const guide = (pixelWidth: number, pixelHeight: number) => renderToStaticMarkup(
+      createElement(StageFrameGuide, {
+        frame: { logicalWidth: 1620, logicalHeight: 1920, pixelWidth, pixelHeight }
+      })
+    );
+    const markup = guide(1080, 1280);
+    expect(markup).toContain('class="stage-frame-guide"');
+    expect(markup).toContain("pointer-events:none");
+    expect(markup).toContain("margin:auto");
+    expect(markup).toContain("width:min(100vw, 84.375vh)");
+    expect(markup).toContain("height:min(100vh, 118.518");
+    expect(guide(1620, 1920)).toBe(markup);
+  });
+});
 
 describe("StageArrangeOverlay", () => {
   it("renders nothing in normal Stage mode", () => {

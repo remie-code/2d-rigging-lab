@@ -248,6 +248,7 @@ function isAllowedViteDevAssetPath(pathname: string): boolean {
     pathname.startsWith("/shared/") ||
     pathname.startsWith("/styles/") ||
     pathname.startsWith("/preload/browser-source-") ||
+    pathname === "/preload/dynamics-tuning-bridge-contract.ts" ||
     pathname === "/preload/runtime-player-bridge-contract.ts" ||
     pathname === "/preload/live-parameter-bridge-contract.ts" ||
     pathname === "/preload/runtime-export-bridge-contract.ts" ||

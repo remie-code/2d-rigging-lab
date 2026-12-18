@@ -554,7 +554,7 @@ it("composes Soul sentence motion, external envelopes and speech through the liv
 
     const stage = new RuntimePlayerStageMotionRuntime();
     const settings = deriveStagePresenceStageMotionSettings({ enabled: false, strength: 1 });
-    const baseTransform = { coordinateSpace: "stage-viewport-px-v1", pan: { x: 0, y: 0 }, zoomScale: 1 } as const;
+    const baseTransform = { coordinateSpace: "stage-frame-center-v2", pan: { x: 0, y: 0 }, zoomScale: 1 } as const;
     function stageFrame() {
       const signal = heart.getLatestStageMotionSignal();
       return stage.update({

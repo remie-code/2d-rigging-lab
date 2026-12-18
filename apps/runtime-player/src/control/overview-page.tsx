@@ -32,7 +32,9 @@ import {
 import type { ControlWindowPage } from "./control-window-shell";
 import { CharacterSelectionPanel } from "./selection/character-selection-panel";
 import { OutputPanel } from "./outputs/output-panel";
-import type { CharacterApi } from "../preload/character-bridge-contract";
+import type { CharacterApi, CharacterSelectionStatus } from "../preload/character-bridge-contract";
+import { ThreeDCalibrationStatus } from "./three-d-calibration-status";
+import { ThreeDPreviewPanel } from "./three-d-preview-panel";
 import type { RuntimePlayerOutputApi } from "../preload/output-bridge-contract";
 import type { RuntimePlayerBrowserSourceStatus } from "../preload/browser-source-status-contract";
 import type {
@@ -59,6 +61,7 @@ import type {
 
 export function OverviewPage({
   characters,
+  selectionStatus,
   outputs,
   browserSourceStatus,
   runtimeExportStatus,
@@ -82,6 +85,7 @@ export function OverviewPage({
   lookForwardAvailable
 }: {
   readonly characters: CharacterApi;
+  readonly selectionStatus?: CharacterSelectionStatus | null;
   readonly outputs: RuntimePlayerOutputApi;
   readonly browserSourceStatus: RuntimePlayerBrowserSourceStatus | null;
   readonly runtimeExportStatus: RuntimeExportStatus | null;
@@ -113,7 +117,10 @@ export function OverviewPage({
     erroredRuntimeExport?.operation === "startup-restore" ||
     erroredRuntimeExport?.operation === "retry-restore";
 
-  const modelPanel = (
+  const threeD = selectionStatus?.displayedKind === "3d";
+  const modelPanel = threeD ? (
+    <ThreeDPreviewPanel selectionStatus={selectionStatus} onOpenStage={() => onSelectPage("stage")} />
+  ) : (
     <ModelOverviewPanel
       runtimeExportStatus={runtimeExportStatus}
       erroredRuntimeExport={erroredRuntimeExport}
@@ -129,6 +136,8 @@ export function OverviewPage({
       <OutputPanel api={outputs} browserStatus={browserSourceStatus} />
     </div>
   );
+
+  if (selectionStatus?.loading) return <div className="grid gap-4">{stageControls}</div>;
 
   // The available subsystems determine the remaining panels.
   if (physiologyStatus === null) {
@@ -161,35 +170,53 @@ export function OverviewPage({
     );
   }
 
+  const inputSource = (
+    <section className="grid gap-4 lg:grid-cols-2">
+      {modelPanel}
+
+      <Panel title="Input Source">
+        <StatusRow
+          label="Connection"
+          value={getInputConnectionLabel(inputStatus)}
+        />
+        <StatusRow label="FPS" value={formatInputFps(inputStatus)} />
+        <StatusRow
+          label="Last packet"
+          value={formatInputLastPacket(inputStatus)}
+        />
+        <StatusRow label="Remote" value={formatInputRemote(inputStatus)} />
+        <div className="mt-4">
+          <IconTextButton
+            icon={Plug}
+            label={inputBusy ? "Connecting" : "Connect Input"}
+            onClick={onConnectInput}
+            variant="secondary"
+            disabled={inputBusy || inputStatus?.connectionState === "receiving"}
+          />
+        </div>
+      </Panel>
+    </section>
+  );
+
+  if (threeD) {
+    return (
+      <div className="grid gap-4">
+        {stageControls}
+        {inputSource}
+        <Panel title="Input Profile">
+          <StatusRow label="Profile" value={getProfileStatusLabel(profileStatus)} />
+          {profileStatus?.threeDCalibration
+            ? <ThreeDCalibrationStatus status={profileStatus.threeDCalibration} disabled={!lookForwardAvailable} onLookForward={onLookForward} />
+            : <p role="status" className="text-sm text-neutral-300">Checking 3D calibration</p>}
+        </Panel>
+      </div>
+    );
+  }
+
   return (
     <div className="grid gap-4">
       {stageControls}
-      <section className="grid gap-4 lg:grid-cols-2">
-        {modelPanel}
-
-        <Panel title="Input Source">
-          <StatusRow
-            label="Connection"
-            value={getInputConnectionLabel(inputStatus)}
-          />
-          <StatusRow label="FPS" value={formatInputFps(inputStatus)} />
-          <StatusRow
-            label="Last packet"
-            value={formatInputLastPacket(inputStatus)}
-          />
-          <StatusRow label="Remote" value={formatInputRemote(inputStatus)} />
-          <div className="mt-4">
-            <IconTextButton
-              icon={Plug}
-              label={inputBusy ? "Connecting" : "Connect Input"}
-              onClick={onConnectInput}
-              variant="secondary"
-              disabled={inputBusy || inputStatus?.connectionState === "receiving"}
-            />
-          </div>
-        </Panel>
-      </section>
-
+      {inputSource}
       <section className="grid gap-4 lg:grid-cols-2">
         <Panel title="Input Profile">
           <StatusRow

@@ -1,7 +1,8 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { defaultStageFrame } from "../../shared/stage-frame";
 import type { StageOutputSink } from "../stage/stage-output";
 import type { ConnectOutput } from "./output-endpoint";
 import { createBrowserSourceOutput } from "./browser-source-output";
@@ -33,9 +34,10 @@ function endpoint() {
 function fixture(options: { settings?: OutputSettings; directory?: string } = {}) {
   const browser = endpoint();
   const spout2 = endpoint();
+  const onFrameChanged = vi.fn();
   const sinks = new Set<StageOutputSink>();
   const manager = createOutputManager({
-    browser, spout2,
+    browser, spout2, onFrameChanged,
     slotUserDataPath: options.directory ?? "unused",
     ...(options.directory ? {} : { settings: options.settings ?? {
       load: async (kind) => kind === "browser", save: async () => {}
@@ -46,8 +48,188 @@ function fixture(options: { settings?: OutputSettings; directory?: string } = {}
       return () => sinks.delete(sink);
     }
   });
-  return { browser, spout2, sinks, manager };
+  return { browser, spout2, sinks, manager, onFrameChanged };
 }
+
+const wide = { ...defaultStageFrame, logicalWidth: 1620, pixelHeight: 1280 };
+
+async function frameDirectory() {
+  const root = await mkdtemp(path.join(tmpdir(), "stage-frame-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const directory = path.join(root, "first");
+  const outputs = path.join(directory, "outputs");
+  await mkdir(outputs, { recursive: true });
+  return { directory, outputs, file: path.join(outputs, "frame.json"), other: path.join(root, "second") };
+}
+
+describe("Stage frame settings", () => {
+  it("loads the saved frame before honoring an immediate ON during restore", async () => {
+    const { directory, file } = await frameDirectory();
+    await writeFile(file, JSON.stringify({ version: 1, frame: wide }));
+    const { manager, spout2 } = fixture({ directory });
+    const startedWith: unknown[] = [];
+    spout2.start.mockImplementation(async () => { startedWith.push(manager.getSpout2Frame()); });
+    await Promise.all([manager.restore(), manager.setEnabled("spout2", true)]);
+    expect(startedWith).toEqual([wide]);
+    expect(manager.getStatus().spout2).toMatchObject({ enabled: true, state: "running" });
+    await manager.dispose();
+  });
+
+  it("serializes rapid edits and prevents an earlier deferred ON from overtaking OFF", async () => {
+    const { directory, file } = await frameDirectory();
+    const { manager, spout2 } = fixture({ directory });
+    await manager.restore();
+    const full = { ...wide, pixelWidth: 1620, pixelHeight: 1920 };
+    await Promise.all([
+      manager.setFrame(wide), manager.setEnabled("spout2", true),
+      manager.setFrame(full), manager.setEnabled("spout2", false)
+    ]);
+    expect(manager.getStatus()).toMatchObject({
+      frame: full, frameError: null, spout2: { enabled: false, state: "stopped" }
+    });
+    expect(spout2.start).not.toHaveBeenCalled();
+    expect(JSON.parse(await readFile(file, "utf8")).frame).toEqual(full);
+    await manager.dispose();
+  });
+
+  it("drains accepted edits at shutdown when no sender is required", async () => {
+    const { directory, file } = await frameDirectory();
+    const { manager, spout2 } = fixture({ directory });
+    await manager.restore();
+    const changing = manager.setFrame(wide);
+    await manager.dispose();
+    expect(JSON.parse(await readFile(file, "utf8")).frame).toEqual(wide);
+    await changing;
+    expect(spout2.start).not.toHaveBeenCalled();
+  });
+
+  it("restarts only enabled Spout2, preserves both preferences and restores each slot separately", async () => {
+    const { directory, file, other } = await frameDirectory();
+    const { manager, spout2, browser, sinks } = fixture({ directory });
+    await manager.restore();
+    expect(manager.getFrame()).toEqual(defaultStageFrame);
+    await manager.setEnabled("spout2", true);
+    const stale = spout2.start.mock.calls[0]![1];
+    await manager.setFrame(wide);
+    stale("previous sender");
+    expect(manager.getStatus()).toMatchObject({
+      frame: wide, frameError: null, spout2: { enabled: true, state: "running" }
+    });
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ version: 1, frame: wide });
+    expect(browser.stop).not.toHaveBeenCalled();
+    expect(spout2.stop).toHaveBeenCalledOnce();
+    expect(spout2.start).toHaveBeenCalledTimes(2);
+    expect(sinks.size).toBe(2);
+    await manager.dispose();
+
+    const current = fixture({ directory });
+    const sibling = fixture({ directory: other });
+    await Promise.all([current.manager.restore(), sibling.manager.restore()]);
+    expect(current.manager.getStatus()).toMatchObject({
+      frame: wide, browser: { state: "running" }, spout2: { state: "running" }
+    });
+    expect(sibling.manager.getFrame()).toEqual(defaultStageFrame);
+    await sibling.manager.setFrame(wide);
+    expect(sibling.spout2.start).not.toHaveBeenCalled();
+    await Promise.all([current.manager.dispose(), sibling.manager.dispose()]);
+  });
+
+  it.each(["broken", '{"version":1}', '{"version":2,"frame":{}}'])(
+    "protects unreadable settings (%s) until a successful reload", async (text) => {
+      const { directory, file } = await frameDirectory();
+      await writeFile(file, text);
+      const { manager } = fixture({ directory });
+      await manager.restore();
+      expect(manager.getStatus().frameError).toBeTruthy();
+      await manager.setEnabled("spout2", true);
+      await manager.setFrame(wide);
+      await manager.retryFrame();
+      expect(await readFile(file, "utf8")).toBe(text);
+      expect(manager.getFrame()).toEqual(defaultStageFrame);
+      await writeFile(file, JSON.stringify({ version: 1, frame: wide }));
+      expect(await manager.retryFrame()).toMatchObject({
+        frame: wide, frameError: null, browser: { enabled: true }, spout2: { enabled: true }
+      });
+      await manager.dispose();
+    }
+  );
+
+  it("rejects external replacement and reloads the on-disk frame on retry", async () => {
+    const { directory, file } = await frameDirectory();
+    const { manager } = fixture({ directory });
+    await manager.restore();
+    await manager.setFrame(wide);
+    const external = { ...wide, pixelWidth: 1620, pixelHeight: 1920 };
+    const text = JSON.stringify({ version: 1, frame: external });
+    await writeFile(file, text);
+    expect((await manager.setFrame(defaultStageFrame)).frameError).toBeTruthy();
+    expect(manager.getFrame()).toEqual(wide);
+    expect(await readFile(file, "utf8")).toBe(text);
+    expect(await manager.retryFrame()).toMatchObject({ frame: external, frameError: null });
+    await manager.dispose();
+  });
+
+  it("rechecks disk after a slow sender restart and rolls back a conflicting edit", async () => {
+    const { directory, file } = await frameDirectory();
+    const { manager, spout2, onFrameChanged } = fixture({ directory });
+    await manager.restore();
+    await manager.setEnabled("spout2", true);
+    const external = JSON.stringify({ version: 1, frame: defaultStageFrame });
+    spout2.start.mockImplementationOnce(async () => { await writeFile(file, external); });
+    const failed = await manager.setFrame(wide);
+    expect(failed.frameError).toBeTruthy();
+    expect(failed.spout2).toMatchObject({ enabled: true, state: "running" });
+    expect(spout2.start).toHaveBeenCalledTimes(3);
+    expect(manager.getSpout2Frame()).toEqual(defaultStageFrame);
+    expect(onFrameChanged).not.toHaveBeenCalledWith(wide);
+    expect(await readFile(file, "utf8")).toBe(external);
+    expect(await manager.retryFrame()).toMatchObject({ frame: defaultStageFrame, frameError: null });
+    await manager.dispose();
+  });
+
+  it("keeps the committed frame after sender failure until explicit reapplication", async () => {
+    const { directory, file } = await frameDirectory();
+    const { manager, spout2, browser, onFrameChanged } = fixture({ directory });
+    await manager.restore();
+    await manager.setEnabled("spout2", true);
+    onFrameChanged.mockClear();
+    const attempts: unknown[] = [];
+    spout2.start.mockImplementationOnce(async () => {
+      attempts.push([manager.getFrame(), manager.getSpout2Frame()]);
+      throw new Error("allocation failed");
+    });
+    const failed = await manager.setFrame(wide);
+    expect(attempts).toEqual([[defaultStageFrame, wide]]);
+    expect(failed.frameError).toBeTruthy();
+    expect(failed).toMatchObject({ frame: defaultStageFrame, spout2: { enabled: true, state: "running" } });
+    expect(onFrameChanged).not.toHaveBeenCalled();
+    expect(browser.stop).not.toHaveBeenCalled();
+    expect(await manager.retryFrame()).toMatchObject({ frame: defaultStageFrame, frameError: null });
+    expect(onFrameChanged).not.toHaveBeenCalled();
+    expect(await manager.setFrame(wide)).toMatchObject({ frame: wide, frameError: null });
+    expect(onFrameChanged).toHaveBeenCalledExactlyOnceWith(wide);
+    expect(JSON.parse(await readFile(file, "utf8")).frame).toEqual(wide);
+    await manager.dispose();
+  });
+
+  it("never reapplies a failed save when reloading after storage recovery", async () => {
+    const { directory, outputs, file } = await frameDirectory();
+    const { manager, onFrameChanged } = fixture({ directory });
+    await manager.restore();
+    onFrameChanged.mockClear();
+    await rm(outputs, { recursive: true });
+    await writeFile(outputs, "blocked");
+    expect((await manager.setFrame(wide)).frameError).toBeTruthy();
+    expect(manager.getFrame()).toEqual(defaultStageFrame);
+    expect(onFrameChanged).not.toHaveBeenCalled();
+    await rm(outputs);
+    expect(await manager.retryFrame()).toMatchObject({ frame: defaultStageFrame, frameError: null });
+    await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await manager.setFrame(wide)).toMatchObject({ frame: wide, frameError: null });
+    expect(JSON.parse(await readFile(file, "utf8")).frame).toEqual(wide);
+    await manager.dispose();
+  });
+});
 
 describe("Stage output manager", () => {
   it("isolates Browser credential failures and cancels a pending retry without a late bind", async () => {

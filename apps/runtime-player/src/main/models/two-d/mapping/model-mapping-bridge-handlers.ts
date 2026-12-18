@@ -55,6 +55,7 @@ export function registerModelMappingBridgeHandlers(
   let liveFrameSequence = 0;
   let frameRequest = 0;
   let modelRequest = 0;
+  let automaticallyCleared = false;
   let profileSaveController: ModelMappingProfileSaveController | null = null;
 
   const publishStatus = (): void => {
@@ -86,6 +87,7 @@ export function registerModelMappingBridgeHandlers(
 
     if (request !== modelRequest) return input.mappingState.getStatus();
     ++frameRequest;
+    automaticallyCleared = false;
     return input.mappingState.setRuntimeExportPayload(
       payload,
       profileLoadResult
@@ -95,11 +97,20 @@ export function registerModelMappingBridgeHandlers(
   function clearRuntimeExport(): RuntimePlayerMappingStatus {
     ++modelRequest;
     ++frameRequest;
+    automaticallyCleared = false;
     return input.mappingState.clearRuntimeExport();
   }
 
   async function flushPendingProfileSave(): Promise<void> {
     await profileSaveController?.flush();
+  }
+
+  // Clearing redraws the Stage synchronously. While input is unavailable,
+  // send that transition once but keep checking every new observation.
+  function clearMissingFrame(): void {
+    if (automaticallyCleared) return;
+    input.liveParameters.clear();
+    automaticallyCleared = true;
   }
 
   async function publishLatestParameterFrame(): Promise<void> {
@@ -108,7 +119,7 @@ export function registerModelMappingBridgeHandlers(
     const observation = captureTrackingObservation(input.inputState);
 
     if (runtimeExportPayload === null || observation === null) {
-      input.liveParameters.clear();
+      clearMissingFrame();
       return;
     }
 
@@ -123,7 +134,7 @@ export function registerModelMappingBridgeHandlers(
       return;
     }
     if (inputProfile === null) {
-      input.liveParameters.clear();
+      clearMissingFrame();
       return;
     }
 
@@ -142,11 +153,13 @@ export function registerModelMappingBridgeHandlers(
         : { vowelLipsyncState: input.vowelLipsyncState })
     });
 
+    automaticallyCleared = false;
     input.liveParameters.publishFrame(frame);
   }
 
   function clearLiveParameterFrame(): void {
     ++frameRequest;
+    automaticallyCleared = false;
     input.liveParameters.clear();
   }
 

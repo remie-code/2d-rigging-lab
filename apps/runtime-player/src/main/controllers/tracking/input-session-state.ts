@@ -16,7 +16,7 @@ import type { IFacialMocapParsedFrame } from "./input-adapters/ifacialmocap/ifac
 import { IFACIALMOCAP_DEFAULT_UDP_PORT } from "./input-adapters/ifacialmocap/ifacialmocap-udp-start-request";
 import { getRuntimePlayerLocalIpCandidates } from "./input-local-ip-candidates";
 
-const stalePacketAgeMs = 1000;
+export const stalePacketAgeMs = 1000;
 const fpsWindowMs = 2000;
 const rawFrameSampleMaxLength = 512;
 
@@ -72,10 +72,10 @@ export class RuntimePlayerInputSessionState {
       ...(this.lastPacketAtIso === undefined
         ? {}
         : { lastPacketAtIso: this.lastPacketAtIso }),
-      ...(this.lastPacketAtMs === undefined
+      ...(connectionState !== "receiving" || this.lastPacketAtMs === undefined
         ? {}
         : { lastPacketAgeMs: Math.max(0, Math.round(nowMs - this.lastPacketAtMs)) }),
-      ...(this.estimatedFps === undefined
+      ...(connectionState !== "receiving" || this.estimatedFps === undefined
         ? {}
         : { estimatedFps: this.estimatedFps }),
       ...(this.errorMessage === undefined
@@ -194,8 +194,11 @@ export class RuntimePlayerInputSessionState {
     this.errorMessage = undefined;
     this.latestRawFrame = undefined;
     this.latestTrackingFrame = undefined;
+    // Retain the last packet's parser diagnostics without advertising a live
+    // frame to Look Forward after the corresponding observation was cleared.
+    const { trackingFrame: _previous, ...history } = this.diagnostics;
     this.diagnostics = {
-      ...this.diagnostics,
+      ...history,
       updatedAtIso: new Date(nowMs).toISOString()
     };
 

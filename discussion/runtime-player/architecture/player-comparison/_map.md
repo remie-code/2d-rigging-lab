@@ -1,28 +1,31 @@
 # Player 構成の比較資料
 
-[index.html](index.html) を手元のブラウザで開く。同じディレクトリのスクリプトとスタイルを使うため、サーバーの起動は不要。全体図、Player 内部、8 つの操作、ファイル配置を切り替え、任意の 2 段階を比較できる。
+[index.html](index.html) を手元のブラウザで開く。同じディレクトリのスクリプトとスタイルを使うため、サーバーの起動は不要。最初は Phase 2 と Phase 3 が並ぶ。上部で任意の 2 段階を選び、全体図、Player 内部、9 つの操作、ファイル配置を切り替える。
 
 | 段階 | パスの読み方 |
 |---|---|
-| 変更前 | Phase 1.5 完了時の `b6f93390` の配置。当時のファイルはリポジトリ直下で `git show b6f93390:apps/runtime-player/src/main/runtime-player-main.ts` のように確認する |
-| Phase 2 実装 | 一覧とツリーのパスから作業ツリーのソースを開く。責務名を選ぶと、詳細で関連ファイルと変更理由も確認できる |
-| Phase 3 構想 | 2D は既存の入口を継続すると仮定。3D の配置候補は未確定。リンクは付けていない |
+| 変更前 | Phase 1.5 完了時の `b6f93390` の配置 |
+| Phase 2 | Stage を導入した `121fa4cd` の配置 |
+| Phase 3 | 作業ツリーの実装。パスから現在のソースを開ける |
 
-パスは原則 `apps/runtime-player/src/` 基準。`apps/` と `packages/` で始まるものはリポジトリ直下から辿る。
+パスは原則 `apps/runtime-player/src/` 基準。`apps/` と `packages/` で始まるものはリポジトリ直下から辿る。当時のファイルはリポジトリ直下で `git show 121fa4cd:apps/runtime-player/src/main/stage/runtime-player-stage.ts` のように確認する。 ブラウザによってはソースがダウンロードされるため、図に表示されたパスを使ってエディターでも開ける。
 
-## 当初案から変わった点
+## 変更を追う
 
-- Editor で書き出した 2D の姿を Player の Control で登録する。登録と表示の切替は別操作。起動時はモデルを適用する前に出力の復元を始める。
-- モデル読込は `main/runtime-export-loader/` を拡張し、2D の割当は `main/models/two-d/mapping/` に分離した。Channel のサーバーは `main/controllers/autonomous/control-channel/` に移し、契約は `main/control-channel/contract/` に残した。
-- 出力管理は `main/outputs/`、配布は `main/stage/stage-output.ts`。プレビューとブラウザ内の描画は `stage/`、Browser のサーバーは `main/broadcast-source/` を引き続き使う。Spout2 は `main/outputs/spout2/`、専用描画窓の `outputs/spout2/`、送信機の `apps/runtime-player/native/spout2/` に分けた。
+- **全体図**で本人と相方の Stage を比較する。マウスを重ねると対応箇所が強調され、クリックすると 3 段階の説明と関連ファイルが開く。変更点の強調、片側の拡大も使える。
+- **Player 内部**の「モデル読込」から両形式の交換順序を決める `main/runtime-export-loader/runtime-export-load-workflow.ts` に進む。「3D Runtime」では Unity の初描画とプレビュー、「Spout2」では 2D 専用窓・送信ヘルパーと 3D の Unity 送信・Player 側の検査を追える。Browser が ON なら 3D の間は透明になり、2D に戻ると復帰する。
+- **操作の流れ**の「2D から 3D へ」で制作、登録、表示、入力、構図、送信の交代を辿る。「配信枠を広げる」では各 Stage の配信範囲と解像度を変える。モデルごとの位置と倍率は別に保存される。
+- **ファイル配置**では責務名と関連ファイルのパスを検索できる。責務名で詳細を開き、入口のフォルダーを確認するときはツリーに切り替える。例として `StageExporter.cs` で制作側、`runtime-session.ts` で子の制御、`check-stage3d-resources.mjs` で配布前検査を探せる。
 
 ## 構成と根拠
 
 | ファイル | 内容 |
 |---|---|
-| [architecture.js](architecture.js) | 責務、各段階の説明とパス、関連する実装 |
-| [flows.js](flows.js) | 同じ操作を各段階でどう処理するかを示す 8 例 |
+| [architecture.js](architecture.js) | 責務、段階ごとの説明、入口と関連ファイル |
+| [flows.js](flows.js) | 同じ操作を各段階でどう処理するかを示す 9 例 |
 | [app.js](app.js) | 比較図、操作、ファイル検索と詳細表示 |
 | [icons.js](icons.js)・[style.css](style.css) | 図の記号、配色、画面幅に応じた配置 |
 
-[変更前の棚卸し](../../research/runtime-player-responsibilities.md)・[Stage の構成方針](../stage-and-runtime-boundaries.md)・[Phase 2 の合意事項](../stage-phase2-decisions.md)・[計画](../../implementation/orchestration/player-stage-phase2-plan.md)・[検証と判定](../../implementation/reviews/player-stage-phase2/_map.md)。実機検証の範囲や性能は検証記録を参照。
+[変更前の棚卸し](../../research/runtime-player-responsibilities.md)・[Stage の構成方針](../stage-and-runtime-boundaries.md)・[Phase 2 の合意事項](../stage-phase2-decisions.md)・[Phase 2 の計画](../../implementation/orchestration/player-stage-phase2-plan.md)・[Phase 2 の検証と判定](../../implementation/reviews/player-stage-phase2/_map.md)。
+
+[Phase 3 の合意事項](../stage-phase3-decisions.md)・[Phase 3 の計画](../../implementation/orchestration/player-stage-phase3-plan.md)・[実ファイルからの構造レビュー](../../implementation/reviews/player-stage-phase3/w5-structure.md)・[Phase 3 の検証と判定](../../implementation/reviews/player-stage-phase3/_map.md)。切替の空白は[隔離した受信機での測定](../../implementation/reviews/player-stage-phase3/w4-f.md)を参照。実配信は Phase 4 の対象。

@@ -116,6 +116,18 @@ export type RuntimePlayerInputCalibrationSnapshot = {
   readonly canFinish: boolean;
 };
 
+/** Only present while the tracking host is bound to a 3D child. No raw poses cross this bridge. */
+export type RuntimePlayerThreeDCalibrationStatus = {
+  readonly generation: number;
+  readonly phase: "loading" | "uncalibrated" | "calibrating" | "ready" | "failed" | "read-failed";
+  readonly profileId: string | null;
+  readonly valid: boolean;
+  readonly revision: number;
+  readonly tracking: "offline" | "tracked" | "untracked";
+  readonly canLookForward: boolean;
+  readonly message: string;
+};
+
 export type RuntimePlayerInputProfileStatus = {
   readonly source: "ifacialmocap";
   readonly transport: "udp";
@@ -129,6 +141,7 @@ export type RuntimePlayerInputProfileStatus = {
   };
   readonly temporaryDefaultsActive: boolean;
   readonly sessionNeutral: RuntimePlayerInputSessionNeutralSnapshot | null;
+  readonly threeDCalibration?: RuntimePlayerThreeDCalibrationStatus;
   readonly calibration: RuntimePlayerInputCalibrationSnapshot | null;
 };
 
@@ -138,6 +151,8 @@ export type RuntimePlayerInputProfileActionResultKind =
   | "validation-error";
 
 export type RuntimePlayerInputProfileActionResult = {
+  /** A later selection owns the current feedback and status. */
+  readonly superseded?: true;
   readonly result: RuntimePlayerInputProfileActionResultKind;
   readonly message: string;
   readonly status: RuntimePlayerInputProfileStatus;

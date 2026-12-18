@@ -1,3 +1,7 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { app } from "electron";
+import { defaultStageFrame } from "../../shared/stage-frame";
 import { RuntimePlayerBrowserSourceConfigStore } from "../broadcast-source/browser-source-config-store";
 import { createCharacterRegistry } from "../characters/character-registry";
 import { registerDynamicsTuningBridgeHandlers } from "../dynamics-tuning-bridge-handlers";
@@ -82,7 +86,13 @@ export function createRuntimePlayerStage(
       if (protectLegacyWindowState()) await flushModel().catch(() => undefined);
       await windowState?.finish();
     },
-    disposeOutputs: async () => outputManager?.dispose()
+    disposeOutputs: async () => {
+      try {
+        await model?.shutdown();
+      } finally {
+        await outputManager?.dispose();
+      }
+    }
   });
 
   async function prepareSlot() {
@@ -137,18 +147,35 @@ export function createRuntimePlayerStage(
     stageOutput = createStageOutput({
       windows,
       windowState,
+      getFrame: () => outputManager?.getFrame() ?? defaultStageFrame,
       browserSourceServer: browser,
       runtimeVariantBridge,
       onCaptureStateChanged: stageWindows.refreshTray,
       onStageWindowReopened: stageWindows.applyWindowTitles,
+      focusThreeDPreview: () => model?.focusThreeDPreview() ?? null,
+      isThreeD: () => model?.isThreeD() ?? false,
       getInputSubsystem: () => inputSubsystem
     });
+    const spoutPaths = resolveSpout2Paths();
     outputManager = createOutputManager({
+      runtime: null,
+      helperPath: spoutPaths.helperPath,
       slotUserDataPath: userDataPath,
       browser,
-      spout2: createSpout2Output({ slotName: launch.slotName, ...resolveSpout2Paths() }),
+      spout2: createSpout2Output({
+        slotName: launch.slotName,
+        ...spoutPaths,
+        getFrame: () => outputManager?.getSpout2Frame() ?? defaultStageFrame
+      }),
+      onFrameChanged(frame) {
+        if (signal.aborted) return;
+        stageOutput?.stageViewBridge.publishFrame(frame);
+        stageOutput?.requestStageMotionRepublish();
+      },
       connectOutput: stageOutput.connectOutput
     });
+    await outputManager.restoreFrame();
+    signal.throwIfAborted();
     outputBridge = registerOutputBridgeHandlers({
       controlWindow: windows.controlWindow,
       manager: outputManager
@@ -195,6 +222,11 @@ export function createRuntimePlayerStage(
 
     model = createStageModel({
       windows,
+      outputManager,
+      executable: app.isPackaged
+        ? path.join(process.resourcesPath, "stage3d", "Stage3D.exe")
+        : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../player-3d/local/build/Stage3D.exe"),
+      runtimeArgs: ["-force-d3d11", "-logFile", path.join(userDataPath, "stage3d.log")],
       registry,
       selection,
       windowState,

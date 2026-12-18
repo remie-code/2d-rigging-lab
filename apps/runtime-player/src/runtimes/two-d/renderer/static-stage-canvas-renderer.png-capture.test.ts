@@ -1,3 +1,4 @@
+import { createStageFrameGl } from "./stage-frame-gl.fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const rendererMocks = vi.hoisted(() => ({
@@ -163,7 +164,9 @@ function createWindowStub() {
 }
 
 function createCanvasStub() {
+  const gl = createStageFrameGl();
   return {
+    getContext: () => gl,
     width: 0,
     height: 0,
     clientWidth: 640,

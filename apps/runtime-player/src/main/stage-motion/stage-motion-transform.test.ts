@@ -88,7 +88,7 @@ describe("composeRuntimePlayerStageMotionTransform", () => {
     expect(result.targetScaleDelta).toBe(0.12);
     expect(result.transform).toMatchObject({
       zoomScale: 2.24,
-      pan: { x: -52, y: 9 }
+      pan: { x: expect.closeTo(77.6, 9), y: expect.closeTo(239.4, 9) }
     });
   });
 
@@ -146,6 +146,6 @@ function createTransform(input: {
   return {
     zoomScale: input.zoomScale,
     pan: input.pan,
-    coordinateSpace: "stage-viewport-px-v1"
+    coordinateSpace: "stage-frame-center-v2"
   };
 }

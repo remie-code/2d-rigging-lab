@@ -2,19 +2,21 @@ import { BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent } from "elect
 
 import {
   spout2Channels as channels,
-  spout2FrameBytes,
   type Spout2Command,
   type Spout2Update
 } from "../../../preload/spout2-contract";
+import { defaultStageFrame, parseStageFrame, type StageFrame } from "../../../shared/stage-frame";
 import { validateRuntimePlayerSlotName } from "../../profile-slots/slot-name";
 import type { StageOutputSink } from "../../stage/stage-output";
 import type { ConnectOutput, Spout2OutputEndpoint } from "../output-endpoint";
+import { inspectSpout2Sender } from "./spout2-inspect";
 import { openSpout2Sender } from "./spout2-sender";
 
 interface Spout2Options {
   readonly slotName: string;
   readonly helperPath: string;
   readonly preloadPath: string;
+  readonly getFrame?: () => StageFrame;
 }
 
 export function createSpout2Output(options: Spout2Options): Spout2OutputEndpoint {
@@ -26,7 +28,9 @@ export function createSpout2Output(options: Spout2Options): Spout2OutputEndpoint
     senderName,
     async start(connect, onError) {
       if (session) throw new Error("Spout2 is already active");
-      session = createSession(options, senderName, connect, onError);
+      const frame = options.getFrame ? parseStageFrame(options.getFrame()) : defaultStageFrame;
+      if (!frame) throw new Error("Invalid Spout2 stage frame");
+      session = createSession(options, senderName, frame, connect, onError);
       await session.start();
     },
     async stop() {
@@ -41,9 +45,11 @@ export function createSpout2Output(options: Spout2Options): Spout2OutputEndpoint
 function createSession(
   options: Spout2Options,
   senderName: string,
+  frame: StageFrame,
   connect: ConnectOutput,
   onError: (message: string) => void
 ) {
+  const frameBytes = frame.pixelWidth * frame.pixelHeight * 4;
   const window = new BrowserWindow({
     show: false,
     webPreferences: {
@@ -65,6 +71,7 @@ function createSession(
   let generation = 0;
   let replay: Spout2Command[] | null = [];
   let writing = Promise.resolve();
+  let inspection: Promise<void> | undefined;
   let rejectStart: (error: Error) => void;
   let timer: NodeJS.Timeout;
 
@@ -85,6 +92,13 @@ function createSession(
           if (!window.isDestroyed()) window.destroy();
         } finally {
           await sender?.stop();
+          // Wait for any startup probe to close its texture and shared memory
+          // before checking release or letting a new session take this name.
+          await inspection;
+          if (sender) {
+            const released = await inspectSpout2Sender(options.helperPath, senderName);
+            if (released.state !== "absent") throw new Error("Spout2 sender still present");
+          }
         }
       }
     }).catch((error) => {
@@ -106,7 +120,10 @@ function createSession(
 
   function send(commands: readonly Spout2Command[]) {
     try {
-      contents.send(channels.update, { generation, commands } satisfies Spout2Update);
+      const update: Spout2Update = replay
+        ? { generation, commands, frame }
+        : { generation, commands };
+      contents.send(channels.update, update);
     } catch (error) {
       fail(error);
     }
@@ -139,12 +156,22 @@ function createSession(
     return new Promise<void>((resolve, reject) => {
       rejectStart = reject;
       timer = setTimeout(() => fail("Spout2 startup timed out"), 15000);
-      try {
-        sender = openSpout2Sender(options.helperPath, senderName, () => {
+      inspection = inspectSpout2Sender(options.helperPath, senderName).then((before) => {
+        if (stopped) return;
+        if (before.state !== "absent") throw new Error("Spout2 sender name already in use");
+        sender = openSpout2Sender(options.helperPath, senderName, frame, () => {
           if (stopped) return;
-          clearTimeout(timer);
-          running = true;
-          resolve();
+          inspection = inspectSpout2Sender(options.helperPath, senderName).then((actual) => {
+            if (stopped) return;
+            if (actual.state !== "present" || actual.name !== senderName ||
+                actual.width !== frame.pixelWidth || actual.height !== frame.pixelHeight ||
+                actual.dxgiFormat !== 28) {
+              throw new Error("Spout2 shared texture name, size or format mismatch");
+            }
+            clearTimeout(timer);
+            running = true;
+            resolve();
+          }).catch(fail);
         }, fail);
         contents.setFrameRate(60);
         contents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -169,7 +196,7 @@ function createSession(
         });
         ipc.handle(channels.pixels, (event, version: number, pixels: Uint8Array) => {
           if (!trusted(event) || !generation || version !== generation) return;
-          if (!(pixels instanceof Uint8Array) || pixels.byteLength !== spout2FrameBytes) {
+          if (!(pixels instanceof Uint8Array) || pixels.byteLength !== frameBytes) {
             fail("Invalid Spout2 frame");
             return;
           }
@@ -181,9 +208,7 @@ function createSession(
           return writing;
         });
         void window.loadURL("data:text/html,<canvas></canvas>").catch(fail);
-      } catch (error) {
-        fail(error);
-      }
+      }).catch(fail);
     });
   }
   return { start, stop };

@@ -1,3 +1,4 @@
+import { defaultStageFrame } from "../shared/stage-frame";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -60,6 +61,7 @@ function createBrowserSourceStatus(
     },
     latestFrame: null,
     stageDisplayState: {
+      frame: defaultStageFrame,
       stageWindow: {
         bounds: null
       },

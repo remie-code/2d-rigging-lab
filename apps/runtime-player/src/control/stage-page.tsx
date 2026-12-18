@@ -22,6 +22,7 @@ import {
 } from "./control-window-formatters";
 import { BrowserSourceOutputPanel } from "./browser-source-output-panel";
 import { StageMotionPanel } from "./stage-motion-panel";
+import { ThreeDPreviewPanel } from "./three-d-preview-panel";
 import { StagePngCapturePanel } from "./stage-png-capture-panel";
 import type {
   RuntimePlayerStageMotionSettingsUpdate,
@@ -35,9 +36,11 @@ import type {
   RuntimePlayerBrowserSourceStatus
 } from "../preload/browser-source-status-contract";
 import type { RuntimeExportStatus } from "../preload/runtime-export-bridge-contract";
+import type { CharacterSelectionStatus } from "../preload/character-bridge-contract";
 
 export function StagePage({
   onOpenOverview,
+  selectionStatus,
   stageState,
   inputProfileStatus,
   runtimeExportStatus,
@@ -60,6 +63,7 @@ export function StagePage({
   onRetryRuntimeExportRestore
 }: {
   readonly onOpenOverview: () => void;
+  readonly selectionStatus?: CharacterSelectionStatus | null;
   readonly stageState: RuntimePlayerStageStateSnapshot | null;
   readonly inputProfileStatus: RuntimePlayerInputProfileStatus | null;
   readonly runtimeExportStatus: RuntimeExportStatus | null;
@@ -96,6 +100,59 @@ export function StagePage({
     runtimeExportStatus?.status === "error" &&
     (runtimeExportStatus.operation === "startup-restore" ||
       runtimeExportStatus.operation === "retry-restore");
+
+  const viewPanel = (
+    <Panel title="View">
+      <StatusRow
+        label="Zoom"
+        value={
+          transform === null
+            ? "Checking"
+            : `${Math.round(transform.zoomScale * 100)}%`
+        }
+      />
+      <StatusRow
+        label="Pan"
+        value={
+          transform === null
+            ? "Checking"
+            : `x ${formatControlNumber(transform.pan.x)} / y ${formatControlNumber(transform.pan.y)}`
+        }
+      />
+      <div className="mt-4 flex flex-wrap gap-2">
+        <IconTextButton
+          icon={RefreshCcw}
+          label="Reset View"
+          onClick={onResetView}
+          variant="secondary"
+        />
+        <IconTextButton
+          icon={Crosshair}
+          label="Center Model"
+          onClick={onCenterModel}
+          variant="ghost"
+        />
+      </div>
+    </Panel>
+  );
+  const browserPanel = (
+    <BrowserSourceOutputPanel
+      status={browserSourceStatus}
+      onOpenOverview={onOpenOverview}
+      onCopyUrl={onCopyBrowserSourceUrl}
+    />
+  );
+  if (selectionStatus?.displayedKind === "3d") {
+    return (
+      <div className="grid gap-4">
+        <section className="grid gap-4 lg:grid-cols-2">
+          <ThreeDPreviewPanel selectionStatus={selectionStatus} onFocusStage={onFocusStage} />
+          {viewPanel}
+        </section>
+        {browserPanel}
+      </div>
+    );
+  }
 
   return (
     <div className="grid gap-4">
@@ -134,38 +191,7 @@ export function StagePage({
           </div>
         </Panel>
 
-        <Panel title="View">
-          <StatusRow
-            label="Zoom"
-            value={
-              transform === null
-                ? "Checking"
-                : `${Math.round(transform.zoomScale * 100)}%`
-            }
-          />
-          <StatusRow
-            label="Pan"
-            value={
-              transform === null
-                ? "Checking"
-                : `x ${formatControlNumber(transform.pan.x)} / y ${formatControlNumber(transform.pan.y)}`
-            }
-          />
-          <div className="mt-4 flex flex-wrap gap-2">
-            <IconTextButton
-              icon={RefreshCcw}
-              label="Reset View"
-              onClick={onResetView}
-              variant="secondary"
-            />
-            <IconTextButton
-              icon={Crosshair}
-              label="Center Model"
-              onClick={onCenterModel}
-              variant="ghost"
-            />
-          </div>
-        </Panel>
+        {viewPanel}
 
         {drivenByPhysiology !== null && (
           <StageMotionPanel
@@ -187,11 +213,7 @@ export function StagePage({
         onOpenFolder={onOpenStagePngCaptureFolder}
       />
 
-      <BrowserSourceOutputPanel
-        status={browserSourceStatus}
-        onOpenOverview={onOpenOverview}
-        onCopyUrl={onCopyBrowserSourceUrl}
-      />
+      {browserPanel}
 
       <Panel title="Local Preview / Fallback">
         <StatusRow

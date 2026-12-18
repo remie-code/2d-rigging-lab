@@ -15,10 +15,19 @@ await mkdir(workRoot, { recursive: true });
 const evidence = await mkdtemp(join(workRoot, "proof-"));
 const profile = join(evidence, "profile");
 const slot = join(profile, "slots", "performance-attention-proof");
+// Match the original 600 x 720 evidence crop, including its pre-frame fit.
+const frame = { logicalWidth: 1600, logicalHeight: 1920, pixelWidth: 600, pixelHeight: 720 };
+const { modelBounds } = JSON.parse(await readFile(join(model, "runtime", "model.json"), "utf8"));
+const oldFit = Math.min(600 / modelBounds.width, 720 / modelBounds.height);
+const newFit = Math.min(1080 / modelBounds.width, 1920 / modelBounds.height);
+const logicalPerPixel = frame.logicalHeight / frame.pixelHeight;
 const manualTransform = {
-  coordinateSpace: "stage-viewport-px-v1",
-  pan: { x: -522, y: -123 },
-  zoomScale: 2.75
+  coordinateSpace: "stage-frame-center-v2",
+  pan: {
+    x: (-522 + (2.75 - 1) * 300) * logicalPerPixel,
+    y: (-123 + (2.75 - 1) * 360) * logicalPerPixel
+  },
+  zoomScale: 2.75 * oldFit / newFit * logicalPerPixel
 };
 
 async function writeJson(file, value) {
@@ -26,6 +35,7 @@ async function writeJson(file, value) {
   await writeFile(file, JSON.stringify(value, null, 2) + "\n");
 }
 
+await writeJson(join(slot, "outputs", "frame.json"), { version: 1, frame });
 await writeJson(join(slot, "startup-state", "runtime-player-startup.json"), {
   schemaVersion: "runtime-player-startup-state-v1",
   updatedAtIso: new Date().toISOString(),
@@ -143,7 +153,7 @@ await writeFile(rendererPath, renderer
       const view = this.displayViewTransform ?? this.viewTransform;
       window.motionProofLatest = {
         frame: this.motionProofAppliedFrame,
-        transform: { ...view, coordinateSpace: "stage-viewport-px-v1" },
+        transform: { ...view, coordinateSpace: "stage-frame-center-v2" },
         paintedAtMs: Date.now()
       };
       window.motionProofRenderNow = () => {

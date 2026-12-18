@@ -1,5 +1,6 @@
 import type { RenderViewport } from "@private-2d-rigging-lab/render-core";
 
+import { containStageFrame, defaultStageFrame, type StageFrame } from "../../../shared/stage-frame";
 import type { StageModelBounds } from "./runtime-export-stage-scene";
 import {
   composeStageViewportTransform,
@@ -10,6 +11,7 @@ import {
 export interface StageViewportInput {
   readonly viewportWidth: number;
   readonly viewportHeight: number;
+  readonly frame?: StageFrame;
   readonly modelBounds: StageModelBounds;
   readonly paddingRatio?: number;
   readonly viewTransform?: StageViewTransform;
@@ -18,32 +20,31 @@ export interface StageViewportInput {
 export function createStageViewport(input: StageViewportInput): RenderViewport {
   const viewportWidth = Math.max(1, Math.floor(input.viewportWidth));
   const viewportHeight = Math.max(1, Math.floor(input.viewportHeight));
-  const initialTransform = createInitialStageViewportTransform({
-    viewportWidth,
-    viewportHeight,
-    modelBounds: input.modelBounds,
-    ...(input.paddingRatio === undefined ? {} : { paddingRatio: input.paddingRatio })
-  });
+  const { scale } = containStageFrame(input.frame ?? defaultStageFrame, viewportWidth, viewportHeight);
+  const logical = composeStageViewportTransform(
+    createInitialStageViewportTransform(input),
+    input.viewTransform ?? createResetStageViewTransform()
+  );
 
   return {
     width: viewportWidth,
     height: viewportHeight,
-    stageToViewport: composeStageViewportTransform(
-      initialTransform,
-      input.viewTransform ?? createResetStageViewTransform()
-    )
+    stageToViewport: {
+      scale: logical.scale * scale,
+      translate: {
+        x: viewportWidth / 2 + logical.translate.x * scale,
+        y: viewportHeight / 2 + logical.translate.y * scale
+      }
+    }
   };
 }
 
-function createInitialStageViewportTransform(input: {
-  readonly viewportWidth: number;
-  readonly viewportHeight: number;
-  readonly modelBounds: StageModelBounds;
-  readonly paddingRatio?: number;
-}): RenderViewport["stageToViewport"] {
+// Fit once in the original Spout2 logical space, using the exported bounds.
+// Extra width reveals more of the same model at the same scale.
+function createInitialStageViewportTransform(input: StageViewportInput): RenderViewport["stageToViewport"] {
   const paddingRatio = clamp(input.paddingRatio ?? 0.08, 0, 0.45);
-  const availableWidth = Math.max(1, input.viewportWidth * (1 - paddingRatio * 2));
-  const availableHeight = Math.max(1, input.viewportHeight * (1 - paddingRatio * 2));
+  const availableWidth = defaultStageFrame.logicalWidth * (1 - paddingRatio * 2);
+  const availableHeight = defaultStageFrame.logicalHeight * (1 - paddingRatio * 2);
   const modelWidth = Math.max(1, input.modelBounds.width);
   const modelHeight = Math.max(1, input.modelBounds.height);
   const scale = Math.min(
@@ -54,10 +55,8 @@ function createInitialStageViewportTransform(input: {
   return {
     scale,
     translate: {
-      x: (input.viewportWidth - input.modelBounds.width * scale) / 2 -
-        input.modelBounds.x * scale,
-      y: (input.viewportHeight - input.modelBounds.height * scale) / 2 -
-        input.modelBounds.y * scale
+      x: -(input.modelBounds.x + input.modelBounds.width / 2) * scale,
+      y: -(input.modelBounds.y + input.modelBounds.height / 2) * scale
     }
   };
 }

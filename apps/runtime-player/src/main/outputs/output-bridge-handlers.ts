@@ -25,6 +25,14 @@ export function registerOutputBridgeHandlers(input: {
     requireControl(event);
     return manager.getStatus();
   });
+  ipcMain.handle(channels.setFrame, (event, frame: unknown) => {
+    requireControl(event);
+    return manager.setFrame(frame);
+  });
+  ipcMain.handle(channels.retryFrame, (event) => {
+    requireControl(event);
+    return manager.retryFrame();
+  });
   ipcMain.handle(channels.setEnabled, (event, kind: unknown, enabled: unknown) => {
     requireControl(event);
     if (typeof enabled !== "boolean") throw new Error("出力設定が正しくありません。");
@@ -43,6 +51,8 @@ export function registerOutputBridgeHandlers(input: {
     dispose() {
       unsubscribe();
       ipcMain.removeHandler(channels.getStatus);
+      ipcMain.removeHandler(channels.setFrame);
+      ipcMain.removeHandler(channels.retryFrame);
       ipcMain.removeHandler(channels.setEnabled);
       ipcMain.removeHandler(channels.retry);
     }

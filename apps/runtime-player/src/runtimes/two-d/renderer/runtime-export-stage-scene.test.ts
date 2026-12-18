@@ -279,10 +279,10 @@ describe("stage scene adapter", () => {
       width: 400,
       height: 200,
       stageToViewport: {
-        scale: 3.2,
+        scale: expect.closeTo(0.9, 10),
         translate: {
-          x: 8,
-          y: -44
+          x: 146,
+          y: 59.5
         }
       }
     });

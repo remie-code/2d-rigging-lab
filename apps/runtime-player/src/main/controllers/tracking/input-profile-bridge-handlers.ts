@@ -6,7 +6,8 @@ import type {
   RuntimePlayerInputProfileMode,
   RuntimePlayerInputProfileStatus,
   RuntimePlayerInputProfileStorageState,
-  RuntimePlayerInputProfileSummary
+  RuntimePlayerInputProfileSummary,
+  RuntimePlayerThreeDCalibrationStatus
 } from "../../../preload/input-profile-bridge-contract";
 import { createInputProfileCalibrationSectionStatuses } from "./input-profiles/input-profile-calibration-sections";
 import {
@@ -27,6 +28,7 @@ import {
   readStartCalibrationRequest
 } from "./input-profile-bridge-request-validation";
 import type { RuntimePlayerInputSessionState } from "./input-session-state";
+import type { LookForwardResult } from "./three-d/three-d-tracking";
 import type { RuntimePlayerWindowSet } from "../../window-management/runtime-player-windows";
 
 export type RegisterInputProfileBridgeHandlersInput = {
@@ -35,12 +37,16 @@ export type RegisterInputProfileBridgeHandlersInput = {
   readonly store?: InputProfileStore;
   readonly userDataPath?: string;
   readonly nowMs?: () => number;
-  readonly onProfileChanged?: () => void | Promise<void>;
+  readonly onProfileChanged?: (status: RuntimePlayerInputProfileStatus) => void | Promise<void>;
+  readonly onLookForward?: () => Promise<LookForwardResult> | null;
+  readonly getThreeDCalibration?: () => RuntimePlayerThreeDCalibrationStatus | undefined;
+  readonly getBinding?: () => number;
 };
 
 export type RuntimePlayerInputProfileBridgeHandlersRegistration = {
   readonly store: InputProfileStore;
   readonly getStatus: () => Promise<RuntimePlayerInputProfileStatus>;
+  readonly publishStatus: () => void;
   readonly getActiveInputProfile: () => Promise<InputProfile | null>;
 };
 
@@ -54,32 +60,94 @@ export function registerInputProfileBridgeHandlers(
   let temporaryDefaultsActive = false;
   let calibrationSession: InputProfileCalibrationSession | null = null;
 
-  const getStatus = () =>
-    createInputProfileStatus({
-      store,
+  let publication = 0;
+  let selection = 0;
+  let calibrationRequest = 0;
+  let selectionWrite = Promise.resolve();
+
+  function current(snapshot: InputProfileStoreSnapshot): RuntimePlayerInputProfileStatus {
+    const threeDCalibration = input.getThreeDCalibration?.();
+    const status = createInputProfileStatus({
+      snapshot: store.getCachedSnapshot() ?? snapshot,
       inputState: input.inputState,
       temporaryDefaultsActive,
       calibrationSession,
       nowMs
     });
+    return threeDCalibration ? { ...status, threeDCalibration } : status;
+  }
+
+  async function getStatus() {
+    return current(await store.getSnapshot());
+  }
+
+  function publishStatus() {
+    const id = ++publication;
+    const send = (snapshot: InputProfileStoreSnapshot) => {
+      if (id !== publication) return;
+      sendToControlWindow(input.windows.controlWindow, inputProfileBridgeChannels.statusChanged, current(snapshot));
+    };
+    const snapshot = store.getCachedSnapshot();
+    if (snapshot) send(snapshot);
+    else void store.getSnapshot().then(send);
+  }
+
+  function actionContext() {
+    const binding = input.getBinding?.();
+    const selected = selection;
+    return () => binding !== input.getBinding?.() || selected !== selection;
+  }
+
+  async function supersededResult(): Promise<RuntimePlayerInputProfileActionResult> {
+    return {
+      result: "unavailable",
+      message: "The input profile or calibration changed.",
+      superseded: true,
+      status: await getStatus()
+    };
+  }
 
   async function publishActionResult(
     result: RuntimePlayerInputProfileActionResult["result"],
-    message: string
+    message: string,
+    superseded = actionContext()
   ): Promise<RuntimePlayerInputProfileActionResult> {
     const status = await getStatus();
-    sendToControlWindow(
-      input.windows.controlWindow,
-      inputProfileBridgeChannels.statusChanged,
-      status
-    );
-    await input.onProfileChanged?.();
+    if (superseded()) return supersededResult();
+    const before = publication;
+    const refresh = input.onProfileChanged?.(status);
+    if (publication === before) publishStatus();
+    await refresh;
+    const latest = await getStatus();
+    return { result, message, status: latest, ...(superseded() ? { superseded: true } : {}) };
+  }
 
-    return {
-      result,
-      message,
-      status
-    };
+  // Both writes select a saved profile. Reserve a generation before any async
+  // lookup and let temporary defaults or a new session take effect immediately.
+  async function writeSelection(
+    write: (isCurrent: () => boolean) => Promise<unknown>,
+    message: string,
+    session?: InputProfileCalibrationSession
+  ): Promise<RuntimePlayerInputProfileActionResult> {
+    selection++;
+    const selectionChanged = actionContext();
+    const request = calibrationRequest;
+    const superseded = () => selectionChanged() || (session !== undefined && request !== calibrationRequest);
+    const isCurrent = () => !superseded() && (!session || calibrationSession === session);
+    const operation = selectionWrite.then(async () => {
+      if (isCurrent()) await write(isCurrent);
+    });
+    selectionWrite = operation.catch(() => {});
+    try {
+      await operation;
+    } catch (error) {
+      if (!isCurrent()) return supersededResult();
+      return publishActionResult("unavailable", toErrorMessage(error), superseded);
+    }
+    if (!isCurrent()) return supersededResult();
+    temporaryDefaultsActive = false;
+    if (session) calibrationSession = null;
+    return publishActionResult("ok", message, superseded);
   }
 
   ipcMain.handle(inputProfileBridgeChannels.getStatus, () => getStatus());
@@ -87,13 +155,14 @@ export function registerInputProfileBridgeHandlers(
     inputProfileBridgeChannels.setActiveProfile,
     async (_event, request: unknown) => {
       const command = readSetActiveProfileRequest(request);
-      await store.setActiveProfileId(command.profileId);
-      temporaryDefaultsActive = false;
-
-      return publishActionResult("ok", "Input profile selected.");
+      return writeSelection(
+        isCurrent => store.setActiveProfileId(command.profileId, isCurrent),
+        "Input profile selected."
+      );
     }
   );
   ipcMain.handle(inputProfileBridgeChannels.useTemporaryDefaults, async () => {
+    selection++;
     temporaryDefaultsActive = true;
     calibrationSession = null;
 
@@ -103,6 +172,15 @@ export function registerInputProfileBridgeHandlers(
     );
   });
   ipcMain.handle(inputProfileBridgeChannels.lookForward, async () => {
+    const superseded = actionContext();
+    const capture = input.onLookForward?.();
+    if (capture) {
+      const result = await capture;
+      // 3D progress and completion publish through their own transition callbacks.
+      // Never run the 2D profile change hook for a delayed capture result.
+      const status = await getStatus();
+      return { ...result, status, ...(superseded() ? { superseded: true } : {}) };
+    }
     const result = input.inputState.captureLookForward(nowMs());
 
     if (result.result === "unavailable") {
@@ -118,6 +196,9 @@ export function registerInputProfileBridgeHandlers(
     inputProfileBridgeChannels.startCalibration,
     async (_event, request: unknown) => {
       const command = readStartCalibrationRequest(request);
+      const generation = ++calibrationRequest;
+      const changed = actionContext();
+      const superseded = () => generation !== calibrationRequest || changed();
       const startedAtMs = nowMs();
       const startResult = await createInputProfileCalibrationSessionStart({
         command,
@@ -126,16 +207,18 @@ export function registerInputProfileBridgeHandlers(
         startedAtMs
       });
 
+      if (superseded()) return supersededResult();
       if (startResult.result === "unavailable") {
-        return publishActionResult("unavailable", startResult.message);
+        return publishActionResult("unavailable", startResult.message, superseded);
       }
 
       calibrationSession = startResult.session;
 
-      return publishActionResult("ok", startResult.message);
+      return publishActionResult("ok", startResult.message, superseded);
     }
   );
   ipcMain.handle(inputProfileBridgeChannels.cancelCalibration, async () => {
+    calibrationRequest++;
     calibrationSession = null;
 
     return publishActionResult("ok", "Input calibration canceled.");
@@ -188,14 +271,14 @@ export function registerInputProfileBridgeHandlers(
       }
 
       const command = readFinishCalibrationRequest(request);
+      const session = calibrationSession;
       const createdAtMs = nowMs();
       const createdAtIso = new Date(createdAtMs).toISOString();
-      const targetProfileId = calibrationSession.getTargetProfileId();
-      let profile: InputProfile;
-
-      try {
+      const targetProfileId = session.getTargetProfileId();
+      const save = async (isCurrent: () => boolean) => {
+        let profile: InputProfile;
         if (targetProfileId === undefined) {
-          profile = calibrationSession.createProfile({
+          profile = session.createProfile({
             profileId: createInputProfileId({
               displayName: command.displayName,
               nowMs: createdAtMs
@@ -205,32 +288,24 @@ export function registerInputProfileBridgeHandlers(
           });
         } else {
           const baseProfile = await findInputProfileById(store, targetProfileId);
-
+          if (!isCurrent()) return;
           if (baseProfile === null) {
-            return publishActionResult(
-              "unavailable",
-              `Input profile ${targetProfileId} was not found.`
-            );
+            throw new Error(`Input profile ${targetProfileId} was not found.`);
           }
 
-          profile = calibrationSession.createUpdatedProfile({
+          profile = session.createUpdatedProfile({
             profile: baseProfile,
             updatedAtIso: createdAtIso
           });
         }
-      } catch (error) {
-        return publishActionResult("unavailable", toErrorMessage(error));
-      }
-
-      await store.saveProfile(profile);
-      temporaryDefaultsActive = false;
-      calibrationSession = null;
-
-      return publishActionResult(
-        "ok",
+        await store.saveProfile(profile, isCurrent);
+      };
+      return writeSelection(
+        save,
         targetProfileId === undefined
           ? "Input profile saved."
-          : "Input profile calibration updated."
+          : "Input profile calibration updated.",
+        session
       );
     }
   );
@@ -238,6 +313,7 @@ export function registerInputProfileBridgeHandlers(
   return {
     store,
     getStatus,
+    publishStatus,
     getActiveInputProfile: () =>
       getActiveInputProfile({
         store,
@@ -263,14 +339,14 @@ async function getActiveInputProfile(input: {
   return findActiveProfile(snapshot);
 }
 
-async function createInputProfileStatus(input: {
-  readonly store: InputProfileStore;
+function createInputProfileStatus(input: {
+  readonly snapshot: InputProfileStoreSnapshot;
   readonly inputState: RuntimePlayerInputSessionState;
   readonly temporaryDefaultsActive: boolean;
   readonly calibrationSession: InputProfileCalibrationSession | null;
   readonly nowMs: () => number;
-}): Promise<RuntimePlayerInputProfileStatus> {
-  const snapshot = await input.store.getSnapshot();
+}): RuntimePlayerInputProfileStatus {
+  const snapshot = input.snapshot;
   const readFailed = snapshot.state === "read-failed";
   const temporaryDefaultsActive =
     input.temporaryDefaultsActive || readFailed;

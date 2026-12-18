@@ -13,32 +13,79 @@ $variant = if ($Isolated) { 'isolated' } else { 'production' }
 $target = if ($Isolated) { 'spout2-sender-isolated.exe' } else { 'spout2-sender.exe' }
 $out = New-Item -ItemType Directory -Force -Path "$PSScriptRoot\out\$variant"
 $obj = New-Item -ItemType Directory -Force -Path "$PSScriptRoot\out\obj-$variant"
+$encoding = [Text.Encoding]::GetEncoding(28591)
+
+function Read-ReviewedUnit([string]$Path, [string]$Sha256) {
+    $source = [IO.File]::ReadAllText($Path, $encoding).Replace("`r`n", "`n")
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $digest = [BitConverter]::ToString($sha.ComputeHash($encoding.GetBytes($source))).Replace('-', '') }
+    finally { $sha.Dispose() }
+    if ($digest -ne $Sha256) { throw "Unexpected SDK source: $Path" }
+    return $source
+}
+
+function Edit-ReviewedUnit([string]$Code, [string]$Before, [string]$After) {
+    if ([regex]::Matches($Code, [regex]::Escape($Before)).Count -ne 1) { throw "Check SDK patch: $Before" }
+    return $Code.Replace($Before, $After)
+}
+
+$dx = Read-ReviewedUnit "$sdk\SpoutDX\SpoutDX.cpp" "9092BA39FC71E167298B5908B690E3E3088EA32C0211B8BF35D7D575CEDFAE68"
+$names = Read-ReviewedUnit "$sdk\SpoutGL\SpoutSenderNames.cpp" "87DD3715AFDD81CA7BD703850D3BEECA16EE180FA2D34B12EB19742239A22259"
+$memory = Read-ReviewedUnit "$sdk\SpoutGL\SpoutSharedMemory.cpp" "A8DEA8D6DB97953102EC1B2750B945C97C996B1B75B0CF053FDA0CEF59ADF35C"
+$frame = Read-ReviewedUnit "$sdk\SpoutGL\SpoutFrameCount.cpp" "222319A8D9E898EE489C0B75D36EABC6E09E5D08BE0DEEE9CC40615F5D1087FD"
+# WAIT_ABANDONED grants ownership even though the protected data may be inconsistent.
+# Reject this attempt and return the mutex so that a new inspection can proceed.
+$memory = Edit-ReviewedUnit $memory 'if (waitResult != WAIT_OBJECT_0) {' 'if (waitResult != WAIT_OBJECT_0) { if (waitResult == WAIT_ABANDONED) ReleaseMutex(m_hMutex);'
+$frame = Edit-ReviewedUnit $frame 'SpoutLogError("spoutFrameCount::CheckAccess - WAIT_ABANDONED");' 'ReleaseMutex(m_hAccessMutex);'
+$dx = Edit-ReviewedUnit $dx 'sendernames.CleanSenders();' '// Do not sweep other stages.'
+# Never delete a peer or write a sender mapping after a failed registration.
+$names = Edit-ReviewedUnit $names "cleanSenderSet();`n`t`treadSenderSetFromBuffer(pBuf, SenderNames, m_MaxSenders);`n`t`tret = SenderNames.insert(Sendername);" "m_senderNames.Unlock(); return false;"
+$names = Edit-ReviewedUnit $names "`t`tm_senderNames.Unlock();`n`t`treturn true;`n`t}`n`n`t// Check for name" "`t`tm_senderNames.Unlock();`n`t`treturn false;`n`t}`n`n`t// Check for name"
+# Keep registration, mapping creation and rollback atomic with respect to other SDK clients.
+$names = Edit-ReviewedUnit $names 'RegisterSenderName(sendername, true);' @'
+if (!CreateSenderSet() || !m_senderNames.Lock()) return false;
+    struct UnlockList {
+        SpoutSharedMemory& list;
+        ~UnlockList() { list.Unlock(); }
+    } guard{m_senderNames};
+    if (!RegisterSenderName(sendername, true)) return false;
+'@
+$names = Edit-ReviewedUnit $names "if (!UpdateSender(sendername, width, height, hSharehandle, dwFormat))`n`t`treturn false;" 'if (!UpdateSender(sendername, width, height, hSharehandle, dwFormat)) { ReleaseSenderName(sendername); return false; }'
+$names = Edit-ReviewedUnit $names "if (result == SPOUT_CREATE_FAILED) {`n`t`t`tdelete senderInfoMem;`n`t`t`tm_senderNames.Unlock();" 'if (result != SPOUT_CREATE_SUCCESS) { delete senderInfoMem;'
+# Under the sender-set lock, leave any existing selection untouched, even if unreadable.
+$names = Edit-ReviewedUnit $names 'SetActiveSender(Sendername);' 'if (SenderNames.size() == 1) setActiveSenderName(Sendername);'
+$names = Edit-ReviewedUnit $names '|| SenderNames.size() == 1' ''
+$registry = @('SpoutSenderNames', 'ActiveSenderName')
+$privateRegistry = @('RiggingLabPhase2SenderList', 'RiggingLabPhase2Active')
+$keys = if ($Isolated) { $privateRegistry } else { $registry }
+foreach ($method in 'm_senderNames.Create("SpoutSenderNames",', 'm_activeSender.Create("ActiveSenderName",', 'm_activeSender.Open("ActiveSenderName")') {
+    $replacement = $method.Replace($registry[0], $keys[0]).Replace($registry[1], $keys[1])
+    $names = Edit-ReviewedUnit $names $method $replacement
+}
+[IO.File]::WriteAllText("$($obj.FullName)\SpoutDX.cpp", $dx, $encoding)
+[IO.File]::WriteAllText("$($obj.FullName)\SpoutSenderNames.cpp", $names, $encoding)
+[IO.File]::WriteAllText("$($obj.FullName)\SpoutSharedMemory.cpp", $memory, $encoding)
+[IO.File]::WriteAllText("$($obj.FullName)\SpoutFrameCount.cpp", $frame, $encoding)
+
+# Preserve the complete notices from all four reviewed translation units.
+$pattern = '(?s)Copyright \(c\) 2014-2025.*?OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE\.'
+$notice = [regex]::Match($dx, $pattern).Value
+$frameNotice = [regex]::Match($frame, $pattern.Replace('2014-2025', '2019-2025')).Value
+if (!$notice -or !$frameNotice -or $notice -cne [regex]::Match($names, $pattern).Value -or
+    $notice -cne [regex]::Match($memory, $pattern).Value) {
+    throw 'Missing or inconsistent Spout2 source notices'
+}
+$license = [IO.File]::ReadAllText("$sdk\LICENSE") + "`n`nSpoutDX.cpp, SpoutSenderNames.cpp and SpoutSharedMemory.cpp`n" + $notice + "`n`nSpoutFrameCount.cpp`n" + $frameNotice
+
 Push-Location -LiteralPath $obj.FullName
 try {
-    $names = "$sdk\SpoutGL\SpoutSenderNames.cpp"
-    $registry = @('SpoutSenderNames', 'ActiveSenderName')
-    $privateRegistry = @('RiggingLabPhase2SenderList', 'RiggingLabPhase2Active')
-    $encoding = [Text.Encoding]::GetEncoding(28591)
-    if ($Isolated) {
-        # Patch only the ignored translation unit used by this test build.
-        $code = [IO.File]::ReadAllText($names, $encoding)
-        foreach ($call in 'm_senderNames.Create("SpoutSenderNames",', 'm_activeSender.Create("ActiveSenderName",', 'm_activeSender.Open("ActiveSenderName")') {
-            if ([regex]::Matches($code, [regex]::Escape($call)).Count -ne 1) {
-                throw "Unexpected SDK shared memory access. Check $names"
-            }
-        }
-        for ($i = 0; $i -lt 2; $i++) {
-            $code = $code.Replace('"' + $registry[$i] + '"', '"' + $privateRegistry[$i] + '"')
-        }
-        $names = Join-Path $obj.FullName 'SpoutSenderNames.cpp'
-        [IO.File]::WriteAllText($names, $code, $encoding)
-    }
     $options = @(
         '/nologo /std:c++17 /EHsc /O2 /MT /source-charset:.1252'
         '/DSPOUT_BUILD_STATIC /DNOMINMAX /DWIN32 /D_WINDOWS /wd4244 /wd4267 /wd4996'
         if ($Isolated) { '/DRIGGINGLAB_ISOLATED' }
-        "/I`"$sdk\SpoutDX`" /I`"$sdk\SpoutGL`" ..\..\sender.cpp `"$sdk\SpoutDX\SpoutDX.cpp`" `"$names`""
-        foreach ($unit in 'SpoutCopy', 'SpoutDirectX', 'SpoutFrameCount', 'SpoutSharedMemory', 'SpoutUtils') {
+        "/I`"$sdk\SpoutDX`" /I`"$sdk\SpoutGL`" ..\..\sender.cpp SpoutDX.cpp SpoutSenderNames.cpp"
+        'SpoutSharedMemory.cpp SpoutFrameCount.cpp'
+        foreach ($unit in 'SpoutCopy', 'SpoutDirectX', 'SpoutUtils') {
             "`"$sdk\SpoutGL\$unit.cpp`""
         }
         "/Fe:$target /link /MANIFEST:EMBED d3d11.lib dxgi.lib dxguid.lib d3d9.lib opengl32.lib winmm.lib"
@@ -53,7 +100,7 @@ try {
             throw "Unexpected $variant shared memory key check for $key"
         }
     }
-    Copy-Item -LiteralPath "$sdk\LICENSE" -Destination (Join-Path $out.FullName 'Spout2-LICENSE.txt')
+    [IO.File]::WriteAllText((Join-Path $out.FullName 'Spout2-LICENSE.txt'), $license, [Text.UTF8Encoding]::new($false))
     Copy-Item -LiteralPath $target -Destination $out.FullName
 } finally {
     Pop-Location

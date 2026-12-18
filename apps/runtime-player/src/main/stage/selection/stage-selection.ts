@@ -17,7 +17,7 @@ import {
 } from "../framing/stage-framing-store";
 import { readLegacyStageSelection, type LegacySlot } from "./legacy-stage-selection";
 
-export type ResolvedStageModel = Pick<RegisteredModel, "modelId" | "directoryPath" | "packageId"> & {
+export type ResolvedStageModel = Pick<RegisteredModel, "kind" | "modelId" | "directoryPath" | "packageId"> & {
   readonly transform: RuntimePlayerStageViewTransform;
 };
 
@@ -34,7 +34,7 @@ export async function assertStageModelMatches(
   expected: ResolvedStageModel,
   loaded: RuntimeExportDirectoryLoadResult
 ): Promise<void> {
-  if (loaded.payload.summary.packageId !== expected.packageId ||
+  if (expected.kind === "3d" || loaded.payload.summary.packageId !== expected.packageId ||
       await realpath(loaded.directoryPath) !== expected.directoryPath) {
     throw new Error("The Runtime Export no longer matches the registered model.");
   }
@@ -46,8 +46,10 @@ type PendingMigration = Extract<LegacyMigration, { state: "pending" }>;
 
 async function matchesPending(
   pending: PendingMigration,
-  model: Pick<RegisteredModel, "directoryPath" | "packageId">
+  model: Pick<RegisteredModel, "kind" | "directoryPath" | "packageId">
 ): Promise<boolean> {
+  // A 3D export can share both the directory and the package ID with a legacy 2D export.
+  if (model.kind === "3d") return false;
   if (pending.packageId !== null) {
     return pending.packageId === model.packageId && pending.directoryPath === model.directoryPath;
   }
@@ -179,8 +181,9 @@ export function createStageSelection(input: LegacySlot & {
       throw new Error("The pending Runtime Export has been replaced.");
     }
     const model = await input.registry.register({
-      directoryPath, packageId, modelName: modelDisplayName
+      kind: "2d", directoryPath, packageId, modelName: modelDisplayName
     });
+    if (model.kind === "3d") throw new Error("Expected a registered 2D Runtime Export.");
     const framing = new Map(saved.framing);
     if (!framing.has(model.modelId)) framing.set(model.modelId, pending.transform);
     await save({
@@ -210,6 +213,7 @@ export function createStageSelection(input: LegacySlot & {
     initialize: () => initialize(false),
     retry: () => initialize(true),
     getSelectedModelId,
+    getSavedModelId: () => saved?.selectedModelId ?? null,
     getStatus,
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -224,6 +228,7 @@ export function createStageSelection(input: LegacySlot & {
         ? pending.transform : null;
       return {
         modelId,
+        kind: model.kind ?? "2d",
         directoryPath: model.directoryPath,
         packageId: model.packageId,
         transform: edits.get(modelId) ?? saved?.framing.get(modelId) ??

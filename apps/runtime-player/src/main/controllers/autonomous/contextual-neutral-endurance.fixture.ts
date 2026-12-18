@@ -15,6 +15,7 @@ import { loadSpeechMotionSnapshot, type SpeechMotionCatalog } from "./control-ch
 import { createAutoMappingSlots, createDirectTargetCandidates } from "../../models/two-d/mapping/runtime-export-auto-mapping";
 import { DEFAULT_FULL_PHYSIOLOGY_CONFIG } from "../../physiology";
 import { RuntimePlayerStageMotionRuntime } from "../../stage-motion/stage-motion-runtime";
+import { createResetRuntimePlayerStageViewTransform } from "../../window-state/window-state-document";
 import { runtimePlayerDefaultStageMotionSettings } from "../../window-state/window-state-stage-motion-settings";
 import { createAutonomousFrameHeart } from "../../models/two-d/mapping/autonomous-frame-heart";
 import { composeStaticInputSubsystem, type RuntimePlayerInputSubsystemDependencies } from "../../role-composition/input-subsystem";
@@ -121,7 +122,7 @@ function compose({ payload, neutral, speech }: Distribution, seed: number) {
     getCurrentSlots: () => slots, getMotionParameters: () => parameters
   });
   const stage = new RuntimePlayerStageMotionRuntime();
-  const baseTransform = { coordinateSpace: "stage-viewport-px-v1", pan: { x: 0, y: 0 }, zoomScale: 1 } as const;
+  const baseTransform = createResetRuntimePlayerStageViewTransform();
 
   async function command(request: object): Promise<unknown> {
     if (!client?.connected) throw new Error("Missing Soul test driver");
@@ -165,9 +166,11 @@ function compose({ payload, neutral, speech }: Distribution, seed: number) {
       });
       const y = drive.stageYOffsetPx ?? 0;
       const scale = drive.speechStageScale ?? 1;
-      if (browser.pan.y !== y || Math.abs(browser.pan.x) > 18 || !Number.isFinite(browser.pan.x) ||
+      const offsetX = browser.pan.x - (browser.zoomScale - 1) * 540;
+      const offsetY = browser.pan.y - (browser.zoomScale - 1) * 960;
+      if (Math.abs(offsetY - y) > 1e-9 || Math.abs(offsetX) > 18 + 1e-9 || !Number.isFinite(offsetX) ||
           !(Math.abs(y) <= 200 && scale >= 0.1 && scale <= 10 && browser.zoomScale > 0) ||
-          Math.abs(browser.zoomScale / scale - 1) > 0.013501 || native?.pan.y !== y ||
+          Math.abs(browser.zoomScale / scale - 1) > 0.013501 || native?.pan.y !== browser.pan.y ||
           native.pan.x !== browser.pan.x || native.zoomScale !== browser.zoomScale) {
         throw new Error("Stage and presence bounds or output mismatch at " + time);
       }

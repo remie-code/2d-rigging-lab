@@ -1,7 +1,17 @@
+import { EventEmitter } from "node:events";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { BrowserWindow } from "electron";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ControlWindowShell } from "../../../control/control-window-shell";
+import { subscribeStageSettingsWarning } from "../../../control/stage-settings-warning";
+import { createCharacterBridge } from "../../../preload/character-bridge";
 import { characterBridgeChannels as channels } from "../../../preload/character-bridge-channels";
+import type { CharacterSelectionStatus } from "../../../preload/character-bridge-contract";
 import type { RuntimeExportLoadResult } from "../../../preload/runtime-export-bridge-contract";
 import { registerCharacterBridgeHandlers } from "./character-bridge-handlers";
 
@@ -11,6 +21,7 @@ const { handlers, showOpenDialog, load } = vi.hoisted(() => ({
 }));
 vi.mock("electron", () => ({
   ipcMain: { handle: (name: string, handler: Handler) => handlers.set(name, handler) },
+  get ipcRenderer() { return renderer; },
   dialog: { showOpenDialog }
 }));
 vi.mock("../../runtime-export-loader/runtime-export-directory-loader", () => ({
@@ -24,18 +35,19 @@ const status = { selectedModelId: "m", warningMessage: "Retry save" };
 const mainFrame = {};
 const sender = { isDestroyed: () => false, mainFrame, send: vi.fn() };
 const event = { sender, senderFrame: mainFrame };
+const renderer = Object.assign(new EventEmitter(), { invoke });
 
-function setup() {
+function setup(selection: CharacterSelectionStatus = status) {
   const registry = {
     read: vi.fn().mockResolvedValue({ characters: [character], models: [registered] }),
     register: vi.fn().mockResolvedValue(registered)
   };
   const retry = vi.fn().mockResolvedValue(status);
-  const selectModel = vi.fn<(id: string) => Promise<RuntimeExportLoadResult | null>>();
+  const selectModel = vi.fn<Parameters<typeof registerCharacterBridgeHandlers>[0]["selectModel"]>();
   const controlWindow = { webContents: sender, isDestroyed: () => false } as unknown as BrowserWindow;
   const bridge = registerCharacterBridgeHandlers({
     registry, controlWindow, selectModel, retry,
-    getStatus: () => ({ ...status, pendingDirectoryPath: "/private", protectLegacyWindowState: true })
+    getStatus: () => ({ ...selection, pendingDirectoryPath: "/private", protectLegacyWindowState: true })
   });
   return { registry, selectModel, retry, controlWindow, ...bridge };
 }
@@ -52,6 +64,44 @@ beforeEach(() => {
 });
 
 describe("Control character IPC", () => {
+  it("delivers delayed tracking and recovery through preload to Control without a selection error or retry", async () => {
+    const warning = "3D tracking input is delayed. If it does not resume, select this model again.";
+    const selection = {
+      selectedModelId: "sky", displayedModelId: "sky", displayedKind: "3d" as const,
+      warningMessage: null, inputWarning: null as string | null, previewVisible: false
+    };
+    const { publishStatus, retry, selectModel } = setup(selection);
+    sender.send.mockImplementation((channel, payload) => renderer.emit(channel, event, payload));
+    const onWarning = vi.fn();
+    let markup = "";
+    const dispose = subscribeStageSettingsWarning(createCharacterBridge(), onWarning, selectionStatus => {
+      markup = renderToStaticMarkup(createElement(ControlWindowShell, {
+        selectionStatus, activePage: "stage", children: null, runtimeExportLabel: "None",
+        runtimeExportTone: "amber", runtimeExportBusy: false, inputLabel: "Connected", inputTone: "teal",
+        profileLabel: "Profile", profileTone: "teal", liveLabel: "Ready", lookForwardDisabled: false,
+        onSelectPage: vi.fn(), onOpenRuntimeExport: vi.fn(), onLookForward: vi.fn(), onFocusStage: vi.fn()
+      }));
+    });
+    try {
+      await vi.waitFor(() => expect(markup).toContain("Show 3D Preview"));
+      selection.inputWarning = warning;
+      publishStatus();
+      expect(markup).toContain(warning);
+      expect(markup).toContain("Model 3D");
+      expect(markup).not.toContain("Retry");
+      selection.inputWarning = null;
+      publishStatus();
+      expect(markup).not.toContain(warning);
+      expect(markup).toContain("Show 3D Preview");
+      expect(onWarning.mock.calls).toEqual([[null], [null], [null]]);
+      expect(retry).not.toHaveBeenCalled();
+      expect(selectModel).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+    expect(renderer.listenerCount(channels.statusChanged)).toBe(0);
+  });
+
   it("rejects other windows and subframes before any operations", async () => {
     const { registry, retry, selectModel } = setup();
     expect(handlers.size).toBe(4);
@@ -69,7 +119,9 @@ describe("Control character IPC", () => {
     const good = { characterId: "c", modelName: "Sky" };
     for (const request of [
       null, {}, { ...good, directoryPath: "/wrong" }, { ...good, characterName: "Sol" },
-      { ...good, characterId: "../x" }, { ...good, modelName: " " }
+      { ...good, characterId: "../x" }, { ...good, modelName: " " },
+      { ...good, kind: "unknown" }, { ...good, kind: null },
+      { ...good, kind: "3d", manifestPath: "/wrong" }, { ...good, kind: "3d", packageId: "fake" }
     ]) {
       await expect(invoke(channels.register, request)).rejects.toThrow("Invalid");
     }
@@ -78,15 +130,26 @@ describe("Control character IPC", () => {
     expect(selectModel).not.toHaveBeenCalled();
   });
 
-  it("sends only labels, IDs and Stage warnings, even when the registry cannot be read", async () => {
-    const { registry, retry, publishStatus } = setup();
-    await expect(invoke(channels.read)).resolves.toEqual({ list: { characters: [character], models: [model] }, status });
+  it("returns only public model and selection fields, even when the registry cannot be read", async () => {
+    const selection: CharacterSelectionStatus = {
+      ...status, requestedModelId: "sky", displayedModelId: "sky", displayedKind: "3d",
+      savedModelId: "m", supports3d: true, loading: false, errorMessage: null, previewVisible: false,
+      inputWarning: "3D tracking input is delayed."
+    };
+    const { registry, retry, publishStatus } = setup(selection);
+    const sky = { ...model, modelId: "sky", kind: "3d" };
+    registry.read.mockResolvedValueOnce({
+      characters: [character], models: [registered, { ...registered, ...sky }]
+    });
+    await expect(invoke(channels.read)).resolves.toEqual({
+      list: { characters: [character], models: [{ ...model, kind: "2d" }, sky] }, status: selection
+    });
     registry.read.mockRejectedValueOnce(new Error("/private"));
-    await expect(invoke(channels.read)).resolves.toEqual({ list: null, status });
-    await expect(invoke(channels.retry)).resolves.toEqual(status);
+    await expect(invoke(channels.read)).resolves.toEqual({ list: null, status: selection });
+    await expect(invoke(channels.retry)).resolves.toEqual(selection);
     expect(retry).toHaveBeenCalledOnce();
     publishStatus();
-    expect(sender.send).toHaveBeenCalledWith(channels.statusChanged, status);
+    expect(sender.send).toHaveBeenCalledWith(channels.statusChanged, selection);
   });
 
   it.each([{ characterId: "c" }, { characterName: "Sol" }])("registers a verified 2D export for %o", async owner => {
@@ -100,6 +163,62 @@ describe("Control character IPC", () => {
       ...owner, modelName: "Sky", directoryPath: "/validated", packageId: "verified"
     });
     expect(selectModel).not.toHaveBeenCalled();
+  });
+
+  it.each([{ characterId: "c" }, { characterName: "Sol" }])("registers the picked 3D manifest for %o only after bundle verification", async owner => {
+    const { registry, controlWindow, selectModel } = setup();
+    const request = { ...owner, kind: "3d", modelName: " Sky " };
+    const fixture = new URL("../../../../../../packages/stage3d-format/Tests~/valid.stage3d.json", import.meta.url);
+    const data = await readFile(fixture, "utf8");
+    const directoryPath = await realpath(await mkdtemp(path.join(tmpdir(), "stage3d-registration-")));
+    try {
+      const manifest = path.join(directoryPath, "model.stage3d.json");
+      const bundle = path.join(directoryPath, "avatar.bundle");
+      await writeFile(manifest, data);
+      await writeFile(bundle, "different hash");
+      showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [manifest] })
+        .mockResolvedValueOnce({ canceled: true, filePaths: [manifest] });
+      await expect(invoke(channels.register, request)).resolves.toEqual({ result: "canceled" });
+      expect(showOpenDialog).toHaveBeenCalledWith(controlWindow, expect.objectContaining({ properties: ["openFile"] }));
+      const failure = await invoke(channels.register, request);
+      expect(failure).toMatchObject({ result: "error", message: expect.stringContaining("model.stage3d.json") });
+      expect(JSON.stringify(failure)).not.toContain(path.basename(directoryPath));
+      expect(registry.register).not.toHaveBeenCalled();
+
+      await writeFile(bundle, "");
+      await expect(invoke(channels.register, request)).resolves.toEqual({ result: "registered", modelId: "m" });
+      expect(registry.register).toHaveBeenCalledExactlyOnceWith({
+        ...owner, kind: "3d", modelName: "Sky", directoryPath, packageId: JSON.parse(data).modelId
+      });
+      expect(load).not.toHaveBeenCalled();
+      expect(selectModel).not.toHaveBeenCalled();
+    } finally {
+      await rm(directoryPath, { recursive: true, force: true });
+    }
+  });
+
+  it("checks Control again if the page changed while picking an export", async () => {
+    const { registry, controlWindow } = setup();
+    const source = { ...sender };
+    const original = { sender: source, senderFrame: mainFrame };
+    Object.assign(controlWindow, { webContents: source });
+    showOpenDialog.mockImplementationOnce(async () => {
+      source.mainFrame = {};
+      return { canceled: false, filePaths: ["/picked"] };
+    });
+    const register = handlers.get(channels.register)!;
+    await expect(register(original, { characterId: "c", modelName: "Sky" })).rejects.toThrow("Control");
+    expect(showOpenDialog).toHaveBeenCalledOnce();
+    expect(registry.register).not.toHaveBeenCalled();
+  });
+
+  it("passes the 3D failure reason and retries the registration ID without requiring a 2D payload", async () => {
+    const { selectModel } = setup();
+    const failure = { result: "error", message: "3D runtime missing." } as const;
+    selectModel.mockResolvedValueOnce(failure).mockResolvedValueOnce({ result: "loaded" });
+    await expect(invoke(channels.select, "sky")).resolves.toEqual(failure);
+    await expect(invoke(channels.select, "sky")).resolves.toEqual({ result: "loaded" });
+    expect(selectModel.mock.calls).toEqual([["sky"], ["sky"]]);
   });
 
   it("leaves registration untouched on cancel and validation failure, then permits retry after a write failure", async () => {

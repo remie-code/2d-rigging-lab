@@ -1,3 +1,4 @@
+import { createStageFrameGl } from "./stage-frame-gl.fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const rendererMocks = vi.hoisted(() => ({
@@ -27,6 +28,11 @@ import type { RuntimeExportLoadedPayload } from "../../../preload/runtime-export
 import {
   createStaticStageCanvasRenderer
 } from "./static-stage-canvas-renderer";
+
+// A 640 x 360 preview fits the 1080 x 1920 frame by height.
+const displayScale = 360 / 1920;
+const fittedScale = (1080 * 0.84 / 640) * displayScale;
+const wideFrame = { logicalWidth: 1620, logicalHeight: 1920, pixelWidth: 1080, pixelHeight: 1280 } as const;
 
 describe("StaticStageCanvasRenderer frame pacing", () => {
   beforeEach(() => {
@@ -308,7 +314,7 @@ describe("StaticStageCanvasRenderer frame pacing", () => {
 
     expect(rendererMocks.render).toHaveBeenCalledTimes(1);
     expect(readLatestSceneFrameIndex()).toBe(3);
-    expect(readLatestViewportScale()).toBeCloseTo(1.68, 2);
+    expect(readLatestViewportScale()).toBeCloseTo(2 * fittedScale, 9);
   });
 
   it("skips duplicate base and display transform updates without rendering", () => {
@@ -351,7 +357,85 @@ describe("StaticStageCanvasRenderer frame pacing", () => {
     windowStub.runAnimationFrame(1, 100);
 
     expect(rendererMocks.render).toHaveBeenCalledTimes(1);
-    expect(readLatestViewportTranslateX()).toBeCloseTo(91.2, 1);
+    expect(readLatestViewportTranslateX()).toBeCloseTo(320 - 320 * fittedScale + 40 * displayScale, 9);
+  });
+
+  it.each([
+    { width: 1920, height: 1080, first: [0, 0, 504, 1080], last: [1416, 0, 504, 1080] },
+    { width: 501, height: 1200, first: [0, 0, 501, 303], last: [0, 897, 501, 303] }
+  ])("clears the bars on $width x $height after drawing and before capture", ({ width, height, first, last }) => {
+    installStageGlobals();
+    const canvas = createCanvasStub();
+    const gl = canvas.getContext();
+    const onFrameRendered = vi.fn();
+    const renderer = createStaticStageCanvasRenderer(canvas as unknown as HTMLCanvasElement, {
+      frame: wideFrame, fixedCanvasSize: { width, height }, onFrameRendered
+    });
+    onFrameRendered.mockClear();
+    renderer.setPayload(createPayload());
+    expect(gl.enable).toHaveBeenCalledWith(gl.SCISSOR_TEST);
+    expect(gl.clearColor).toHaveBeenCalledWith(0, 0, 0, 0);
+    expect(gl.scissor.mock.calls).toEqual([first, last]);
+    expect(gl.clear.mock.calls).toEqual([[gl.COLOR_BUFFER_BIT], [gl.COLOR_BUFFER_BIT]]);
+    expect(gl.disable).toHaveBeenCalledWith(gl.SCISSOR_TEST);
+    expect(rendererMocks.render.mock.invocationCallOrder.at(-1)).toBeLessThan(gl.clear.mock.invocationCallOrder[0]!);
+    expect(gl.disable.mock.invocationCallOrder[0]).toBeLessThan(onFrameRendered.mock.invocationCallOrder[0]!);
+    renderer.dispose();
+  });
+
+  it("widens a held pose at a constant fit and does not change pan or zoom when output pixels change", () => {
+    const windowStub = installStageGlobals();
+    const canvas = createCanvasStub();
+    const gl = canvas.getContext();
+    const renderer = createStaticStageCanvasRenderer(canvas as unknown as HTMLCanvasElement);
+    renderer.setPayload(createPayload());
+    const initial = readLatestViewportTranslate();
+    expect(gl.scissor.mock.calls[0]).toEqual([0, 0, 219, 360]);
+    rendererMocks.createEvaluatedRuntimeExportStageRenderInput.mockClear();
+    renderer.setFrame(wideFrame);
+    windowStub.runAnimationFrame(1);
+    expect(gl.scissor.mock.calls.at(-1)).toEqual([472, 0, 168, 360]);
+    expect(readLatestViewportTranslate()).toEqual(initial);
+    expect(readLatestViewportScale()).toBeCloseTo(fittedScale, 9);
+    renderer.setFrame({ ...wideFrame, pixelWidth: 1620, pixelHeight: 1920 });
+    windowStub.runAnimationFrame(2);
+    expect(readLatestViewportTranslate()).toEqual(initial);
+    expect(readLatestViewportScale()).toBeCloseTo(fittedScale, 9);
+    expect(rendererMocks.createEvaluatedRuntimeExportStageRenderInput).not.toHaveBeenCalled();
+    renderer.dispose();
+  });
+
+  it.each([1, 2])("ignores bar starts, anchors inside zoom and continues captured drags across a bar at DPR %s", (dpr) => {
+    const windowStub = installStageGlobals();
+    vi.stubGlobal("window", { ...windowStub, devicePixelRatio: dpr });
+    const canvas = {
+      ...createCanvasStub(), clientWidth: 405, clientHeight: 800,
+      getBoundingClientRect: () => ({ left: 50, top: 60, width: 405, height: 800 })
+    };
+    const onViewTransformChanged = vi.fn();
+    const renderer = createStaticStageCanvasRenderer(canvas as unknown as HTMLCanvasElement, {
+      frame: wideFrame, onViewTransformChanged
+    });
+    renderer.setPayload(createPayload());
+    const event = { button: 0, buttons: 1, pointerId: 9, clientX: 277.5, clientY: 219, preventDefault: vi.fn() };
+    canvas.dispatch("wheel", { ...event, deltaMode: 0, deltaY: -120 });
+    canvas.dispatch("pointerdown", event);
+    canvas.dispatch("pointermove", { ...event, clientY: 460 });
+    expect(canvas.setPointerCapture).not.toHaveBeenCalled();
+    expect(onViewTransformChanged).not.toHaveBeenCalled();
+    // The CSS centre is (252.5,460), and each CSS pixel is four logical units.
+    canvas.dispatch("wheel", { ...event, clientY: 410, deltaMode: 0, deltaY: -120 });
+    const zoomed = renderer.getViewTransform();
+    expect(zoomed.zoomScale).toBeGreaterThan(1);
+    expect(zoomed.pan.x + 100 * zoomed.zoomScale).toBeCloseTo(100, 9);
+    expect(zoomed.pan.y - 200 * zoomed.zoomScale).toBeCloseTo(-200, 9);
+    canvas.dispatch("pointerdown", { ...event, clientY: 230 });
+    canvas.dispatch("pointermove", { ...event, clientX: 290, clientY: 210 });
+    expect(canvas.setPointerCapture).toHaveBeenCalledWith(9);
+    expect(renderer.getViewTransform().pan).toEqual({
+      x: expect.closeTo(zoomed.pan.x + 50, 9), y: expect.closeTo(zoomed.pan.y - 80, 9)
+    });
+    renderer.dispose();
   });
 
   it("reports manual wheel view changes synchronously and renders on RAF", () => {
@@ -381,7 +465,7 @@ describe("StaticStageCanvasRenderer frame pacing", () => {
     windowStub.runAnimationFrame(1, 100);
 
     expect(rendererMocks.render).toHaveBeenCalledTimes(1);
-    expect(readLatestViewportScale()).toBeGreaterThan(0.84);
+    expect(readLatestViewportScale()).toBeGreaterThan(fittedScale);
   });
 
   it("reports manual pointer pan changes synchronously and renders on RAF", () => {
@@ -413,11 +497,11 @@ describe("StaticStageCanvasRenderer frame pacing", () => {
     expect(canvas.setPointerCapture).toHaveBeenCalledWith(7);
     expect(onViewTransformChanged).toHaveBeenCalledWith({
       zoomScale: 1,
-      pan: { x: 30, y: -10 }
+      pan: { x: 160, y: expect.closeTo(-10 / displayScale, 9) }
     });
     expect(renderer.getViewTransform()).toEqual({
       zoomScale: 1,
-      pan: { x: 30, y: -10 }
+      pan: { x: 160, y: expect.closeTo(-10 / displayScale, 9) }
     });
     expect(rendererMocks.render).not.toHaveBeenCalled();
     expect(windowStub.requestAnimationFrame).toHaveBeenCalledTimes(1);
@@ -432,7 +516,7 @@ describe("StaticStageCanvasRenderer frame pacing", () => {
 
     expect(onViewTransformChanged).toHaveBeenLastCalledWith({
       zoomScale: 1,
-      pan: { x: 50, y: -15 }
+      pan: { x: expect.closeTo(50 / displayScale, 9), y: -80 }
     });
     expect(rendererMocks.render).not.toHaveBeenCalled();
     expect(windowStub.requestAnimationFrame).toHaveBeenCalledTimes(1);
@@ -441,8 +525,8 @@ describe("StaticStageCanvasRenderer frame pacing", () => {
 
     expect(rendererMocks.render).toHaveBeenCalledTimes(1);
     expect(readLatestViewportTranslate()).toMatchObject({
-      x: expect.closeTo(101.2, 1),
-      y: expect.closeTo(28.8 - 15, 1)
+      x: expect.closeTo(320 - 320 * fittedScale + 50, 9),
+      y: expect.closeTo(180 - 180 * fittedScale - 15, 9)
     });
   });
 
@@ -627,7 +711,7 @@ describe("StaticStageCanvasRenderer frame pacing", () => {
     windowStub.runAnimationFrame(2, 116);
 
     expect(rendererMocks.render).toHaveBeenCalledTimes(1);
-    expect(readLatestViewportScale()).toBeCloseTo(1.68, 2);
+    expect(readLatestViewportScale()).toBeCloseTo(2 * fittedScale, 9);
 
     renderer.setViewTransform({
       zoomScale: 2,
@@ -645,7 +729,7 @@ describe("StaticStageCanvasRenderer frame pacing", () => {
     windowStub.runAnimationFrame(4, 148);
 
     expect(rendererMocks.render).toHaveBeenCalledTimes(1);
-    expect(readLatestViewportScale()).toBeCloseTo(0.84, 2);
+    expect(readLatestViewportScale()).toBeCloseTo(fittedScale, 9);
     expect(renderer.getRenderMetricsSnapshot()).toMatchObject({
       scheduledRenderCount: 4,
       rafDeltaSampleCount: 3,
@@ -760,6 +844,7 @@ function createWindowStub(): {
 }
 
 function createCanvasStub(): {
+  readonly getContext: () => ReturnType<typeof createStageFrameGl>;
   width: number;
   height: number;
   readonly clientWidth: number;
@@ -779,7 +864,9 @@ function createCanvasStub(): {
 } {
   const listeners = new Map<string, Set<(event: Record<string, unknown>) => void>>();
 
+  const gl = createStageFrameGl();
   return {
+    getContext: () => gl,
     width: 0,
     height: 0,
     clientWidth: 640,

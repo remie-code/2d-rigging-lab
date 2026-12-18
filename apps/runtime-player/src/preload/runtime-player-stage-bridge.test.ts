@@ -37,6 +37,22 @@ describe("installRuntimePlayerStageBridge stageView", () => {
     electronMocks.removeListener.mockReset();
   });
 
+  it("reads and subscribes to the Stage frame separately from the model view", async () => {
+    const api = installAndReadRuntimePlayerStageApi();
+    const frame = { logicalWidth: 1620, logicalHeight: 1920, pixelWidth: 1080, pixelHeight: 1280 };
+    electronMocks.invoke.mockResolvedValueOnce(frame);
+    await expect(api.stageView.getFrame()).resolves.toEqual(frame);
+    expect(electronMocks.invoke).toHaveBeenCalledWith(stageViewBridgeChannels.getFrame);
+    const callback = vi.fn();
+    const unsubscribe = api.stageView.onFrameChanged(callback);
+    expect(electronMocks.on).toHaveBeenCalledWith(stageViewBridgeChannels.frameChanged, expect.any(Function));
+    const listener = electronMocks.on.mock.calls[0]![1];
+    listener({}, frame);
+    expect(callback).toHaveBeenCalledWith(frame);
+    unsubscribe();
+    expect(electronMocks.removeListener).toHaveBeenCalledWith(stageViewBridgeChannels.frameChanged, listener);
+  });
+
   it("maps Stage view reporter invocations to the Stage view IPC channels", () => {
     const api = installAndReadRuntimePlayerStageApi();
     const transform = createTransform({
@@ -190,7 +206,7 @@ function createTransform(input: {
   return {
     zoomScale: input.zoomScale,
     pan: input.pan,
-    coordinateSpace: "stage-viewport-px-v1"
+    coordinateSpace: "stage-frame-center-v2"
   };
 }
 

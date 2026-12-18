@@ -9,6 +9,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { StagePage } from "./stage-page";
+import { IconTextButton } from "./control-window-components";
+import type { CharacterSelectionStatus } from "../preload/character-bridge-contract";
 import type {
   RuntimePlayerInputProfileStatus
 } from "../preload/input-profile-bridge-contract";
@@ -18,6 +20,66 @@ import {
   type RuntimePlayerStageMotionSettingsUpdate,
   type RuntimePlayerStageStateSnapshot
 } from "../preload/runtime-player-bridge-contract";
+
+describe("StagePage 3D preview", () => {
+  const selectionStatus: CharacterSelectionStatus = {
+    selectedModelId: "sky", displayedModelId: "sky", displayedKind: "3d",
+    warningMessage: null, previewVisible: false
+  };
+
+  it("reopens a hidden preview independently of the 2D window and exposes the saved view and controls", () => {
+    const onFocusStage = vi.fn();
+    const onResetView = vi.fn();
+    const onCenterModel = vi.fn();
+    const state = createClosedStageState();
+    const tree = createStagePageTree({
+      selectionStatus, onFocusStage, onResetView, onCenterModel,
+      stageState: {
+        ...state,
+        stageView: {
+          ...state.stageView,
+          transform: { ...state.stageView.transform, zoomScale: 1.25, pan: { x: -24, y: 32 } }
+        }
+      }
+    });
+    const markup = renderToStaticMarkup(tree);
+    expect(markup).toContain("Hidden");
+    expect(markup).toContain("Show 3D Preview");
+    expect(markup).toContain("125%");
+    expect(markup).toContain("x -24 / y 32");
+    expect(markup).toMatch(/Drag.*move.*wheel.*zoom/i);
+    expect(markup).toMatch(/hide.*Spout2/i);
+    expect(markup).toMatch(/Browser Source.*transparent.*2D/i);
+    expect(markup).not.toContain("Stage unavailable");
+    expect(markup).not.toContain("Capture PNG");
+    expect(markup).not.toContain("Arrange Stage");
+    expect(markup).not.toContain("Stage Motion");
+    clickButton(tree, "Show 3D Preview");
+    expect(onFocusStage).toHaveBeenCalledOnce();
+    expect(onResetView).not.toHaveBeenCalled();
+    expect(onCenterModel).not.toHaveBeenCalled();
+    clickButton(tree, "Reset View");
+    clickButton(tree, "Center Model");
+    expect(onResetView).toHaveBeenCalledOnce();
+    expect(onCenterModel).toHaveBeenCalledOnce();
+  });
+
+  it("disables the preview action while visible and restores the 2D window controls after switching back", () => {
+    const tree = createStagePageTree({ selectionStatus: { ...selectionStatus, previewVisible: true } });
+    const visible = renderToStaticMarkup(tree);
+    expect(findElementByAriaLabel(tree, "3D Preview Visible")?.disabled).toBe(true);
+    expect(visible).not.toContain("Focus 3D Preview");
+    expect(visible).not.toContain("Show 3D Preview");
+    const restored = renderStagePageMarkup({
+      selectionStatus: { selectedModelId: "day", displayedModelId: "day", displayedKind: "2d", warningMessage: null }
+    });
+    expect(restored).not.toContain("3D Preview");
+    expect(restored).toContain("Focus Stage");
+    expect(restored).toContain("Arrange Stage");
+    expect(restored).toContain("Stage Motion");
+    expect(restored).toContain("Capture PNG");
+  });
+});
 
 describe("StagePage Stage Motion", () => {
   it("keeps framing and outputs available without exposing controls for an unknown drive", () => {
@@ -165,15 +227,16 @@ function renderStagePageMarkup(input: StagePageTestInput = {}): string {
 
 function createStagePageTree(input: StagePageTestInput = {}): ReactElement {
   return createElement(StagePage, {
+    selectionStatus: input.selectionStatus ?? null,
     drivenByPhysiology: input.drivenByPhysiology === undefined ? false : input.drivenByPhysiology,
     stageState: input.stageState ?? createStageState(),
     inputProfileStatus: input.inputProfileStatus ?? null,
     runtimeExportStatus: null,
     browserSourceStatus: null,
     onOpenOverview: noop,
-    onFocusStage: noop,
-    onResetView: noop,
-    onCenterModel: noop,
+    onFocusStage: input.onFocusStage ?? noop,
+    onResetView: input.onResetView ?? noop,
+    onCenterModel: input.onCenterModel ?? noop,
     onUpdateStageMotionSettings:
       input.onUpdateStageMotionSettings ?? noopStageMotionUpdate,
     onStartDepthScaleCalibration:
@@ -226,6 +289,7 @@ function changeCheckbox(
 function clickButton(node: ReactNode, ariaLabel: string): void {
   const props = findElementByAriaLabel(node, ariaLabel);
 
+  expect(props?.disabled).not.toBe(true);
   expect(props?.onClick).toBeTypeOf("function");
   props?.onClick?.();
 }
@@ -236,6 +300,10 @@ function findElementByAriaLabel(
 ): ElementProps | null {
   if (!isValidElement(node)) {
     return null;
+  }
+
+  if (node.type === IconTextButton && (node.props as ElementProps).label === ariaLabel) {
+    return node.props as ElementProps;
   }
 
   if (typeof node.type === "function") {
@@ -411,6 +479,10 @@ function createInputProfileStatus(
 }
 
 type StagePageTestInput = {
+  readonly selectionStatus?: CharacterSelectionStatus;
+  readonly onFocusStage?: () => void;
+  readonly onResetView?: () => void;
+  readonly onCenterModel?: () => void;
   readonly drivenByPhysiology?: boolean | null;
   readonly stageState?: RuntimePlayerStageStateSnapshot;
   readonly inputProfileStatus?: RuntimePlayerInputProfileStatus | null;
@@ -423,6 +495,8 @@ type StagePageTestInput = {
 type ComponentFunction = (props: unknown) => ReactNode;
 
 type ElementProps = {
+  readonly label?: string;
+  readonly disabled?: boolean;
   readonly "aria-label"?: unknown;
   readonly children?: ReactNode;
   readonly onClick?: () => void;

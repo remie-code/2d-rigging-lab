@@ -49,8 +49,15 @@ import {
   type StageViewportPoint
 } from "./stage-view-transform";
 import { canApplyLiveParameterFrame } from "../../../shared/stage-live-parameter-frame-match";
+import {
+  containStageFrame,
+  defaultStageFrame,
+  parseStageFrame,
+  type StageFrame
+} from "../../../shared/stage-frame";
 
 export interface StaticStageCanvasRenderer {
+  setFrame(frame: StageFrame): void;
   setPayload(
     payload: RuntimeExportLoadedPayload,
     options?: StaticStagePayloadSetOptions
@@ -85,6 +92,7 @@ export interface StaticStageCanvasRenderer {
 }
 
 export interface StaticStageCanvasRendererOptions {
+  readonly frame?: StageFrame;
   /** Pixel dimensions independent of the display size and device pixel ratio. */
   readonly fixedCanvasSize?: { readonly width: number; readonly height: number };
   readonly onViewTransformChanged?: (transform: StageViewTransform) => void;
@@ -131,12 +139,19 @@ export function createStaticStageCanvasRenderer(
   )) {
     throw new RangeError("Fixed canvas dimensions must be positive integers.");
   }
+  const frame = options.frame === undefined ? defaultStageFrame : requireFrame(options.frame);
   const renderer = createWebGl2RendererFromCanvas(canvas);
   if (renderer === undefined) {
     throw new Error("Stage WebGL2 context is unavailable.");
   }
 
-  return new StaticStageCanvasRendererController(canvas, renderer, options);
+  return new StaticStageCanvasRendererController(canvas, renderer, options, frame);
+}
+
+function requireFrame(value: StageFrame): StageFrame {
+  const frame = parseStageFrame(value);
+  if (!frame) throw new RangeError("Invalid Stage frame.");
+  return frame;
 }
 
 class StaticStageCanvasRendererController implements StaticStageCanvasRenderer {
@@ -197,7 +212,8 @@ class StaticStageCanvasRendererController implements StaticStageCanvasRenderer {
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly renderer: WebGl2Renderer,
-    private readonly options: StaticStageCanvasRendererOptions
+    private readonly options: StaticStageCanvasRendererOptions,
+    private frame: StageFrame
   ) {
     this.resizeObserver =
       typeof ResizeObserver === "undefined"
@@ -214,6 +230,16 @@ class StaticStageCanvasRendererController implements StaticStageCanvasRenderer {
     canvas.addEventListener("pointercancel", this.handlePointerUp);
     canvas.addEventListener("lostpointercapture", this.handlePointerUp);
     this.renderCurrentImmediate();
+  }
+
+  setFrame(frame: StageFrame): void {
+    if (this.disposed) return;
+    const next = requireFrame(frame);
+    if (next.logicalWidth === this.frame.logicalWidth &&
+        next.pixelWidth === this.frame.pixelWidth && next.pixelHeight === this.frame.pixelHeight) return;
+    if (this.activePanPointerId !== null) this.finishPan(this.activePanPointerId);
+    this.frame = next;
+    this.requestScheduledRender();
   }
 
   setPayload(
@@ -705,6 +731,10 @@ class StaticStageCanvasRendererController implements StaticStageCanvasRenderer {
 
     const startedAtMs = readCurrentTimeMs();
     const canvasSize = this.options.fixedCanvasSize ?? getDisplaySize(this.canvas);
+    if (this.activePanPointerId !== null &&
+        (this.canvas.width !== canvasSize.width || this.canvas.height !== canvasSize.height)) {
+      this.finishPan(this.activePanPointerId);
+    }
     if (this.canvas.width !== canvasSize.width) {
       this.canvas.width = canvasSize.width;
     }
@@ -725,10 +755,12 @@ class StaticStageCanvasRendererController implements StaticStageCanvasRenderer {
       createStageViewport({
         viewportWidth: canvasSize.width,
         viewportHeight: canvasSize.height,
+        frame: this.frame,
         modelBounds,
         viewTransform: this.displayViewTransform ?? this.viewTransform
       })
     );
+    if (renderInput !== null) clearOutsideStageFrame(this.canvas, this.frame);
     const endedAtMs = readCurrentTimeMs();
     const durationMs = Math.max(0, endedAtMs - startedAtMs);
     this.lastRenderDurationMs = durationMs;
@@ -761,13 +793,15 @@ class StaticStageCanvasRendererController implements StaticStageCanvasRenderer {
       return;
     }
 
+    const anchor = getStageAnchor(this.canvas, this.frame, event);
+    if (anchor === null) return;
     event.preventDefault();
     const hadDisplayViewTransform = this.displayViewTransform !== null;
     this.displayViewTransform = null;
     const nextTransform = applyStageWheelZoom({
       transform: this.viewTransform,
       wheelDeltaY: normalizeWheelDeltaY(event, this.canvas),
-      anchor: getCanvasViewportPoint(this.canvas, event.clientX, event.clientY)
+      anchor
     });
     if (
       !hadDisplayViewTransform &&
@@ -794,13 +828,11 @@ class StaticStageCanvasRendererController implements StaticStageCanvasRenderer {
       return;
     }
 
+    const anchor = getStageAnchor(this.canvas, this.frame, event);
+    if (anchor === null) return;
     event.preventDefault();
     this.activePanPointerId = event.pointerId;
-    this.lastPanPoint = getCanvasViewportPoint(
-      this.canvas,
-      event.clientX,
-      event.clientY
-    );
+    this.lastPanPoint = anchor;
     safelySetPointerCapture(this.canvas, event.pointerId);
   };
 
@@ -825,11 +857,9 @@ class StaticStageCanvasRendererController implements StaticStageCanvasRenderer {
     event.preventDefault();
     const hadDisplayViewTransform = this.displayViewTransform !== null;
     this.displayViewTransform = null;
-    const nextPanPoint = getCanvasViewportPoint(
-      this.canvas,
-      event.clientX,
-      event.clientY
-    );
+    // Pointer capture permits dragging beyond the frame after starting inside.
+    const { scale } = containStageFrame(this.frame, this.canvas.width, this.canvas.height);
+    const nextPanPoint = toStagePoint(this.canvas, getCanvasPoint(this.canvas, event), scale);
     const nextTransform = applyStagePanDelta(this.viewTransform, {
       x: nextPanPoint.x - this.lastPanPoint.x,
       y: nextPanPoint.y - this.lastPanPoint.y
@@ -1057,18 +1087,63 @@ function createDynamicsTuningRendererKey(
   ].join("|");
 }
 
-function getCanvasViewportPoint(
+// Keep the model's own mask pass intact. Clear both bars on the final
+// framebuffer before capture or presentation, including after frame changes.
+function clearOutsideStageFrame(canvas: HTMLCanvasElement, frame: StageFrame): void {
+  const { width, height } = canvas;
+  const clip = containStageFrame(frame, width, height);
+  const x = Math.round(clip.x);
+  const y = Math.round(clip.y);
+  if (x === 0 && y === 0) return;
+  const gl = canvas.getContext("webgl2");
+  if (gl === null) throw new Error("Stage WebGL2 context is unavailable.");
+  gl.enable(gl.SCISSOR_TEST);
+  try {
+    gl.clearColor(0, 0, 0, 0);
+    const barWidth = x || width;
+    const barHeight = y || height;
+    gl.scissor(0, 0, barWidth, barHeight);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.scissor(width - barWidth, height - barHeight, barWidth, barHeight);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  } finally {
+    gl.disable(gl.SCISSOR_TEST);
+  }
+}
+
+function getStageAnchor(
   canvas: HTMLCanvasElement,
-  clientX: number,
-  clientY: number
+  frame: StageFrame,
+  event: MouseEvent
+): StageViewportPoint | null {
+  const point = getCanvasPoint(canvas, event);
+  const clip = containStageFrame(frame, canvas.width, canvas.height);
+  if (point.x < clip.x || point.x > clip.x + clip.width ||
+      point.y < clip.y || point.y > clip.y + clip.height) return null;
+  return toStagePoint(canvas, point, clip.scale);
+}
+
+function getCanvasPoint(
+  canvas: HTMLCanvasElement,
+  event: MouseEvent
 ): StageViewportPoint {
   const rect = canvas.getBoundingClientRect();
   const cssWidth = rect.width || canvas.clientWidth || window.innerWidth || 1;
   const cssHeight = rect.height || canvas.clientHeight || window.innerHeight || 1;
-
   return {
-    x: (clientX - rect.left) * (canvas.width / cssWidth),
-    y: (clientY - rect.top) * (canvas.height / cssHeight)
+    x: (event.clientX - rect.left) * (canvas.width / cssWidth),
+    y: (event.clientY - rect.top) * (canvas.height / cssHeight)
+  };
+}
+
+function toStagePoint(
+  canvas: HTMLCanvasElement,
+  point: StageViewportPoint,
+  scale: number
+): StageViewportPoint {
+  return {
+    x: (point.x - canvas.width / 2) / scale,
+    y: (point.y - canvas.height / 2) / scale
   };
 }
 

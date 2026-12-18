@@ -2,6 +2,7 @@ import type { RuntimePlayerEffectiveDynamicsTuningProfile } from "../../preload/
 import type { RuntimeExportLoadedPayload } from "../../preload/runtime-export-bridge-contract";
 import type { RuntimePlayerStageViewTransform } from "../../preload/runtime-player-bridge-contract";
 import { canApplyLiveParameterFrame } from "../../shared/stage-live-parameter-frame-match";
+import { defaultStageFrame, type StageFrame } from "../../shared/stage-frame";
 import {
   registerBrowserSourceBridgeHandlers,
   type RuntimePlayerBrowserSourceStatusProvider
@@ -40,15 +41,19 @@ export type StageOutput = ReturnType<typeof createStageOutput>;
 export function createStageOutput(input: {
   readonly windows: RuntimePlayerWindowSet;
   readonly windowState: RuntimePlayerWindowStateController;
+  readonly getFrame?: () => StageFrame;
   readonly browserSourceServer: RuntimePlayerBrowserSourceStatusProvider;
   readonly runtimeVariantBridge: RuntimePlayerVariantBridgeRegistration;
   readonly onCaptureStateChanged: () => void;
   readonly onStageWindowReopened: () => void;
+  readonly focusThreeDPreview?: () => Promise<void> | null;
+  readonly isThreeD?: () => boolean;
   readonly getInputSubsystem: () => Pick<RuntimePlayerInputSubsystem,
     "getLatestTrackingFrame" | "getActiveInputProfile" | "getSessionNeutral" | "getStageMotionDrive"
   > | null;
 }) {
   const { windows, windowState, browserSourceServer, runtimeVariantBridge } = input;
+  const getFrame = input.getFrame ?? (() => defaultStageFrame);
   const sinks = new Set<StageOutputSink>();
   let disposed = false;
   let payload: RuntimeExportLoadedPayload | null = null;
@@ -56,6 +61,7 @@ export function createStageOutput(input: {
   let selection = runtimeVariantBridge.getStatus().activeVariantSelection;
   let dynamics: RuntimePlayerEffectiveDynamicsTuningProfile | null = null;
   let displayTransform = windowState.getStageViewTransform();
+  let displayFrame = getFrame();
   let nativeTransform: RuntimePlayerStageViewTransform | null = null;
   let previewSuspended = false;
 
@@ -94,7 +100,9 @@ export function createStageOutput(input: {
   }
 
   function publishDisplay(notify: RuntimePlayerStageMotionTransportNotification): void {
+    displayFrame = getFrame();
     publishRuntimePlayerStageMotionDisplayState({
+      frame: displayFrame,
       browserSourceTransform: displayTransform,
       nativeDisplayTransform: nativeTransform,
       stageWindowBounds: stageBounds(),
@@ -138,6 +146,15 @@ export function createStageOutput(input: {
   }
 
   function requestStageMotionRepublish(): void {
+    if (disposed) return;
+    // Frame changes do not depend on an input profile or advance motion history.
+    const frame = getFrame();
+    if (frame.logicalWidth !== displayFrame.logicalWidth ||
+        frame.pixelWidth !== displayFrame.pixelWidth ||
+        frame.pixelHeight !== displayFrame.pixelHeight) {
+      publishDisplay("immediate");
+      return;
+    }
     void updateMotion("immediate");
   }
 
@@ -150,6 +167,9 @@ export function createStageOutput(input: {
   const stageViewBridge = registerStageViewBridgeHandlers({
     windows,
     windowState,
+    focusThreeDPreview: () => input.focusThreeDPreview?.() ?? null,
+    isThreeD: () => input.isThreeD?.() ?? false,
+    getFrame,
     onCaptureStateChanged: input.onCaptureStateChanged,
     onStageWindowReopened: () => {
       if (disposed) return;
@@ -210,6 +230,7 @@ export function createStageOutput(input: {
 
   function replayDisplay(sink: StageOutputSink): void {
     sink.publishStageDisplayState(createRuntimePlayerStageMotionDisplayState({
+      frame: getFrame(),
       stageWindowBounds: stageBounds(),
       transform: displayTransform
     }), { notify: "immediate" });
@@ -219,12 +240,12 @@ export function createStageOutput(input: {
   function connectOutput(sink: StageOutputSink): () => void {
     if (disposed) throw new Error("Stage output is disposed");
     if (sinks.has(sink)) throw new Error("Stage output is already connected");
+    replayDisplay(sink);
     if (payload === null) {
       sink.clearRuntimeExport(emptyLabel);
     } else {
       sink.publishRuntimeExportLoaded(payload, selection, dynamics);
     }
-    replayDisplay(sink);
     const frame = preview.getLatestFrame();
     if (payload !== null) {
       if (frame === null) sink.clearLatestFrame();
@@ -250,6 +271,8 @@ export function createStageOutput(input: {
       payload = next;
       selection = variants;
       dynamics = profile;
+      displayTransform = windowState.getStageViewTransform();
+      publishDisplay("immediate");
       publish((sink) => sink.publishRuntimeExportLoaded(next, variants, profile));
     },
     clearRuntimeExport: (statusLabel?: string) => {

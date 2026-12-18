@@ -1,3 +1,4 @@
+import { defaultStageFrame } from "../shared/stage-frame";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -896,6 +897,7 @@ function createBrowserSourceStatus(input: {
       producedAtIso: "2026-06-25T00:00:01.000Z"
     },
     stageDisplayState: {
+      frame: defaultStageFrame,
       stageWindow: {
         bounds: {
           x: 10,

@@ -111,11 +111,7 @@ export function applyStageWheelZoom(
     input.zoomSensitivity,
     defaultZoomSensitivity
   );
-  const currentZoomScale = clamp(
-    normalizeZoomScale(input.transform.zoomScale),
-    minZoomScale,
-    maxZoomScale
-  );
+  const currentZoomScale = normalizeZoomScale(input.transform.zoomScale);
   const currentPan = {
     x: normalizeNumber(input.transform.pan.x),
     y: normalizeNumber(input.transform.pan.y)

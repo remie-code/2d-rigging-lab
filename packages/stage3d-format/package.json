@@ -1,0 +1,9 @@
+{
+  "name": "com.rigginglab.stage3d-format",
+  "version": "1.0.0",
+  "displayName": "RiggingLab Stage 3D Format",
+  "unity": "2022.3",
+  "dependencies": {
+    "com.unity.nuget.newtonsoft-json": "3.2.1"
+  }
+}

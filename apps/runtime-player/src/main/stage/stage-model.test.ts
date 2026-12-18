@@ -43,6 +43,7 @@ function createFixture() {
   const selection = {
     initialize: vi.fn(),
     getSelectedModelId: vi.fn<StageSelection["getSelectedModelId"]>(() => null),
+    getSavedModelId: vi.fn<StageSelection["getSavedModelId"]>(() => null),
     getStatus: vi.fn<StageSelection["getStatus"]>(() => ({
       selectedModelId: null, warningMessage: null, pendingDirectoryPath: null, protectLegacyWindowState: false
     })),
@@ -99,7 +100,7 @@ function createFixture() {
   };
   const register = async (zoomScale = 2): Promise<ResolvedStageModel> => {
     const directoryPath = await realpath(".");
-    const registered = { modelId: "id", packageId: directoryPath, directoryPath, transform: view(zoomScale) };
+    const registered = { kind: "2d" as const, modelId: "id", packageId: directoryPath, directoryPath, transform: view(zoomScale) };
     input.registry.register.mockResolvedValue(registered);
     selection.resolve.mockResolvedValue(registered);
     return registered;
@@ -159,9 +160,9 @@ describe("Stage model exchange", () => {
     await f.select(model.directoryPath);
     f.registry.register.mockRejectedValueOnce(new Error("registration failed"));
     expect(await f.select(model.directoryPath)).toMatchObject({ result: "loaded" });
-    expect(f.send).toHaveBeenCalledWith(characterBridgeChannels.statusChanged, {
+    expect(f.send).toHaveBeenCalledWith(characterBridgeChannels.statusChanged, expect.objectContaining({
       selectedModelId: null, warningMessage: expect.stringContaining("could not be registered")
-    });
+    }));
     f.windowState.updateStageViewTransform(view(3));
     expect(f.selection.updateTransform).not.toHaveBeenCalled();
     expect(f.selection.commitSelection).toHaveBeenCalledOnce();
@@ -437,6 +438,9 @@ describe("Stage model exchange", () => {
     const stale = f.select("next");
     await setImmediate();
     expect(f.inputSubsystem.flushPendingProfileSave).toHaveBeenCalledOnce();
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(characterBridgeChannels.statusChanged,
+      expect.objectContaining({ loading: true, displayedModelId: null }));
+    f.send.mockClear();
     f.model.dispose();
     const quit = f.model.flushPendingProfileSave();
     finish();

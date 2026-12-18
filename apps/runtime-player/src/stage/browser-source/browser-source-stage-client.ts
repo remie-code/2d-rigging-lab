@@ -17,7 +17,6 @@ import type {
   RuntimePlayerActiveVariantSelectionState
 } from "../../preload/runtime-variant-bridge-contract";
 import {
-  createBrowserSourceHttpUrl,
   createBrowserSourceWebSocketUrl,
   type BrowserSourceLocation,
   type BrowserSourcePageConfig
@@ -28,10 +27,7 @@ import {
 } from "./browser-source-client-diagnostics";
 import { BrowserSourceRenderMetrics } from "./browser-source-render-metrics";
 import { toRuntimeExportLoadedPayload } from "./browser-source-runtime-export-adapter";
-import {
-  readBrowserSourceRuntimeExportResponse,
-  readBrowserSourceServerMessage
-} from "./browser-source-server-message";
+import { readBrowserSourceServerMessage } from "./browser-source-server-message";
 import type { BrowserSourceStageRenderer } from "./browser-source-stage-renderer";
 
 export type BrowserSourceStageNetworkStatus =
@@ -63,13 +59,6 @@ export type BrowserSourceStageClientSnapshot = {
 export type BrowserSourceStageClientListener = (
   snapshot: BrowserSourceStageClientSnapshot
 ) => void;
-
-export type BrowserSourceStageClientFetch = (
-  url: string
-) => Promise<{
-  readonly ok: boolean;
-  json(): Promise<unknown>;
-}>;
 
 export type BrowserSourceWebSocketEventMap = {
   readonly open: Event;
@@ -128,7 +117,6 @@ export type BrowserSourceStageClientOptions = {
   readonly renderer: BrowserSourceStageRenderer | null;
   readonly webgl2Available: "available" | "unavailable" | "unknown";
   readonly initialMessage?: string | null;
-  readonly fetcher?: BrowserSourceStageClientFetch;
   readonly webSocketFactory?: BrowserSourceWebSocketFactory;
   readonly location?: BrowserSourceLocation;
   readonly timers?: BrowserSourceStageClientTimers;
@@ -148,7 +136,6 @@ const DEFAULT_DIAGNOSTIC_INTERVAL_MS = 500;
 export class BrowserSourceStageClient {
   readonly #config: BrowserSourcePageConfig;
   readonly #renderer: BrowserSourceStageRenderer | null;
-  readonly #fetcher: BrowserSourceStageClientFetch;
   readonly #webSocketFactory: BrowserSourceWebSocketFactory;
   readonly #location: BrowserSourceLocation;
   readonly #timers: BrowserSourceStageClientTimers;
@@ -178,13 +165,13 @@ export class BrowserSourceStageClient {
   #effectiveDynamicsTuning: RuntimePlayerEffectiveDynamicsTuningProfile | null =
     null;
   #runtimeExportApplyCount = 0;
+  #awaitingResync = false;
   #started = false;
   #snapshot: BrowserSourceStageClientSnapshot;
 
   constructor(options: BrowserSourceStageClientOptions) {
     this.#config = options.config;
     this.#renderer = options.renderer;
-    this.#fetcher = options.fetcher ?? defaultFetch;
     this.#webSocketFactory = options.webSocketFactory ?? defaultWebSocketFactory;
     this.#location = options.location ?? globalThis.location;
     this.#timers = options.timers ?? defaultTimers;
@@ -239,7 +226,6 @@ export class BrowserSourceStageClient {
     this.#scheduleBrowserRafProbe();
     this.#connectWebSocket();
     this.#startHeartbeat();
-    void this.#loadCurrentRuntimeExport();
   }
 
   stop(): void {
@@ -281,23 +267,44 @@ export class BrowserSourceStageClient {
       return;
     }
 
+    // Use the ordered WebSocket stream for the initial picture as well as
+    // changes. An independent HTTP response can predate a model exchange.
     if (message.type === "runtime-export-resync") {
+      this.#awaitingResync = false;
+      if (message.runtimeExport === null) {
+        this.#applyRuntimeExportPayload(null);
+        this.#applyStageDisplayState(message.stageDisplayState);
+        return;
+      }
       this.#applyStageDisplayState(message.stageDisplayState);
       this.#applyActiveVariantSelection(message.activeVariantSelection);
       this.#applyDynamicsTuning(message.effectiveDynamicsTuning);
       this.#applyRuntimeExportPayload(message.runtimeExport);
-      if (message.latestFrame !== null) {
+      if (this.#snapshot.runtimeExportLoaded && message.latestFrame !== null) {
         this.#applyLiveParameterFrame(message.latestFrame);
       }
       return;
     }
 
+    if (this.#awaitingResync) return;
+
     if (message.type === "runtime-export-changed") {
+      if (message.runtimeExport === null) {
+        this.#applyRuntimeExportPayload(null);
+        return;
+      }
       this.#applyActiveVariantSelection(message.activeVariantSelection);
       this.#applyDynamicsTuning(message.effectiveDynamicsTuning);
       this.#applyRuntimeExportPayload(message.runtimeExport);
       return;
     }
+
+    if (message.type === "stage-display-state-changed") {
+      this.#applyStageDisplayState(message.stageDisplayState);
+      return;
+    }
+
+    if (!this.#snapshot.runtimeExportLoaded) return;
 
     if (message.type === "dynamics-tuning-changed") {
       this.#applyDynamicsTuning(message.effectiveDynamicsTuning);
@@ -311,11 +318,6 @@ export class BrowserSourceStageClient {
 
     if (message.type === "live-parameter-frame") {
       this.#applyLiveParameterFrame(message.frame);
-      return;
-    }
-
-    if (message.type === "stage-display-state-changed") {
-      this.#applyStageDisplayState(message.stageDisplayState);
       return;
     }
 
@@ -340,7 +342,11 @@ export class BrowserSourceStageClient {
     }
 
     this.#clearReconnectTimer();
-    this.#updateSnapshot({ connectionStatus: "connecting" });
+    this.#awaitingResync = true;
+    this.#updateSnapshot({
+      connectionStatus: "connecting",
+      renderStatus: this.#renderer === null ? "error" : "loading"
+    });
 
     this.#reportDiagnostic("ws-open-attempt");
     const socket = this.#webSocketFactory(
@@ -361,7 +367,8 @@ export class BrowserSourceStageClient {
         type: "browser-source-client-heartbeat",
         sentAtIso: this.#nowIso()
       });
-      this.requestResync();
+      // addClient sends a full snapshot immediately. Requesting another here
+      // would transfer the same textures twice on every connection.
       this.#sendDiagnostics();
     };
     const handleMessage = (event: MessageEvent): void => {
@@ -369,79 +376,35 @@ export class BrowserSourceStageClient {
         this.handleServerMessageData(event.data);
       }
     };
-    const handleClose = (): void => {
+    const disconnect = (status: "error" | "disconnected"): void => {
       if (this.#socket !== socket) {
         return;
       }
 
       this.#socket = null;
-      this.#updateSnapshot({ connectionStatus: "disconnected" });
-      this.#sendDiagnostics();
-      this.#scheduleReconnect();
-    };
-    const handleError = (): void => {
-      if (this.#socket !== socket) {
-        return;
-      }
-
+      this.#awaitingResync = true;
+      this.#applyRuntimeExportPayload(null);
       this.#updateSnapshot({
-        connectionStatus: "error",
-        message: "Browser Source WebSocket connection failed."
+        connectionStatus: status,
+        ...(status === "error" ? { message: "Browser Source WebSocket connection failed." } : {})
       });
-      this.#sendDiagnostics();
+      this.#scheduleReconnect();
     };
 
     socket.addEventListener("open", handleOpen);
     socket.addEventListener("message", handleMessage);
-    socket.addEventListener("close", handleClose);
-    socket.addEventListener("error", handleError);
-  }
-
-  async #loadCurrentRuntimeExport(): Promise<void> {
-    this.#updateSnapshot({
-      renderStatus: this.#renderer === null ? "error" : "loading"
+    socket.addEventListener("close", () => disconnect("disconnected"));
+    socket.addEventListener("error", () => {
+      if (this.#socket !== socket) return;
+      disconnect("error");
+      socket.close();
     });
-    this.#sendDiagnostics();
-
-    try {
-      const response = await this.#fetcher(
-        createBrowserSourceHttpUrl(
-          this.#config.runtimeExportPayloadPath,
-          this.#location
-        )
-      );
-      if (!response.ok) {
-        throw new Error("Browser Source runtime payload request failed.");
-      }
-
-      const runtimeExportResponse = readBrowserSourceRuntimeExportResponse(
-        await response.json()
-      );
-      if (runtimeExportResponse === null) {
-        throw new Error("Browser Source runtime payload response was invalid.");
-      }
-
-      this.#applyStageDisplayState(runtimeExportResponse.stageDisplayState);
-      this.#applyActiveVariantSelection(
-        runtimeExportResponse.activeVariantSelection
-      );
-      this.#applyDynamicsTuning(
-        runtimeExportResponse.effectiveDynamicsTuning
-      );
-      this.#applyRuntimeExportPayload(runtimeExportResponse.runtimeExport);
-    } catch (error) {
-      this.#updateSnapshot({
-        runtimeExportLoaded: false,
-        renderStatus: "error",
-        message: toClientMessage(error)
-      });
-      this.#sendDiagnostics();
-    }
   }
 
   #applyStageDisplayState(
     stageDisplayState: RuntimePlayerBrowserSourceStageDisplayState
   ): void {
+    this.#renderer?.setFrame(stageDisplayState.frame);
     const transform = stageDisplayState.stageView.transform;
     if (transform === null) {
       return;
@@ -458,13 +421,19 @@ export class BrowserSourceStageClient {
       this.#runtimeExportPayloadKey = null;
       this.#activeVariantSelection = null;
       this.#effectiveDynamicsTuning = null;
-      this.#renderer?.clear();
+      let message = this.#renderer === null ? this.#snapshot.message : null;
+      let renderStatus: BrowserSourceStageRenderStatus = this.#renderer === null ? "error" : "idle";
+      try {
+        this.#renderer?.clear();
+      } catch (error) {
+        // Keep the canvas hidden and the reconnect path usable after a GPU error.
+        renderStatus = "error";
+        message = toClientMessage(error);
+      }
       this.#updateSnapshot({
         runtimeExportLoaded: false,
-        renderStatus: this.#renderer === null ? "error" : "idle",
-        message: this.#renderer === null
-          ? this.#snapshot.message
-          : null,
+        renderStatus,
+        message,
         fps: null,
         sourceFps: null,
         frameAgeMs: null,
@@ -779,16 +748,6 @@ const defaultTimers: BrowserSourceStageClientTimers = {
     globalThis.clearInterval(handle);
   }
 };
-
-function defaultFetch(url: string): ReturnType<BrowserSourceStageClientFetch> {
-  if (typeof globalThis.fetch !== "function") {
-    return Promise.reject(
-      new Error("Browser Source fetch is unavailable in this browser.")
-    );
-  }
-
-  return globalThis.fetch(url);
-}
 
 function defaultWebSocketFactory(url: string): BrowserSourceWebSocketLike {
   if (typeof globalThis.WebSocket !== "function") {

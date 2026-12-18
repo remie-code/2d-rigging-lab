@@ -1,3 +1,4 @@
+import { defaultStageFrame, type StageFrame } from "../../shared/stage-frame";
 import {
   connect,
   createServer as createNetServer,
@@ -21,6 +22,7 @@ import type {
   RuntimePlayerActiveVariantSelectionState
 } from "../../preload/runtime-variant-bridge-contract";
 import { RuntimePlayerBrowserSourceServer } from "./browser-source-server";
+import type { StageOutputSink } from "../stage/stage-output";
 import { createBrowserSourceOutput } from "../outputs/browser-source-output";
 import { createOutputManager } from "../outputs/output-manager";
 import { LocalPreviewLiveRenderSuspensionPolicy } from "./local-preview-live-render-suspension";
@@ -58,7 +60,7 @@ describe("Runtime Player Browser Source server", () => {
       open(""),
       open("GET /stage HTTP/1.1\r\nHost: localhost\r\n"),
       open(`POST /browser-source/client-diagnostics?token=${TEST_TOKEN} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 8\r\n\r\n{`),
-      open(`GET /ws?token=${TEST_TOKEN} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`)
+      open(`GET /ws?token=${TEST_TOKEN}&v=2 HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`)
     ]);
     try {
       await waitFor(() => server.getStatus().connectedClientCount === 1);
@@ -107,7 +109,7 @@ describe("Runtime Player Browser Source server", () => {
       expect(browser.getStatus().statusLabel).toContain("fallback port");
       await closeTestNetServer(occupied);
       for (const next of [43, 44]) {
-        const socket = new WebSocket(`ws://127.0.0.1:${browser.getStatus().port}/ws?token=${TEST_TOKEN}`);
+        const socket = new WebSocket(`ws://127.0.0.1:${browser.getStatus().port}/ws?token=${TEST_TOKEN}&v=2`);
         const messages = collectMessages(socket);
         await waitForWebSocketOpen(socket);
         await waitFor(() => messages.some((message) => message.type === "runtime-export-resync"));
@@ -139,6 +141,124 @@ describe("Runtime Player Browser Source server", () => {
       await closeTestNetServer(occupied);
     }
     expect(subscriptions).toBe(0);
+  });
+
+  it("keeps a single URL transparent over exchanges, reloads and reconnects until the new 2D replay", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "player-browser-exchange-"));
+    tempDirectories.push(root);
+    const browser = createBrowserSourceOutput({
+      getOrCreateConfig: async () => ({ token: TEST_TOKEN, preferredPort: 0 })
+    });
+    const sockets: WebSocket[] = [];
+    const subscriptions = new Set<StageOutputSink>();
+    let display = createStageDisplayState({ width: 900, height: 600, zoomScale: 2, pan: { x: 17, y: 5 } });
+    let model = createLoadedPayload();
+    let live = createLiveParameterFrame();
+    const manager = createOutputManager({
+      slotUserDataPath: root, browser, runtime: { kind: "2d" },
+      spout2: { senderName: "test", start: async () => { throw Error("Unexpected sender"); }, stop: async () => {} },
+      connectOutput(sink) {
+        subscriptions.add(sink);
+        sink.publishStageDisplayState(display);
+        sink.publishRuntimeExportLoaded(model);
+        sink.publishLiveParameterFrame(live);
+        return () => { subscriptions.delete(sink); };
+      },
+      onFrameChanged(frame) {
+        display = { ...display, frame };
+        for (const sink of subscriptions) sink.publishStageDisplayState(display);
+      }
+    });
+    try {
+      await manager.restore();
+      const publicUrl = browser.getStatus().browserSourceUrl!;
+      const base = new URL(publicUrl);
+      expect(base.pathname).toBe("/stage");
+      const ws = "ws://" + base.host + "/ws" + base.search + "&v=2";
+      const readPayload = async () => {
+        const response = await fetch(base.origin + "/runtime-export/payload" + base.search);
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+      async function connectClient() {
+        const socket = new WebSocket(ws);
+        sockets.push(socket);
+        const messages = collectMessages(socket);
+        await waitForWebSocketOpen(socket);
+        await waitFor(() => messages.some(m => m.type === "runtime-export-resync"));
+        return { socket, messages, resync: messages.find(m => m.type === "runtime-export-resync") };
+      }
+      const original = await connectClient();
+      expect(original.resync).toMatchObject({
+        runtimeExport: { summary: { packageId: "pkg_fixture" } }, latestFrame: { sequence: 42 },
+        stageDisplayState: display
+      });
+      const previous = [...subscriptions][0]!;
+      original.messages.length = 0;
+      const detaching = manager.setRuntime(null);
+      expect(browser.getStatus()).toMatchObject({
+        state: "running", runtimeExport: { loaded: false }, latestFrame: null, connectedClientCount: 1
+      });
+      await detaching;
+      const empty = {
+        runtimeExport: null, runtimeExportStatus: { loaded: false, summary: null },
+        activeVariantSelection: createDisabledActiveVariantSelection(), effectiveDynamicsTuning: null
+      };
+      await waitFor(() => original.messages.some(m => m.type === "runtime-export-changed"));
+      expect(original.messages[0]).toMatchObject({ type: "runtime-export-changed", ...empty });
+      expect(await readPayload()).toMatchObject({ status: "not-loaded", ...empty });
+
+      await manager.setRuntime({ kind: "3d", runtime: {
+        setFrame: async () => {}, setOutput: async () => { throw Error("Unexpected 3D sender"); }
+      } });
+      await manager.setFrame(wideFrame);
+      const hidden = { frame: wideFrame, stageView: { transform: null }, stageWindow: { bounds: null } };
+      const muted = [...subscriptions][0]!;
+      expect(subscriptions.size).toBe(1);
+      expect(muted).not.toBe(previous);
+      for (const stale of [previous, muted]) {
+        stale.publishRuntimeExportLoaded(model);
+        stale.publishLiveParameterFrame(live);
+      }
+      previous.publishStageDisplayState({ ...display, frame: defaultStageFrame });
+      expect(browser.getStatus().browserSourceUrl).toBe(publicUrl);
+      expect(await readPayload()).toMatchObject({ ...empty, stageDisplayState: hidden });
+      const newcomer = await connectClient();
+      expect(newcomer.resync).toMatchObject({ ...empty, latestFrame: null, stageDisplayState: hidden });
+      newcomer.socket.close();
+      await waitFor(() => browser.getStatus().connectedClientCount === 1);
+      const reconnected = await connectClient();
+      expect(reconnected.resync).toMatchObject({ ...empty, latestFrame: null, stageDisplayState: hidden });
+      original.socket.send(JSON.stringify({ type: "browser-source-resync-request" }));
+      await waitFor(() => original.messages.some(m => m.type === "runtime-export-resync"));
+      expect(original.messages.at(-1)).toMatchObject({ ...empty, latestFrame: null, stageDisplayState: hidden });
+      expect(original.messages.map(m => m.type)).not.toContain("live-parameter-frame");
+      expect(original.messages.filter(m => m.type === "runtime-export-changed")).toHaveLength(1);
+
+      model = { ...model, summary: { ...model.summary, packageId: "pkg_returned" } };
+      live = { ...live, sequence: 1, runtimeExport: { ...live.runtimeExport, packageId: "pkg_returned" } };
+      display = createStageDisplayState({ frame: wideFrame, width: 680, height: 840, zoomScale: 1.25, pan: { x: 320, y: -80 } });
+      for (const client of [original, reconnected]) client.messages.length = 0;
+      await manager.setRuntime({ kind: "2d" });
+      previous.clearRuntimeExport();
+      muted.clearLatestFrame();
+      for (const { messages } of [original, reconnected]) {
+        await waitFor(() => messages.some(m => m.type === "live-parameter-frame"));
+        expect(messages).toMatchObject([
+          { type: "stage-display-state-changed", stageDisplayState: display },
+          { type: "runtime-export-changed", runtimeExport: { summary: { packageId: "pkg_returned" } } },
+          { type: "live-parameter-frame", frame: { sequence: 1, runtimeExport: { packageId: "pkg_returned" } } }
+        ]);
+      }
+      expect(browser.getStatus()).toMatchObject({
+        browserSourceUrl: publicUrl, connectedClientCount: 2, latestFrame: { sequence: 1 }
+      });
+      expect(await readPayload()).toMatchObject({ status: "loaded", stageDisplayState: display });
+    } finally {
+      for (const socket of sockets) socket.close();
+      await manager.dispose();
+    }
+    expect(subscriptions.size).toBe(0);
   });
 
   it("starts on loopback and exposes a tokenized Browser Source URL", async () => {
@@ -256,6 +376,7 @@ describe("Runtime Player Browser Source server", () => {
       activeVariantSelection: createDisabledActiveVariantSelection(),
       effectiveDynamicsTuning: null,
       stageDisplayState: {
+        frame: defaultStageFrame,
         stageWindow: {
           bounds: null
         },
@@ -297,6 +418,7 @@ describe("Runtime Player Browser Source server", () => {
       activeVariantSelection: createDisabledActiveVariantSelection(),
       effectiveDynamicsTuning: null,
       stageDisplayState: {
+        frame: defaultStageFrame,
         stageWindow: {
           bounds: null
         },
@@ -496,6 +618,32 @@ describe("Runtime Player Browser Source server", () => {
     expect(JSON.stringify(server.getStatus())).not.toContain("bad-token");
   });
 
+  it("rejects stale clients without suspending preview and coalesces repeated version warnings", async () => {
+    const server = await startTestServer();
+    const publicUrl = server.getStatus().browserSourceUrl;
+    expect(publicUrl).toBe(createHttpUrl(server, "/stage"));
+    const html = await (await fetch(publicUrl!)).text();
+    expect(html).toContain("/ws?token=" + TEST_TOKEN + "&v=2");
+    let warnings = 0;
+    const unsubscribe = server.onStatusChanged((status) => {
+      if (status.requestDiagnostics.lastWsUpgradeRejected?.reason === "unsupported-protocol") warnings++;
+    });
+    try {
+      for (const query of ["", "&v=1", "&v=3"]) {
+        const response = await readRawWebSocketUpgradeResponse(server, "/ws?token=" + TEST_TOKEN + query);
+        expect(response).toContain("HTTP/1.1 400 Bad Request");
+        expect(server.getStatus().connectedClientCount).toBe(0);
+        expect(server.getStatus().requestDiagnostics.lastWsUpgradeRejected).toMatchObject({
+          statusCode: 400, reason: "unsupported-protocol"
+        });
+      }
+      expect(warnings).toBe(1);
+      expect(server.getStatus().browserSourceUrl).toBe(publicUrl);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("does not overwrite app WebSocket diagnostics with unrelated dev upgrade paths", async () => {
     const server = await startTestServer();
 
@@ -660,6 +808,7 @@ describe("Runtime Player Browser Source server", () => {
   it("publishes Stage display state to status, payload, resync, and connected clients", async () => {
     const server = await startTestServer();
     server.publishStageDisplayState(createStageDisplayState({
+      frame: wideFrame,
       width: 1280,
       height: 720,
       zoomScale: 1.5,
@@ -667,6 +816,7 @@ describe("Runtime Player Browser Source server", () => {
     }));
 
     expect(server.getStatus().stageDisplayState).toMatchObject({
+      frame: wideFrame,
       stageWindow: {
         bounds: {
           x: 100,
@@ -682,7 +832,7 @@ describe("Runtime Player Browser Source server", () => {
             x: 24,
             y: -16
           },
-          coordinateSpace: "stage-viewport-px-v1"
+          coordinateSpace: "stage-frame-center-v2"
         }
       },
       updatedAtIso: expect.any(String)
@@ -690,6 +840,7 @@ describe("Runtime Player Browser Source server", () => {
 
     expect(await readJson(server, "/runtime-export/payload")).toMatchObject({
       stageDisplayState: {
+        frame: wideFrame,
         stageWindow: {
           bounds: {
             width: 1280,
@@ -720,6 +871,7 @@ describe("Runtime Player Browser Source server", () => {
       message.type === "runtime-export-resync"
     )).toMatchObject({
       stageDisplayState: {
+        frame: wideFrame,
         stageWindow: {
           bounds: {
             width: 1280,
@@ -754,6 +906,7 @@ describe("Runtime Player Browser Source server", () => {
       message.type === "stage-display-state-changed"
     )).toMatchObject({
       stageDisplayState: {
+        frame: defaultStageFrame,
         stageWindow: {
           bounds: {
             width: 1920,
@@ -795,7 +948,7 @@ describe("Runtime Player Browser Source server", () => {
       message.type === "browser-source-server-hello"
     )).toStrictEqual({
       type: "browser-source-server-hello",
-      protocolVersion: 1,
+      protocolVersion: 2,
       sentAtIso: expect.any(String)
     });
 
@@ -936,6 +1089,7 @@ function createWebSocketUrl(
   expect(port).toEqual(expect.any(Number));
   const url = new URL(`ws://127.0.0.1:${port}/ws`);
   url.searchParams.set("token", token);
+  url.searchParams.set("v", "2");
   return url.toString();
 }
 
@@ -1167,7 +1321,10 @@ function createDisabledActiveVariantSelection(): RuntimePlayerActiveVariantSelec
   };
 }
 
+const wideFrame = { logicalWidth: 1620, logicalHeight: 1920, pixelWidth: 1080, pixelHeight: 1280 } as const;
+
 function createStageDisplayState(input: {
+  readonly frame?: StageFrame;
   readonly width: number;
   readonly height: number;
   readonly zoomScale: number;
@@ -1177,6 +1334,7 @@ function createStageDisplayState(input: {
   };
 }) {
   return {
+    frame: input.frame ?? defaultStageFrame,
     stageWindow: {
       bounds: {
         x: 100,
@@ -1189,7 +1347,7 @@ function createStageDisplayState(input: {
       transform: {
         zoomScale: input.zoomScale,
         pan: input.pan,
-        coordinateSpace: "stage-viewport-px-v1" as const
+        coordinateSpace: "stage-frame-center-v2" as const
       }
     }
   };

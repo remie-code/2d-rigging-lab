@@ -1,15 +1,30 @@
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { ipcMain } from "electron";
 import { describe, expect, it, vi } from "vitest";
+import { inputBridgeChannels } from "../../preload/input-bridge-channels";
+import { inputProfileBridgeChannels } from "../../preload/input-profile-bridge-channels";
+import { modelMappingBridgeChannels } from "../../preload/model-mapping-bridge-channels";
 import { runtimePlayerMappingSlotIds } from "../../preload/model-mapping-bridge-contract";
 
-import { registerInputBridgeHandlers } from "../controllers/tracking/input-bridge-handlers";
+import {
+  registerInputBridgeHandlers,
+  type RuntimePlayerInputReceiverFactory
+} from "../controllers/tracking/input-bridge-handlers";
+import { InputProfileStore } from "../controllers/tracking/input-profiles/input-profile-store";
+import type { ThreeDInputSample } from "../stage/three-d/three-d-runtime";
 import { registerInputProfileBridgeHandlers } from "../controllers/tracking/input-profile-bridge-handlers";
 import { createTemporaryDefaultInputProfile } from "../controllers/tracking/input-profiles/input-profile-defaults";
 import type { InputProfile } from "../controllers/tracking/input-profiles/input-profile-document";
 import { RuntimePlayerInputSessionState } from "../controllers/tracking/input-session-state";
+import { RuntimePlayerVowelLipsyncState } from "../controllers/tracking/vowel-lipsync-estimator";
 import { RuntimePlayerBodyFollowState } from "../models/two-d/mapping/body-follow-state";
 import { RuntimePlayerLiveMappingState } from "../models/two-d/mapping/live-mapping-state";
 import { registerLiveParameterBridgeHandlers } from "../live-parameter-bridge-handlers";
 import { registerModelMappingBridgeHandlers } from "../models/two-d/mapping/model-mapping-bridge-handlers";
+import { ModelMappingProfileStore } from "../models/two-d/mapping/profiles/model-mapping-profile-store";
 import {
   createModelMappingProfileTestParameter,
   createModelMappingProfileTestPayload
@@ -176,7 +191,156 @@ function createTrackingHarness(
   return { state, remote, liveParameters, subsystem };
 }
 
+async function openSwitchingHost(userDataPath: string) {
+  const hidden = { isDestroyed: () => true };
+  const windows = { controlWindow: hidden, stageWindow: hidden } as never;
+  const state = new RuntimePlayerInputSessionState({ getLocalIpCandidates: () => [] });
+  const ipc = vi.mocked(ipcMain.handle);
+  ipc.mockClear();
+  const liveParameters = registerLiveParameterBridgeHandlers({ windows });
+  const liveMappingState = new RuntimePlayerLiveMappingState();
+  const modelMappingProfileStore = new ModelMappingProfileStore({ userDataPath });
+  let receive!: Parameters<RuntimePlayerInputReceiverFactory>[0]["handlers"]["onMessage"];
+  const createReceiver = vi.fn<RuntimePlayerInputReceiverFactory>(({ handlers }) => {
+    receive = handlers.onMessage;
+    return { start: async () => handlers.onListening(), stop: async () => {} };
+  });
+  let published: void | Promise<void>;
+  const host = composeRuntimePlayerInputSubsystem("trackingHost", {
+    windows, userDataPath, liveParameters, liveMappingState, modelMappingProfileStore,
+    bodyFollowState: new RuntimePlayerBodyFollowState(),
+    vowelLipsyncState: new RuntimePlayerVowelLipsyncState(),
+    resetStageMotion() {}, requestStageMotionRepublish() {},
+    registerInputBridgeHandlers: input => registerInputBridgeHandlers({
+      ...input, state, createReceiver,
+      onTrackingFrame: (...args) => {
+        published = input.onTrackingFrame!(...args);
+        return published;
+      }
+    })
+  });
+  function invoke(channel: string, request?: unknown) {
+    const calls = ipc.mock.calls.filter(([key]) => key === channel);
+    expect(calls).toHaveLength(1);
+    return calls[0]![1]({} as never, request);
+  }
+  const sent: ThreeDInputSample[] = [];
+  const tracking = host.threeDTracking!;
+  let unbind = () => {};
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  async function select3D() {
+    host.clearLiveParameterFrame();
+    host.clearRuntimeExport();
+    unbind = tracking.bind({ sendInput: sample => sent.push(sample), discardPendingInput() {} });
+    await vi.waitFor(() => expect(tracking.getStatus().loading).toBe(false));
+  }
+  async function select2D(expected: "auto-mapped" | "restored" = "auto-mapped") {
+    unbind();
+    const model = createModelMappingProfileTestPayload({
+      parameters: [createModelMappingProfileTestParameter("yaw", "Face Angle X", "face.angle.x")]
+    });
+    await host.setRuntimeExportPayload(model);
+    expect(liveMappingState.getStatus().profileStatus.kind).toBe(expected);
+  }
+  async function turn(yaw: number) {
+    now += 90;
+    const raw = "trackingStatus-1|jawOpen-25|mouthFunnel-0|mouthPucker-0|mouthClose-0|" +
+      ["eyeBlink", "mouthSmile", "mouthStretch", "mouthLowerDown", "mouthUpperUp"]
+        .map(name => name + "_L-0|" + name + "_R-0|").join("") +
+      "=head#1," + yaw + ",3,0,0,0|leftEye#-5,2,1|rightEye#6,3,2|";
+    receive(raw, { address: "127.0.0.1", port: 51020 });
+    await published;
+    expect(host.getLatestTrackingFrame()?.head?.rotationEulerDeg?.y).toBe(yaw);
+    return liveParameters.getLatestFrame();
+  }
+  async function close() {
+    unbind();
+    clock.mockRestore();
+    await host.flushPendingProfileSave();
+    await host.disconnect();
+  }
+  await invoke(inputBridgeChannels.connect, { receivePort: 51021 });
+  return { host, liveMappingState, liveParameters, sent, select3D, select2D, turn, invoke, createReceiver, state, close };
+}
+
 describe("Runtime Player input subsystem composition", () => {
+  it.each([false, true])("switches 3D to auto-mapped 2D and back with a saved input profile = %s", async saved => {
+    const root = await mkdtemp(join(tmpdir(), "switching-host-"));
+    const store = new InputProfileStore({ userDataPath: root });
+    if (saved) await store.saveProfile({ ...createTemporaryDefaultInputProfile(), profileId: "saved" });
+    let h = await openSwitchingHost(root);
+    try {
+      await h.select3D();
+      await h.turn(3);
+      const result = h.invoke(inputProfileBridgeChannels.lookForward);
+      for (let i = 0; i < 10; i++) await h.turn(3);
+      expect((await result).result).toBe("ok");
+      await h.turn(-8);
+      const reference = h.sent.at(-1)!.calibration;
+      expect(reference).toMatchObject({ valid: true, headDeg: { y: 3 } });
+
+      await h.select2D();
+      if (!saved) {
+        expect(await h.host.getActiveInputProfile()).toBeNull();
+        expect(await h.turn(-10)).toBeNull();
+        expect(await h.turn(10)).toBeNull();
+        expect(h.state.getStatus().connectionState).toBe("receiving");
+        expect((await h.invoke(inputProfileBridgeChannels.useTemporaryDefaults)).result).toBe("ok");
+        expect(h.liveParameters.getLatestFrame()?.parameterValues.yaw).toBe(-10);
+      }
+      expect((await h.turn(-10))?.parameterValues.yaw).toBe(10);
+      expect((await h.turn(10))?.parameterValues.yaw).toBe(-10);
+      await h.select3D();
+      await h.turn(8);
+      expect(h.sent.at(-1)).toMatchObject({ calibration: reference, headDeg: { y: 8 } });
+      expect(h.createReceiver).toHaveBeenCalledOnce();
+      await h.close();
+      expect((await readdir(root)).sort()).toEqual(saved ? ["input-profiles", "three-d-calibration"] : []);
+
+      h = await openSwitchingHost(root);
+      await h.select3D();
+      await h.turn(12);
+      expect(h.sent.at(-1)?.calibration.valid).toBe(saved);
+      if (saved) expect(h.sent.at(-1)?.calibration.headDeg.y).toBe(3);
+      await h.select2D();
+      const restored = await h.turn(10);
+      if (saved) expect(restored?.parameterValues.yaw).toBe(-10);
+      else expect(restored).toBeNull();
+    } finally {
+      await h.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+  it("keeps an explicitly disabled mapping off across a 3D switch and temporary input selection", async () => {
+    const root = await mkdtemp(join(tmpdir(), "switching-disabled-"));
+    const h = await openSwitchingHost(root);
+    try {
+      await h.select2D();
+      const slotId = "head-horizontal";
+      const disabled = await h.invoke(modelMappingBridgeChannels.updateSlot, { slotId, enabled: false });
+      expect(disabled.result).toBe("ok");
+      await h.host.flushPendingProfileSave();
+      expect(h.liveMappingState.getStatus().profileStatus.kind).toBe("saved");
+      await h.select3D();
+      await h.turn(5);
+      await h.select2D("restored");
+      expect((await h.invoke(inputProfileBridgeChannels.useTemporaryDefaults)).result).toBe("ok");
+      expect(h.liveMappingState.getSlots().find(slot => slot.slotId === slotId)).toMatchObject({
+        enabled: false, status: "disabled", target: { parameterId: "yaw" }
+      });
+      for (const yaw of [-10, 10]) {
+        const frame = await h.turn(yaw);
+        expect(frame).not.toBeNull();
+        expect(frame?.parameterValues).not.toHaveProperty("yaw");
+      }
+      expect(h.createReceiver).toHaveBeenCalledOnce();
+    } finally {
+      await h.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("exposes exactly one composer per host role", () => {
     expect(Object.keys(runtimePlayerInputSubsystemComposers).sort()).toEqual([
       "autonomousHost",
@@ -196,6 +360,85 @@ describe("Runtime Player input subsystem composition", () => {
     expect(harness.registerInputBridgeHandlers).toHaveBeenCalledTimes(1);
     expect(harness.registerInputProfileBridgeHandlers).toHaveBeenCalledTimes(1);
     expect(harness.registerModelMappingBridgeHandlers).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes the same receiver and Look Forward IPC between 2D and 3D without changing the 2D profile", async () => {
+    const userDataPath = await mkdtemp(join(tmpdir(), "tracking-host-"));
+    const store = new InputProfileStore({ userDataPath });
+    const state = new RuntimePlayerInputSessionState({ getLocalIpCandidates: () => [] });
+    const ipc = vi.mocked(ipcMain.handle);
+    ipc.mockClear();
+    function invoke(channel: string, request?: unknown) {
+      const calls = ipc.mock.calls.filter(([key]) => key === channel);
+      expect(calls).toHaveLength(1);
+      return calls[0]![1]({} as never, request);
+    }
+    let receive!: Parameters<RuntimePlayerInputReceiverFactory>[0]["handlers"]["onMessage"];
+    const createReceiver = vi.fn<RuntimePlayerInputReceiverFactory>(({ handlers }) => {
+      receive = handlers.onMessage;
+      return { start: async () => handlers.onListening(), stop: async () => {} };
+    });
+    const subsystem = composeRuntimePlayerInputSubsystem("trackingHost", {
+      ...createDependencies().deps,
+      windows: { controlWindow: { isDestroyed: () => true } } as never,
+      userDataPath,
+      registerInputBridgeHandlers: input => registerInputBridgeHandlers({ ...input, state, createReceiver }),
+      registerInputProfileBridgeHandlers: input => registerInputProfileBridgeHandlers({ ...input, store })
+    });
+    const remote = { address: "127.0.0.1", port: 51020 };
+    const raw = "trackingStatus-1|jawOpen-25|mouthFunnel-0|mouthPucker-0|mouthClose-0|" +
+      ["eyeBlink", "mouthSmile", "mouthStretch", "mouthLowerDown", "mouthUpperUp"]
+        .map(name => name + "_L-0|" + name + "_R-0|").join("") +
+      "=head#1,2,3,0,0,0|leftEye#-5,2,1|rightEye#6,3,2|";
+    const tracking = subsystem.threeDTracking!;
+    const sent: ThreeDInputSample[] = [];
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      await store.saveProfile({ ...createTemporaryDefaultInputProfile(), profileId: "saved" });
+      const original = await readFile(store.getProfileFilePath(), "utf8");
+      await invoke(inputBridgeChannels.connect, { receivePort: 51021 });
+      receive("=head#9,8,7,0,0,0|", remote);
+      expect(await invoke(inputProfileBridgeChannels.lookForward)).toMatchObject({ result: "ok" });
+      const neutral = subsystem.getSessionNeutral();
+      expect(neutral?.headRotationEulerDeg?.x).toBe(9);
+      const unbind = tracking.bind({ sendInput: sample => sent.push(sample), discardPendingInput() {} });
+      await vi.waitFor(() => expect(tracking.getStatus()).toMatchObject({ profileId: "saved", loading: false }));
+      const result = invoke(inputProfileBridgeChannels.lookForward);
+      for (let i = 0; i < 10; i++) {
+        now += 90;
+        receive(raw, remote);
+      }
+      expect(await result).toMatchObject({ result: "ok" });
+      const observedMs = now;
+      const record = state.recordReceivedFrame.bind(state);
+      vi.spyOn(state, "recordReceivedFrame").mockImplementationOnce(input => {
+        now += 15;
+        return record(input);
+      });
+      receive(raw, remote);
+      expect(sent).toHaveLength(11);
+      expect(sent.at(-1)).toMatchObject({
+        tracked: true, observedMs,
+        calibration: { valid: true, leftEyeDeg: { x: -5 }, rightEyeDeg: { x: 6 } }
+      });
+      expect(subsystem.getSessionNeutral()).toEqual(neutral);
+      expect(await readFile(store.getProfileFilePath(), "utf8")).toBe(original);
+      await invoke(inputProfileBridgeChannels.useTemporaryDefaults);
+      expect(tracking.getStatus()).toMatchObject({ profileId: null, valid: false });
+      const cancelled = invoke(inputProfileBridgeChannels.lookForward);
+      receive("=head#5,4,3,0,0,0|", remote);
+      expect(await cancelled).toMatchObject({ result: "unavailable" });
+      expect(subsystem.getSessionNeutral()).toEqual(neutral);
+      unbind();
+      expect(await invoke(inputProfileBridgeChannels.lookForward)).toMatchObject({ result: "ok" });
+      expect(subsystem.getSessionNeutral()?.headRotationEulerDeg?.x).toBe(5);
+      expect(createReceiver).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+      await subsystem.disconnect();
+      await rm(userDataPath, { recursive: true, force: true });
+    }
   });
 
   it("remaps the same calibrated tracking sample on model change and clears it on disconnect", async () => {
@@ -303,6 +546,7 @@ describe("Runtime Player input subsystem composition", () => {
     );
 
     expect(subsystem.usesTrackingInput).toBe(false);
+    expect(subsystem.threeDTracking).toBeUndefined();
     expect(harness.registerInputBridgeHandlers).not.toHaveBeenCalled();
     expect(harness.registerInputProfileBridgeHandlers).not.toHaveBeenCalled();
     expect(harness.registerModelMappingBridgeHandlers).not.toHaveBeenCalled();

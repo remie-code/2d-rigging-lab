@@ -28,13 +28,40 @@ describe("stage view transform", () => {
       width: 400,
       height: 200,
       stageToViewport: {
-        scale: 3.2,
+        scale: expect.closeTo(0.9, 10),
         translate: {
-          x: 8,
-          y: -44
+          x: 146,
+          y: 59.5
         }
       }
     });
+  });
+
+  it.each([
+    { width: 1000, height: 720, initialFit: 0.9072 },
+    { width: 480, height: 2000, initialFit: 0.8064 }
+  ])("preserves the old Spout2 fit of $width x $height across wider and lower-resolution outputs", ({ width, height, initialFit }) => {
+    const modelBounds = { x: -421, y: 80, width, height };
+    const viewTransform = { zoomScale: 1.25, pan: { x: 320, y: -80 } };
+    for (const [logicalWidth, pixelWidth, pixelHeight] of [
+      [1080, 1080, 1920], [1260, 1260, 1920], [1440, 1440, 1920], [1620, 1620, 1920], [1620, 1080, 1280]
+    ] as const) {
+      const { stageToViewport: projection } = createStageViewport({
+        viewportWidth: pixelWidth, viewportHeight: pixelHeight,
+        frame: { logicalWidth, logicalHeight: 1920, pixelWidth, pixelHeight },
+        modelBounds, viewTransform
+      });
+      const scale = pixelHeight / 1920;
+      expect(projection.scale / scale).toBeCloseTo(initialFit * 1.25, 10);
+      // The tilted face reaches x=1220 in the old output. 140 px were clipped.
+      const x = modelBounds.x + width / 2 + 288 / initialFit;
+      const y = modelBounds.y + height / 2 - 344 / initialFit;
+      const projectedX = x * projection.scale + projection.translate.x;
+      const projectedY = y * projection.scale + projection.translate.y;
+      expect(projectedX / scale).toBeCloseTo(1220 + (logicalWidth - 1080) / 2, 9);
+      expect(projectedY / scale).toBeCloseTo(450, 9);
+      expect(projectedX < pixelWidth).toBe(logicalWidth >= 1440);
+    }
   });
 
   it("applies wheel zoom around the pointer and then drag pan", () => {
@@ -71,9 +98,9 @@ describe("stage view transform", () => {
       x: -75,
       y: -60
     });
-    expect(viewport.stageToViewport.scale).toBeCloseTo(6.4);
-    expect(viewport.stageToViewport.translate.x).toBeCloseTo(-59);
-    expect(viewport.stageToViewport.translate.y).toBeCloseTo(-148);
+    expect(viewport.stageToViewport.scale).toBeCloseTo(1.8);
+    expect(viewport.stageToViewport.translate.x).toBeCloseTo(84.1875);
+    expect(viewport.stageToViewport.translate.y).toBeCloseTo(12.75);
   });
 
   it("clamps zoom while keeping the pointer anchor stable", () => {
@@ -95,7 +122,7 @@ describe("stage view transform", () => {
     });
   });
 
-  it("serializes reset transform with the Stage viewport coordinate space", () => {
+  it("serializes reset transform with the frame-centred coordinate space", () => {
     expect(serializeStageViewTransform(createResetStageViewTransform()))
       .toEqual({
         zoomScale: 1,
@@ -103,7 +130,7 @@ describe("stage view transform", () => {
           x: 0,
           y: 0
         },
-        coordinateSpace: "stage-viewport-px-v1"
+        coordinateSpace: "stage-frame-center-v2"
       });
   });
 

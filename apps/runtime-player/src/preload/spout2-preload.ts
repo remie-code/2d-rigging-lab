@@ -17,20 +17,27 @@ window.addEventListener("DOMContentLoaded", () => {
     const canvas = document.querySelector("canvas");
     if (!canvas) throw new Error("Missing Spout2 canvas");
     canvas.addEventListener("webglcontextlost", () => fail("Spout2 WebGL context lost"));
-    const renderer = createSpout2Renderer(
-      canvas,
-      (generation, pixels) => ipcRenderer.invoke(channels.pixels, generation, pixels),
-      fail
-    );
+    let renderer: ReturnType<typeof createSpout2Renderer> | undefined;
     ipcRenderer.on(channels.update, (_, update: Spout2Update) => {
       if (failed) return;
       try {
+        if (!renderer) {
+          if (!update.frame) throw new Error("Missing Spout2 stage frame");
+          renderer = createSpout2Renderer(
+            canvas,
+            (generation, pixels) => ipcRenderer.invoke(channels.pixels, generation, pixels),
+            fail,
+            update.frame
+          );
+        } else if (update.frame) {
+          throw new Error("Unexpected Spout2 stage frame change");
+        }
         renderer.update(update);
       } catch (error) {
         fail(error);
       }
     });
-    window.addEventListener("pagehide", () => renderer.dispose(), { once: true });
+    window.addEventListener("pagehide", () => renderer?.dispose(), { once: true });
     ipcRenderer.send(channels.ready);
   } catch (error) {
     fail(error);

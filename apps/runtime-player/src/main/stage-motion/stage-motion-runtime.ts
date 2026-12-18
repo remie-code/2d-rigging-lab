@@ -4,6 +4,7 @@ import type {
   RuntimePlayerStageMotionSettings,
   RuntimePlayerStageViewTransform
 } from "../../preload/runtime-player-bridge-contract";
+import { compensateStagePanForLegacyZoom } from "../../shared/stage-frame";
 import { normalizeInputProfileHeadPositionDepth } from "../controllers/tracking/input-profiles/input-profile-head-position-normalization";
 import type { InputProfile } from "../controllers/tracking/input-profiles/input-profile-document";
 import { normalizeRuntimePlayerStageViewTransform } from "../window-state/window-state-document";
@@ -139,10 +140,13 @@ export class RuntimePlayerStageMotionRuntime {
     const stageYOffsetPx = drive.stageYOffsetPx ?? 0;
     const speechStageScale = drive.speechStageScale ?? 1;
     const hasSpeechMotion = stageYOffsetPx !== 0 || speechStageScale !== 1;
+    // Presence already compensated for its own zoom. Apply only the speech delta.
+    const zoomScale = result.transform.zoomScale * speechStageScale;
+    const pan = compensateStagePanForLegacyZoom(result.transform.pan, zoomScale - result.transform.zoomScale);
     const transform = hasSpeechMotion ? {
       ...result.transform,
-      zoomScale: result.transform.zoomScale * speechStageScale,
-      pan: { ...result.transform.pan, y: result.transform.pan.y + stageYOffsetPx }
+      zoomScale,
+      pan: { x: pan.x, y: pan.y + stageYOffsetPx }
     } : result.transform;
     return {
       browserSourceTransform: transform,

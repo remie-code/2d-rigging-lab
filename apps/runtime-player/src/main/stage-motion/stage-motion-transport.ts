@@ -4,11 +4,13 @@ import type {
 import type {
   RuntimePlayerStageViewTransform
 } from "../../preload/runtime-player-bridge-contract";
+import type { StageFrame } from "../../shared/stage-frame";
 
 export type RuntimePlayerStageMotionTransportNotification =
   "immediate" | "sampled";
 
 export function publishRuntimePlayerStageMotionDisplayState(input: {
+  readonly frame: StageFrame;
   readonly browserSourceTransform: RuntimePlayerStageViewTransform;
   readonly nativeDisplayTransform: RuntimePlayerStageViewTransform | null;
   readonly stageWindowBounds:
@@ -27,6 +29,7 @@ export function publishRuntimePlayerStageMotionDisplayState(input: {
 }): void {
   input.publishBrowserSourceStageDisplayState(
     createRuntimePlayerStageMotionDisplayState({
+      frame: input.frame,
       stageWindowBounds: input.stageWindowBounds,
       transform: input.browserSourceTransform
     }),
@@ -39,11 +42,13 @@ export function publishRuntimePlayerStageMotionDisplayState(input: {
 }
 
 export function createRuntimePlayerStageMotionDisplayState(input: {
+  readonly frame: StageFrame;
   readonly stageWindowBounds:
     RuntimePlayerBrowserSourceStageDisplayState["stageWindow"]["bounds"];
   readonly transform: RuntimePlayerStageViewTransform;
 }): RuntimePlayerBrowserSourceStageDisplayState {
   return {
+    frame: input.frame,
     stageWindow: {
       bounds: input.stageWindowBounds
     },

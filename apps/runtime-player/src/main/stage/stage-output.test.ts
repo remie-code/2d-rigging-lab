@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultStageFrame, type StageFrame } from "../../shared/stage-frame";
 import type { RuntimePlayerLiveParameterFrame } from "../../preload/live-parameter-bridge-contract";
 import { liveParameterBridgeChannels as live } from "../../preload/live-parameter-bridge-channels";
 import { stageViewBridgeChannels } from "../../preload/stage-view-bridge-channels";
@@ -44,7 +45,7 @@ function outputSink() {
   } satisfies StageOutputSink;
 }
 
-function setup() {
+function setup(getFrame: () => StageFrame = () => defaultStageFrame) {
   let closed = false;
   const send = vi.fn();
   const stageWindow = {
@@ -82,7 +83,7 @@ function setup() {
   const onStageWindowReopened = vi.fn();
   let offset = 0;
   const output = createStageOutput({
-    windows,
+    getFrame, windows,
     windowState,
     browserSourceServer: browser,
     runtimeVariantBridge: variants,
@@ -118,6 +119,40 @@ afterEach(() => {
 });
 
 describe("Stage output", () => {
+  it("retains the frame through a closed preview and pending motion sample without waiting for a profile", async () => {
+    let currentFrame = defaultStageFrame;
+    const { output, browser, getActiveInputProfile, send, close } = setup(() => currentFrame);
+    const sink = outputSink();
+    output.connectOutput(sink);
+    expect(handlers.get(stageViewBridgeChannels.getFrame)!()).toEqual(defaultStageFrame);
+    let finish!: (profile: null) => void;
+    getActiveInputProfile.mockImplementationOnce(() => new Promise<null>((resolve) => { finish = resolve; }));
+    output.liveParameters.publishFrame(frame(1));
+    close();
+    currentFrame = { logicalWidth: 1620, logicalHeight: 1920, pixelWidth: 1080, pixelHeight: 1280 };
+    output.stageViewBridge.publishFrame(currentFrame);
+    output.requestStageMotionRepublish();
+    expect(getActiveInputProfile).toHaveBeenCalledOnce();
+    expect(browser.getStatus().stageDisplayState).toMatchObject({
+      frame: currentFrame, stageWindow: { bounds: null }, stageView: { transform: { pan: { y: 0 } } }
+    });
+    expect(send).not.toHaveBeenCalledWith(stageViewBridgeChannels.frameChanged, currentFrame);
+    finish(null);
+    await Promise.resolve();
+    expect(sink.publishStageDisplayState.mock.calls.at(-1)?.[0]).toMatchObject({
+      frame: currentFrame, stageView: { transform: { pan: { y: 1 } } }
+    });
+    await output.stageViewBridge.focusStage();
+    expect(handlers.get(stageViewBridgeChannels.getFrame)!()).toEqual(currentFrame);
+    output.stageViewBridge.publishFrame(currentFrame);
+    expect(send).toHaveBeenCalledWith(stageViewBridgeChannels.frameChanged, currentFrame);
+    const late = outputSink();
+    output.connectOutput(late);
+    expect(late.publishStageDisplayState.mock.calls[0]?.[0]).toMatchObject({ frame: currentFrame });
+    expect(late.publishStageDisplayState.mock.invocationCallOrder[0])
+      .toBeLessThan(late.publishRuntimeExportLoaded.mock.invocationCallOrder[0]!);
+  });
+
   it("drops frames and motion from unattached models and previous loads", async () => {
     const { output, getActiveInputProfile, send } = setup();
     const sink = outputSink();

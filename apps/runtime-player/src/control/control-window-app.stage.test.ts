@@ -7,6 +7,35 @@ import { connectControlWindowPhysiologyStatusBridge, connectControlWindowTrackin
 import { subscribeStageSettingsWarning } from "./stage-settings-warning";
 
 describe("Control Stage settings outside Overview", () => {
+  it("keeps preview visibility and a later 3D failure ahead of a delayed 2D read", async () => {
+    const saved = { selectedModelId: "day", warningMessage: null };
+    const current: CharacterSelectionStatus = {
+      selectedModelId: "sky", displayedModelId: "sky", displayedKind: "3d", warningMessage: null,
+      previewVisible: false
+    };
+    const failed: CharacterSelectionStatus = {
+      ...current, displayedModelId: null, displayedKind: null, errorMessage: "3D runtime stopped."
+    };
+    const onStatusChanged = vi.fn<CharacterApi["onStatusChanged"]>().mockReturnValue(vi.fn());
+    const onWarning = vi.fn();
+    const onStatus = vi.fn();
+    const dispose = subscribeStageSettingsWarning({
+      read: async () => ({ list: null, status: saved }), onStatusChanged
+    }, onWarning, onStatus);
+    const emit = onStatusChanged.mock.calls[0]![0];
+    emit(current);
+    emit(failed);
+    await Promise.resolve();
+    expect(onStatus.mock.calls).toEqual([[current], [failed]]);
+    expect(onWarning.mock.calls).toEqual([[null], ["3D runtime stopped."]]);
+    emit(saved);
+    expect(onWarning).toHaveBeenLastCalledWith(null);
+    dispose();
+    emit(failed);
+    expect(onStatus).toHaveBeenCalledTimes(3);
+    expect(onWarning).toHaveBeenCalledTimes(3);
+  });
+
   it("keeps a newer save warning, clears it on recovery and unsubscribes", async () => {
     const saved = { selectedModelId: "day", warningMessage: null };
     const unsubscribe = vi.fn();

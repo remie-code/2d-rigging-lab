@@ -40,6 +40,7 @@ import { acquireRuntimePlayerSlotLock, runtimePlayerSlotLockFileName } from "./p
 import * as composition from "./role-composition/input-subsystem";
 import * as loader from "./runtime-export-loader/runtime-export-directory-loader";
 import { startRuntimePlayerMain } from "./runtime-player-main";
+import { writeStageExport } from "./stage/selection/stage-export.test-support";
 import { RuntimePlayerStartupStateStore } from "./startup-state/runtime-player-startup-state-store";
 import { RuntimePlayerWindowStateController } from "./window-state/window-state-controller";
 import { createEmptyRuntimePlayerWindowStateDocument } from "./window-state/window-state-document";
@@ -205,6 +206,13 @@ async function launch(role: RuntimePlayerHostRole = "autonomousHost") {
   };
 }
 
+async function openTestExport() {
+  const directory = path.join(root, "portrait");
+  await writeStageExport(directory);
+  showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [directory] });
+  expect(await invoke(exportsIpc.openDirectory)).toMatchObject({ result: "loaded" });
+}
+
 async function shutdown() {
   const quitCalls = app.quit.mock.calls.length;
   const preventDefault = vi.fn();
@@ -254,6 +262,9 @@ describe("Runtime Player main lifecycle", () => {
     expect(startSender).not.toHaveBeenCalled();
     await invoke(outputs.setEnabled, "browser", browser);
     await invoke(outputs.setEnabled, "spout2", sender);
+    expect(invoke(outputs.getStatus)).toMatchObject({ spout2: { enabled: sender, state: "stopped" } });
+    expect(startSender).not.toHaveBeenCalled();
+    await openTestExport();
     const expected = {
       browser: { enabled: browser, state: browser ? "running" : "stopped" },
       spout2: { enabled: sender, state: sender ? "running" : "stopped" },
@@ -270,6 +281,9 @@ describe("Runtime Player main lifecycle", () => {
     vi.clearAllMocks();
     userData = root;
     await launch();
+    expect(invoke(outputs.getStatus)).toMatchObject({ spout2: { enabled: sender, state: "stopped" } });
+    expect(startSender).not.toHaveBeenCalled();
+    expect(await invoke(exportsIpc.restoreLastDirectory, { reason: "startup" })).toMatchObject({ result: "loaded" });
     expect(invoke(outputs.getStatus)).toMatchObject(expected);
     expect(credentials).toHaveBeenCalledTimes(Number(browser));
     expect(RuntimePlayerBrowserSourceServer.prototype.start).toHaveBeenCalledTimes(Number(browser));
@@ -284,6 +298,7 @@ describe("Runtime Player main lifecycle", () => {
     vi.mocked(RuntimePlayerBrowserSourceServer.prototype.start)
       .mockRejectedValueOnce(new Error("Browser failed"));
     await launch();
+    await openTestExport();
     await invoke(outputs.setEnabled, "spout2", true);
     expect(invoke(outputs.getStatus)).toMatchObject({
       browser: { state: "error", error: "Browser failed" }, spout2: { state: "running" }
@@ -474,7 +489,9 @@ describe("Runtime Player main lifecycle", () => {
       stageEnvironment: { alwaysOnTop: true },
       stageMotion: { settings: { ...original.stageMotion.settings, enabled: true } }
     });
-    expect(await invoke(characters.retry)).toEqual({ selectedModelId: null, warningMessage: null });
+    expect(await invoke(characters.retry)).toMatchObject({
+      selectedModelId: null, displayedModelId: null, savedModelId: null, warningMessage: null
+    });
     expect(windows[1]!.setAlwaysOnTop).toHaveBeenLastCalledWith(true);
     expect(invoke(stageViewBridgeChannels.getState)).toMatchObject({
       stageMotion: { settings: { enabled: true } }
@@ -554,6 +571,7 @@ describe("Runtime Player main lifecycle", () => {
       await write(kind, enabled);
     });
     const { lock } = await launch();
+    await openTestExport();
     const enabling = invoke(outputs.setEnabled, "spout2", true);
     await setImmediate();
     expect(save).toHaveBeenCalledWith("spout2", true);
@@ -686,8 +704,9 @@ describe("Runtime Player main lifecycle", () => {
     expect(frame.mock.calls.map(([value]) => value.runtimeExport.packageId))
       .toEqual(Array(frame.mock.calls.length).fill("fresh"));
     expect(previewFrames.map(([, value]) => value)).toEqual(frame.mock.calls.map(([value]) => value));
-    expect(tuning.mock.calls.flatMap(([profile]) => profile ? [profile.exportIdentity.packageId] : []))
-      .toEqual(["fresh"]);
+    // The browser reattaches with a single snapshot including the effective profile.
+    expect(publish.mock.calls.map(([, , profile]) => profile?.exportIdentity.packageId)).toEqual(["fresh"]);
+    expect(tuning.mock.calls.some(([profile]) => profile?.exportIdentity.packageId === "old")).toBe(false);
     expect(previewProfiles.map(([, profile]) => profile.exportIdentity.packageId)).toEqual(["fresh"]);
     await input.disconnect();
   });
@@ -709,6 +728,9 @@ describe("Runtime Player main lifecycle", () => {
         expect(channel.getCurrentSlots?.()).toBeNull();
         expect(channel.getMotionParameters?.()).toBeNull();
         expect(invoke(exportsIpc.getLoadedPayload)).toBeNull();
+        expect(invoke(browserSourceBridgeChannels.getStatus)).toMatchObject({
+          latestFrame: null, runtimeExport: { state: "empty" }
+        });
         return { directoryPath, payload: model("second") };
       })
       .mockRejectedValueOnce(new Error("Missing export"));
@@ -733,7 +755,8 @@ describe("Runtime Player main lifecycle", () => {
     expect(opened, JSON.stringify(opened)).toMatchObject({ result: "loaded" });
     expect(load).toHaveBeenCalledWith(second);
     expect(clearInput).toHaveBeenCalledBefore(load);
-    expect(clearFrame).toHaveBeenCalledBefore(load);
+    // Clear the payload and live frame atomically, without showing a neutral pose first.
+    expect(clearFrame).not.toHaveBeenCalledBefore(clearExport);
     expect(clearExport).toHaveBeenCalledBefore(load);
     expect(load).toHaveBeenCalledBefore(publish);
     expect(channel.getMotionParameters?.()).toMatchObject([{ parameterId: "second" }]);
@@ -742,7 +765,10 @@ describe("Runtime Player main lifecycle", () => {
     vi.clearAllMocks();
     showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [path.join(root, "missing")] });
     expect(await invoke(exportsIpc.openDirectory)).toMatchObject({ result: "error" });
-    expect(clearExport.mock.calls).toEqual([["Runtime Export changing"], ["No Runtime Export loaded"]]);
+    expect(clearExport).toHaveBeenCalledExactlyOnceWith();
+    expect(invoke(browserSourceBridgeChannels.getStatus)).toMatchObject({
+      latestFrame: null, runtimeExport: { state: "empty" }
+    });
     expect(publish).not.toHaveBeenCalled();
     expect(invoke(exportsIpc.getLoadedPayload)).toBeNull();
     expect(channel.getCurrentSlots?.()).toBeNull();

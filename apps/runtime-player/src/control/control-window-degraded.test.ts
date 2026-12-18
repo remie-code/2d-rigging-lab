@@ -17,6 +17,7 @@ import {
 } from "./control-window-formatters";
 import type { PhysiologyStatus } from "../preload/physiology-bridge-contract";
 import type { RuntimePlayerInputStatus } from "../preload/input-bridge-contract";
+import type { RuntimePlayerInputProfileStatus } from "../preload/input-profile-bridge-contract";
 import type {
   RuntimePlayerControlChannelStatus
 } from "../preload/channel-bridge-contract";
@@ -129,6 +130,56 @@ describe("Header Input pill degraded替え (DATA-driven, no role query)", () => 
 });
 
 describe("OverviewPage subsystem-availability layout", () => {
+  it("withholds model actions while switching even with a previously ready tracking profile", () => {
+    const profileStatus: RuntimePlayerInputProfileStatus = {
+      source: "ifacialmocap", transport: "udp", profileMode: "temporary-defaults",
+      activeProfile: null, profiles: [], storage: { state: "missing", warningMessages: [] },
+      temporaryDefaultsActive: true, sessionNeutral: null, calibration: null,
+      threeDCalibration: {
+        generation: 1, phase: "ready", profileId: null, valid: true, revision: 1,
+        tracking: "tracked", canLookForward: true, message: "Ready"
+      }
+    };
+    const render = (loading: boolean, displayedKind: "2d" | "3d" | null) =>
+      renderToStaticMarkup(createElement(OverviewPage, {
+        ...overviewProps(), providesPhysiology: false, providesChannel: false,
+        physiologyStatus: { available: false } as PhysiologyStatus, channelStatus: null,
+        profileStatus, lookForwardAvailable: true,
+        selectionStatus: { selectedModelId: "sky", displayedKind, loading, warningMessage: null }
+      }));
+    expect(render(false, "3d")).toContain("3D Look Forward");
+    expect(render(false, "2d")).toContain("Mapping / Live");
+    for (const previous of ["2d", "3d", null] as const) {
+      const switching = render(true, previous);
+      expect(switching).toContain("Character &amp; Model");
+      expect(switching).toContain("Outputs");
+      expect(switching).not.toContain("Look Forward");
+      expect(switching).not.toContain("Mapping / Live");
+      expect(switching).not.toContain("Open Runtime Export");
+      expect(switching).not.toContain("Start Calibration");
+    }
+  });
+
+  it("keeps shared selection, outputs and tracking available with the 3D preview hidden", () => {
+    const markup = renderToStaticMarkup(createElement(OverviewPage, {
+      ...overviewProps(), providesPhysiology: false, providesChannel: false,
+      physiologyStatus: { available: false } as PhysiologyStatus, channelStatus: null,
+      selectionStatus: {
+        selectedModelId: "sky", displayedModelId: "sky", displayedKind: "3d",
+        warningMessage: null, previewVisible: false
+      }
+    }));
+    expect(markup).toContain("Character &amp; Model");
+    expect(markup).toContain("Outputs");
+    expect(markup).toContain("Input Source");
+    expect(markup).toContain("3D Preview");
+    expect(markup).toContain("Hidden");
+    expect(markup).toContain("Open Stage");
+    expect(markup).toMatch(/Browser Source.*transparent.*2D/i);
+    expect(markup).not.toContain("Mapping / Live");
+    expect(markup).not.toContain("Open Runtime Export");
+  });
+
   it("keeps shared operations available while the drive is unknown", () => {
     const markup = renderToStaticMarkup(createElement(OverviewPage, {
       ...overviewProps(), providesPhysiology: false, providesChannel: false,
@@ -262,7 +313,7 @@ function overviewProps() {
       read: vi.fn(), register: vi.fn(), select: vi.fn(), retry: vi.fn(), onStatusChanged: vi.fn()
     },
     outputs: {
-      getStatus: vi.fn(), setEnabled: vi.fn(), retry: vi.fn(), onStatusChanged: vi.fn()
+      getStatus: vi.fn(), setEnabled: vi.fn(), setFrame: vi.fn(), retryFrame: vi.fn(), retry: vi.fn(), onStatusChanged: vi.fn()
     },
     browserSourceStatus: null,
     runtimeExportStatus: null,

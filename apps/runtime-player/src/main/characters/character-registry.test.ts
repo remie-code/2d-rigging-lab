@@ -85,7 +85,7 @@ it("merges an unrelated registration and detects stale edits even after a name r
 it.each([
   ["broken JSON", "{"],
   ["truncated file", ""],
-  ["unknown version", '{"version":2,"revision":2}'],
+  ["unknown version", '{"version":3,"revision":2}'],
   ["invalid document", '{"version":1,"revision":3}'],
   ["invalid UTF-8", Buffer.from([0xff])]
 ] as const)("refuses to overwrite a registry containing %s", async (_, contents) => {
@@ -156,6 +156,112 @@ async function pausedWriter(input: object, phase: "before" | "after" = "before")
     }
   };
 }
+
+describe("first 3D registration", () => {
+  const threeD = () => ({ ...model("A"), kind: "3d" as const });
+  const backup = () => filePath + ".v1.bak";
+
+  it("keeps v1 until migration and preserves the exact pre-migration bytes across later writes", async () => {
+    const old = await registry.register(model("A"));
+    await registry.renameCharacter({ characterId: old.characterId, name: "役者", expectedRevision: 1 });
+    const saved = JSON.parse(await readFile(filePath, "utf8"));
+    expect(saved.version).toBe(1);
+    expect(saved.models[0]).not.toHaveProperty("kind");
+    const original = Buffer.from(JSON.stringify(saved, null, 2) + "\r\n");
+    await writeFile(filePath, original);
+    expect((await registry.read()).models).toEqual([{ ...old, kind: "2d" }]);
+    await expect(registry.register({ ...threeD(), characterId: "missing" })).rejects.toThrow(/Unknown/);
+    expect(await readFile(filePath)).toEqual(original);
+    await expect(readFile(backup())).rejects.toMatchObject({ code: "ENOENT" });
+
+    const added = await registry.register({ ...threeD(), characterId: old.characterId });
+    expect(added.modelId).not.toBe(old.modelId);
+    expect(added.kind).toBe("3d");
+    expect(await readFile(backup())).toEqual(original);
+    const restarted = createCharacterRegistry(userData);
+    await expect(restarted.renameCharacter({ characterId: old.characterId, name: "stale", expectedRevision: 1 }))
+      .rejects.toThrow(/Reload/);
+    const next = await restarted.register(model("B"));
+    expect(JSON.parse(await readFile(filePath, "utf8"))).toMatchObject({
+      version: 2, revision: 4, models: [{ ...old, kind: "2d" }, added, { ...next, kind: "2d" }]
+    });
+    expect(await readFile(backup())).toEqual(original);
+  });
+
+  it("resumes a migration only with an identical backup", async () => {
+    await registry.register(model("A"));
+    const original = await readFile(filePath);
+    await writeFile(backup(), "other data");
+    await expect(registry.register(threeD())).rejects.toThrow();
+    expect(await readFile(filePath)).toEqual(original);
+    expect(await readFile(backup(), "utf8")).toBe("other data");
+    await writeFile(backup(), original);
+    await registry.register(threeD());
+    expect(await readFile(backup())).toEqual(original);
+    expect((await registry.read()).revision).toBe(2);
+  });
+
+  it("rejects a downgraded v2 registry instead of treating a 3D model as 2D", async () => {
+    await registry.register(threeD());
+    const saved = JSON.parse(await readFile(filePath, "utf8"));
+    const downgraded = JSON.stringify({ ...saved, version: 1 });
+    await writeFile(filePath, downgraded);
+    await expect(registry.read()).rejects.toThrow();
+    await expect(registry.register(model("B"))).rejects.toThrow();
+    expect(await readFile(filePath, "utf8")).toBe(downgraded);
+  });
+
+  it("keeps the original and its backup on failed migration and retries without losing 2D IDs", async () => {
+    const old = await registry.register(model("A"));
+    const original = await readFile(filePath);
+    const child = startWriter(threeD(), "failure");
+    const [message] = await once(child, "message");
+    expect(message.error).toMatch(/Failed to replace/);
+    expect(await readFile(filePath)).toEqual(original);
+    expect(await readFile(backup())).toEqual(original);
+    const added = await registry.register(threeD());
+    expect(await registry.read()).toMatchObject({ revision: 2, models: [old, added] });
+    expect(await readFile(backup())).toEqual(original);
+  });
+
+  it("rejects missing and unknown v2 kinds and duplicate locations even under a distinct UUID", async () => {
+    await registry.register(threeD());
+    const saved = JSON.parse(await readFile(filePath, "utf8"));
+    expect(saved.version).toBe(2);
+    await expect(readFile(backup())).rejects.toMatchObject({ code: "ENOENT" });
+    const [entry] = saved.models;
+    for (const models of [
+      [{ ...entry, kind: undefined }], [{ ...entry, kind: "other" }], [entry, { ...entry, modelId: "another" }]
+    ]) {
+      const broken = JSON.stringify({ ...saved, revision: 2, models });
+      await writeFile(filePath, broken);
+      await expect(registry.read()).rejects.toThrow();
+      await expect(registry.register(model("B"))).rejects.toThrow();
+      expect(await readFile(filePath, "utf8")).toBe(broken);
+    }
+  });
+
+  it("serializes migration across processes, reuses the winner and refuses another character", async () => {
+    const first = await registry.register(model("A"));
+    const other = await registry.register(model("B"));
+    const original = await readFile(filePath);
+    const input = { ...threeD(), characterId: first.characterId };
+    const pending = await pausedWriter(input);
+    const alias = path.join(root, "alias");
+    await symlink(input.directoryPath, alias, "junction");
+    const same = registry.register({ ...input, directoryPath: alias });
+    const conflict = expect(registry.register({ ...input, characterId: other.characterId }))
+      .rejects.toThrow(/another character/);
+    expect(await readFile(filePath)).toEqual(original);
+    const { result } = await pending.resume();
+    expect(await same).toEqual(result);
+    await conflict;
+    expect(await readFile(backup())).toEqual(original);
+    expect(await registry.read()).toMatchObject({ revision: 3, models: [first, other, result] });
+    const differentFolder = await registry.register({ ...input, directoryPath: other.directoryPath });
+    expect(differentFolder.modelId).not.toBe(result.modelId);
+  });
+});
 
 describe("independent Player processes", () => {
   it("keeps readers on the committed snapshot while another writer waits for the owner", async () => {

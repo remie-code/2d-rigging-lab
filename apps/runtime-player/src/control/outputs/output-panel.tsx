@@ -9,6 +9,7 @@ import {
   type RuntimePlayerOutputStatus
 } from "../../preload/output-bridge-contract";
 import { ErrorNotice, IconTextButton, Panel, StatusPill } from "../control-window-components";
+import { StageFrameEditor } from "./stage-frame-controls";
 
 const stateLabel = {
   restoring: "Restoring",
@@ -54,6 +55,7 @@ export function OutputPanel({ api, browserStatus }: OutputPanelProps) {
   return (
     <Panel title="Outputs">
       {status === null && !failed && <p role="status" className="text-sm text-neutral-300">Checking output settings</p>}
+      {status && <StageFrameEditor api={api} status={status} onStatus={receive} />}
       {status && (
         <OutputControls
           status={status}

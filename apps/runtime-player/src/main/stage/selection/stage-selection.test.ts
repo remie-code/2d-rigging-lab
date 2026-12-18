@@ -156,6 +156,71 @@ describe("Stage selection and framing", () => {
     expect((await reopened.resolve(y.modelId)).transform).toEqual(view(7));
   });
 
+  it.each([false, true])(
+    "keeps a 2D migration separate from a 3D model with the same path and package ID (pinned: %s)",
+    async pinned => {
+      await legacy(slot().slotUserDataPath, 1.8);
+      const stage = createStageSelection(slot());
+      expect((await stage.initialize()).pendingDirectoryPath).toBe(x);
+      await writeExport();
+      const loaded = await loadRuntimeExportDirectory(x);
+      const common = { directoryPath: x, packageId: "pkg_x" };
+      const flat = await registry.register({ ...common, modelName: "X" });
+      if (pinned) {
+        const original = await stage.resolve(flat.modelId);
+        await assertStageModelMatches(original, loaded);
+        await stage.commitSelection(original);
+      }
+      const volume = await registry.register({ ...common, kind: "3d", modelName: "X 3D" });
+      const selected = await stage.resolve(volume.modelId);
+      expect(selected).toMatchObject({ kind: "3d", transform: createResetRuntimePlayerStageViewTransform() });
+      await expect(assertStageModelMatches(selected, loaded)).rejects.toThrow("no longer matches");
+      await stage.commitSelection(selected);
+      stage.updateTransform(volume.modelId, view(3));
+      await stage.flush();
+      expect(JSON.parse(await readFile(file(), "utf8")).migration).toMatchObject({
+        state: "pending", packageId: pinned ? "pkg_x" : null, transform: view(1.8)
+      });
+
+      const reopened = createStageSelection(slot());
+      expect(await reopened.initialize()).toMatchObject({
+        selectedModelId: volume.modelId, pendingDirectoryPath: null, warningMessage: null
+      });
+      expect(await reopened.resolve(flat.modelId)).toMatchObject({ kind: "2d", transform: view(1.8) });
+      expect(await reopened.resolve(volume.modelId)).toMatchObject({ kind: "3d", transform: view(3) });
+    }
+  );
+
+  it("keeps the last saved 2D selection and live 3D edits distinct until retry succeeds", async () => {
+    await writeExport();
+    await legacy(slot().slotUserDataPath, 1.4);
+    const stage = createStageSelection(slot());
+    const flatId = (await stage.initialize()).selectedModelId!;
+    expect(stage.getSavedModelId()).toBe(flatId);
+    const { modelId } = await registry.register({
+      kind: "3d", directoryPath: x, packageId: "pkg_x", modelName: "X 3D"
+    });
+    const previous = await readFile(file(), "utf8");
+    await writeFile(file(), "{");
+    await expect(stage.commitSelection(await stage.resolve(modelId))).rejects.toThrow("changed on disk");
+    expect(stage.getStatus()).toMatchObject({ selectedModelId: modelId, warningMessage: expect.any(String) });
+    expect(stage.getSavedModelId()).toBe(flatId);
+    stage.updateTransform(modelId, view(2.5));
+    stage.updateTransform(flatId, view(9)); // late update from the previous model
+    await expect(stage.flush()).rejects.toThrow("changed on disk");
+    expect((await stage.resolve(modelId)).transform).toEqual(view(2.5));
+    expect(stage.getSavedModelId()).toBe(flatId);
+    expect(await readFile(file(), "utf8")).toBe("{");
+    await writeFile(file(), previous);
+    expect(await stage.retry()).toMatchObject({ selectedModelId: modelId, warningMessage: null });
+    expect(stage.getSavedModelId()).toBe(modelId);
+    const reopened = createStageSelection(slot());
+    expect((await reopened.initialize()).selectedModelId).toBe(modelId);
+    expect(reopened.getSavedModelId()).toBe(modelId);
+    expect((await reopened.resolve(modelId)).transform).toEqual(view(2.5));
+    expect((await reopened.resolve(flatId)).transform).toEqual(view(1.4));
+  });
+
   it.each([null, view(2.6), createResetRuntimePlayerStageViewTransform()])(
     "recovers the original view on manual reopen before retry and respects an explicit edit (%j)",
     async adjustment => {

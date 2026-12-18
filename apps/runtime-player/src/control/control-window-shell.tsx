@@ -1,7 +1,9 @@
 import type { ReactElement, ReactNode } from "react";
 import { Crosshair, FolderOpen, Monitor } from "lucide-react";
 
-import { IconTextButton, StatusPill } from "./control-window-components";
+import { FeedbackNotice, IconTextButton, StatusPill } from "./control-window-components";
+import { threeDPreviewAction } from "./three-d-preview-panel";
+import type { CharacterSelectionStatus } from "../preload/character-bridge-contract";
 import type { RuntimePlayerHostRoleIdentity } from "../preload/runtime-player-bridge-contract";
 
 /**
@@ -59,6 +61,7 @@ const controlWindowPages: readonly {
 
 export function ControlWindowShell({
   activePage,
+  selectionStatus,
   hasTracking = true,
   children,
   role = null,
@@ -77,6 +80,7 @@ export function ControlWindowShell({
   runtimeExportBusy
 }: {
   readonly activePage: ControlWindowPage;
+  readonly selectionStatus?: CharacterSelectionStatus | null;
   readonly hasTracking?: boolean;
   readonly children: ReactNode;
   readonly role?: RuntimePlayerHostRoleIdentity | null;
@@ -94,6 +98,8 @@ export function ControlWindowShell({
   readonly lookForwardDisabled: boolean;
   readonly runtimeExportBusy: boolean;
 }): ReactElement {
+  const threeD = selectionStatus?.displayedKind === "3d";
+  const busy = runtimeExportBusy || selectionStatus?.loading === true;
   return (
     <main className="min-h-screen bg-[#101214] text-neutral-100">
       <header className="border-b border-neutral-800 bg-[#151716] px-5 py-4">
@@ -108,8 +114,8 @@ export function ControlWindowShell({
                 Runtime Player
               </h1>
               <div className="mt-1 flex flex-wrap gap-2">
-                <StatusPill tone={runtimeExportTone}>
-                  Model {runtimeExportLabel}
+                <StatusPill tone={selectionStatus?.errorMessage ? "red" : threeD ? "teal" : runtimeExportTone}>
+                  Model {selectionStatus?.loading ? "Loading" : threeD ? "3D" : selectionStatus?.errorMessage ? "Unavailable" : runtimeExportLabel}
                 </StatusPill>
                 <StatusPill tone={inputTone}>{inputLabel}</StatusPill>
                 {hasTracking && <StatusPill tone={profileTone}>{profileLabel}</StatusPill>}
@@ -120,10 +126,10 @@ export function ControlWindowShell({
           <div className="flex flex-wrap gap-2">
             <IconTextButton
               icon={FolderOpen}
-              label={runtimeExportBusy ? "Opening" : "Open Export"}
+              label={busy ? "Opening" : threeD ? "Open 2D Export" : "Open Export"}
               onClick={onOpenRuntimeExport}
               variant="primary"
-              disabled={runtimeExportBusy}
+              disabled={busy}
             />
             {hasTracking && (
               <IconTextButton
@@ -136,9 +142,11 @@ export function ControlWindowShell({
             )}
             <IconTextButton
               icon={Monitor}
-              label="Focus Stage"
               onClick={onFocusStage}
               variant="ghost"
+              {...(threeD ? threeDPreviewAction(selectionStatus) : {
+                label: "Focus Stage", disabled: selectionStatus?.loading === true
+              })}
             />
           </div>
         </div>
@@ -146,7 +154,7 @@ export function ControlWindowShell({
 
       <div className="mx-auto grid w-full max-w-7xl gap-5 px-5 py-5 lg:grid-cols-[12rem_minmax(0,1fr)]">
         <nav className="flex gap-2 overflow-auto lg:block lg:overflow-visible">
-          {controlWindowPages.map((page) => (
+          {controlWindowPages.filter(page => !threeD || isThreeDPage(page.id)).map((page) => (
             <button
               type="button"
               key={page.id}
@@ -162,8 +170,15 @@ export function ControlWindowShell({
             </button>
           ))}
         </nav>
-        <div className="grid min-w-0 gap-4">{children}</div>
+        <div className="grid min-w-0 gap-4">
+          {selectionStatus?.inputWarning && <FeedbackNotice tone="error" message={selectionStatus.inputWarning} />}
+          {children}
+        </div>
       </div>
     </main>
   );
+}
+
+export function isThreeDPage(page: ControlWindowPage): boolean {
+  return page === "overview" || page === "stage" || page === "input" || page === "live-controller";
 }

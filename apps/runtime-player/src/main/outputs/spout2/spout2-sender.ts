@@ -1,15 +1,16 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
-import { spout2Size } from "../../../preload/spout2-contract";
+import type { StageFrame } from "../../../shared/stage-frame";
 
 export function openSpout2Sender(
   helperPath: string,
   name: string,
+  frame: StageFrame,
   onReady: () => void,
   onFailure: (error: unknown) => void
 ) {
-  const { width, height } = spout2Size;
+  const { pixelWidth: width, pixelHeight: height } = frame;
   const child = spawn(helperPath, ["send", name, String(width), String(height)], {
     windowsHide: true
   });

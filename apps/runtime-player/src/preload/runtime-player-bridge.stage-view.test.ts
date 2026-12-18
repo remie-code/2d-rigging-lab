@@ -198,7 +198,7 @@ function createTransform(input: {
   return {
     zoomScale: input.zoomScale,
     pan: input.pan,
-    coordinateSpace: "stage-viewport-px-v1"
+    coordinateSpace: "stage-frame-center-v2"
   };
 }
 

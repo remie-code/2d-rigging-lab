@@ -2,6 +2,7 @@ import { Children, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { browserFallbackPortLabel } from "../../preload/output-bridge-contract";
+import { defaultStageFrame } from "../../shared/stage-frame";
 import type { RuntimePlayerBrowserSourceStatus } from "../../preload/browser-source-status-contract";
 import { IconTextButton } from "../control-window-components";
 import { OutputControls } from "./output-panel";
@@ -10,7 +11,10 @@ describe("output controls", () => {
   it("offers independent starts and omits inactive browser connection guidance", () => {
     const stopped = { enabled: false, state: "stopped", error: null, settingsError: null } as const;
     const markup = renderToStaticMarkup(OutputControls({
-      status: { revision: 1, senderName: "RiggingLab-Stage-slot", browser: stopped, spout2: stopped },
+      status: {
+        revision: 1, senderName: "RiggingLab-Stage-slot", browser: stopped, spout2: stopped,
+        frame: defaultStageFrame, frameError: null
+      },
       browserStatus: null, onToggle: vi.fn(), onRetry: vi.fn()
     }));
     expect(markup).toContain("Start Browser Source");
@@ -25,6 +29,7 @@ describe("output controls", () => {
     const nodes = OutputControls({
       status: {
         revision: 3,
+        frame: defaultStageFrame, frameError: null,
         senderName: "RiggingLab-Stage-slot",
         browser: { enabled: true, state: "running", error: null, settingsError: null },
         spout2: { enabled: true, state: "error", error: "同名が使用中", settingsError: "保存失敗" }

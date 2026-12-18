@@ -1,4 +1,6 @@
 import type { RuntimePlayerLiveParameterFrame } from "../../preload/live-parameter-bridge-contract";
+import type { StageFrame } from "../../shared/stage-frame";
+import { createResetStageViewTransform } from "../../runtimes/two-d/renderer/stage-view-transform";
 import type {
   RuntimePlayerEffectiveDynamicsTuningProfile
 } from "../../preload/dynamics-tuning-bridge-contract";
@@ -29,6 +31,7 @@ export type BrowserSourceStageRendererSetup =
     };
 
 export interface BrowserSourceStageRenderer {
+  setFrame(frame: StageFrame): void;
   setPayload(payload: RuntimeExportLoadedPayload): StaticStageRenderResult;
   setActiveVariantSelection(
     activeVariantSelection: RuntimePlayerActiveVariantSelectionState | null
@@ -72,6 +75,10 @@ export function createBrowserSourceStageRenderer(
 class BrowserSourceStageRendererAdapter implements BrowserSourceStageRenderer {
   constructor(private readonly renderer: StaticStageCanvasRenderer) {}
 
+  setFrame(frame: StageFrame): void {
+    this.renderer.setFrame(frame);
+  }
+
   setPayload(payload: RuntimeExportLoadedPayload): StaticStageRenderResult {
     return this.renderer.setPayload(payload);
   }
@@ -108,6 +115,9 @@ class BrowserSourceStageRendererAdapter implements BrowserSourceStageRenderer {
 
   clear(): void {
     this.renderer.clear();
+    this.renderer.setActiveVariantSelection(null);
+    this.renderer.setDynamicsTuning(null);
+    this.renderer.setViewTransform(createResetStageViewTransform(), { notify: false });
   }
 
   dispose(): void {

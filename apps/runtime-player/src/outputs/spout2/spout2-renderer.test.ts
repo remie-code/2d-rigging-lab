@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeExportLoadedPayload } from "../../preload/runtime-export-bridge-contract";
 import type { RuntimePlayerLiveParameterFrame } from "../../preload/live-parameter-bridge-contract";
 import { spout2FrameBytes, spout2Size } from "../../preload/spout2-contract";
+import { defaultStageFrame } from "../../shared/stage-frame";
 import { createSpout2Renderer } from "./spout2-renderer";
 
 const createStage = vi.hoisted(() => vi.fn());
@@ -10,7 +11,7 @@ vi.mock("../../runtimes/two-d/renderer/static-stage-canvas-renderer", () => ({
   createStaticStageCanvasRenderer: createStage
 }));
 
-function setup() {
+function setup(frame = defaultStageFrame) {
   let draw!: () => void;
   let value = 0;
   const stage = {
@@ -32,7 +33,7 @@ function setup() {
   });
   const gl = {
     RGBA: 6408, UNSIGNED_BYTE: 5121, NO_ERROR: 0,
-    drawingBufferWidth: 1080, drawingBufferHeight: 1920,
+    drawingBufferWidth: frame.pixelWidth, drawingBufferHeight: frame.pixelHeight,
     isContextLost: vi.fn(() => false), getError: () => 0,
     readPixels: vi.fn((_x, _y, _w, _h, _format, _type, pixels: Uint8Array) => {
       pixels[0] = value;
@@ -45,7 +46,7 @@ function setup() {
   const renderer = createSpout2Renderer(canvas, (generation, pixels) => {
     images.push([generation, pixels[0]!, pixels.byteLength]);
     return new Promise((resolve) => { finish.push(resolve); });
-  }, fail);
+  }, fail, frame);
   return { renderer, stage, draw, images, finish, gl, fail };
 }
 
@@ -55,6 +56,25 @@ const load = {
 
 describe("Spout2 offscreen readback", () => {
   beforeEach(() => { vi.clearAllMocks(); });
+
+  it("renders the wider logical frame into the selected pixel size and rejects a resized buffer", () => {
+    const frame = { ...defaultStageFrame, logicalWidth: 1620, pixelHeight: 1280 };
+    const h = setup(frame);
+    expect(createStage.mock.calls[0]![1]).toMatchObject({ frame, fixedCanvasSize: { width: 1080, height: 1280 } });
+    h.renderer.update({ generation: 1, frame, commands: [load] });
+    h.draw();
+    expect(h.images).toEqual([[1, 7, 1080 * 1280 * 4]]);
+    expect(h.gl.readPixels.mock.calls[0]?.slice(0, 6)).toEqual([0, 0, 1080, 1280, 6408, 5121]);
+    h.gl.drawingBufferHeight = 1920;
+    h.draw();
+    expect(h.fail.mock.calls[0]?.[0].message).toContain("size changed");
+    expect(h.gl.readPixels).toHaveBeenCalledOnce();
+  });
+
+  it("rejects invalid aspect before allocating the renderer", () => {
+    expect(() => setup({ ...defaultStageFrame, logicalWidth: 1620 })).toThrow(/Invalid/);
+    expect(createStage).not.toHaveBeenCalled();
+  });
 
   it("publishes a still model on the first scheduled render without a live source", () => {
     const h = setup();

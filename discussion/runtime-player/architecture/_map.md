@@ -10,13 +10,15 @@
 
 ## 2. Files
 
+[Phase 3 の決定事項](stage-phase3-decisions.md)で描く範囲、解像度、2Dと3Dを切り替える時の出力を整理。
+
 [Phase 2 の決定事項](stage-phase2-decisions.md)に登録と構図の保存単位、出力ごとの独立操作を記録。
 
 技術検証の対象と本人に判断をお願いする時期は [player-feasibility-scope.md](player-feasibility-scope.md) に記録した。
 
 | Path | Status | Content |
 |---|---|---|
-| [Player構成の比較（HTML）](player-comparison/index.html) | 変更前 b6f93390・Phase 2 実装・Phase 3 構想 | 全体図、内部の責務、操作、ファイル配置を左右で比較。[当初案との差とファイル一覧](player-comparison/_map.md) |
+| [Player構成の比較（HTML）](player-comparison/index.html) | 変更前 b6f93390・Phase 2 実装・Phase 3 実装 | 全体図、内部の責務、操作、ファイル配置を左右で比較。[比較の基準とファイル一覧](player-comparison/_map.md) |
 | [stage-and-runtime-boundaries.md](stage-and-runtime-boundaries.md) | 2026-12-18・構成方針合意、[独立検証の記録](../implementation/reviews/player-3d-feasibility/_map.md) | 一つのPlayerに一つのStage。3D単体と2DのSpout2送信を先に検証する理由、本人確認の粒度 |
 | [character-2d-3d-concept.md](character-2d-3d-concept.md) | 2026-12-18・棚卸し前の概念合意 | 同じキャラクターの2D・3D切替、OBS、身体表現、専用Exporterの境界。[両Playerの調査](../research/_map.md)と併読 |
 | [technology-stack-decision.md](technology-stack-decision.md) | Accepted baseline | Electron固定後のRuntime Player技術スタック、採用理由、app構成、非採用技術、未決事項 |

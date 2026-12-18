@@ -32,7 +32,7 @@ describe("RuntimePlayerWindowStateStore", () => {
               x: 0,
               y: 0
             },
-            coordinateSpace: "stage-viewport-px-v1"
+            coordinateSpace: "stage-frame-center-v2"
           }
         },
         stageEnvironment: {
@@ -66,7 +66,7 @@ describe("RuntimePlayerWindowStateStore", () => {
         transform: {
           zoomScale: 1.25,
           pan: { x: -32, y: 140 },
-          coordinateSpace: "stage-viewport-px-v1" as const
+          coordinateSpace: "stage-frame-center-v2" as const
         }
       },
       stageEnvironment: {
@@ -109,7 +109,7 @@ describe("RuntimePlayerWindowStateStore", () => {
         transform: {
           zoomScale: 1.25,
           pan: { x: -32, y: 140 },
-          coordinateSpace: "stage-viewport-px-v1"
+          coordinateSpace: "stage-frame-center-v2"
         }
       },
       stageEnvironment: {
@@ -156,7 +156,7 @@ describe("RuntimePlayerWindowStateStore", () => {
         transform: {
           zoomScale: 1.75,
           pan: { x: -24, y: 36 },
-          coordinateSpace: "stage-viewport-px-v1" as const
+          coordinateSpace: "stage-frame-center-v2" as const
         }
       },
       stageEnvironment: {
@@ -180,6 +180,28 @@ describe("RuntimePlayerWindowStateStore", () => {
       state: "loaded",
       warningMessages: []
     });
+  });
+
+  it("converts a legacy window view once and persists the frame-centred view on save", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "runtime-player-window-state-"));
+    const windowStateFilePath = path.join(root, "runtime-player.json");
+    const legacy = {
+      ...createEmptyRuntimePlayerWindowStateDocument("2026-06-23T02:00:00.000Z"),
+      stageView: { transform: {
+        coordinateSpace: "stage-viewport-px-v1", zoomScale: 1.25, pan: { x: 185, y: -320 }
+      } }
+    };
+    await writeFile(windowStateFilePath, JSON.stringify(legacy));
+    const store = new RuntimePlayerWindowStateStore({ windowStateFilePath });
+    const loaded = await store.getSnapshot();
+    expect(loaded.document.stageView.transform).toEqual({
+      coordinateSpace: "stage-frame-center-v2", zoomScale: 1.25, pan: { x: 320, y: -80 }
+    });
+    expect(await readFile(windowStateFilePath, "utf8")).toBe(JSON.stringify(legacy));
+    await store.saveDocument(loaded.document);
+    const reopened = new RuntimePlayerWindowStateStore({ windowStateFilePath });
+    expect((await reopened.getSnapshot()).document.stageView).toEqual(loaded.document.stageView);
+    expect(JSON.parse(await readFile(windowStateFilePath, "utf8")).stageView).toEqual(loaded.document.stageView);
   });
 
   it("falls back safely when the window state file contains corrupt JSON", async () => {
@@ -269,7 +291,7 @@ describe("RuntimePlayerWindowStateStore", () => {
           transform: {
             zoomScale: 1,
             pan: { x: 0, y: 0 },
-            coordinateSpace: "stage-viewport-px-v1"
+            coordinateSpace: "stage-frame-center-v2"
           }
         },
         stageEnvironment: {

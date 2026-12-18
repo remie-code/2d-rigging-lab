@@ -123,7 +123,7 @@ describe("Stage character lifecycle through Control and preview IPC", () => {
     expect(await next.restore()).toMatchObject({ result: "loaded" });
     expect(await next.payload()).toMatchObject({ summary: { packageId: "pkg_y" } });
     expect(await next.view()).toEqual(view(4));
-    expect((await next.read()).status).toEqual({ selectedModelId: yId, warningMessage: null });
+    expect((await next.read()).status).toMatchObject({ selectedModelId: yId, warningMessage: null });
     await next.quit();
     for (const [file, bytes] of originals) {
       expect(await readFile(file, "utf8")).toBe(bytes);
@@ -172,19 +172,19 @@ describe("Stage character lifecycle through Control and preview IPC", () => {
     expect(await a.select(id)).toEqual({ result: "loaded" });
     expect(await a.payload()).toMatchObject({ summary: { packageId: "pkg_x" } });
     const warning = { selectedModelId: id, warningMessage: expect.any(String) };
-    expect((await a.read()).status).toEqual(warning);
-    expect(a.controlSend).toHaveBeenCalledWith(characterBridgeChannels.statusChanged, warning);
+    expect((await a.read()).status).toMatchObject(warning);
+    expect(a.controlSend).toHaveBeenCalledWith(characterBridgeChannels.statusChanged, expect.objectContaining(warning));
     await a.adjust(view(2));
     expect(await b.select(id)).toEqual({ result: "loaded" });
-    expect((await b.read()).status).toEqual({ selectedModelId: id, warningMessage: null });
+    expect((await b.read()).status).toMatchObject({ selectedModelId: id, warningMessage: null });
     await b.adjust(view(3));
     await b.quit();
     expect((await createStageFramingStore(b.slot).read()).framing.get(id)).toEqual(view(3));
-    expect(await a.retry()).toEqual(warning);
+    expect(await a.retry()).toMatchObject(warning);
     expect(await readFile(file, "utf8")).toBe("{");
 
     await writeFile(file, previous);
-    expect(await a.retry()).toEqual({ selectedModelId: id, warningMessage: null });
+    expect(await a.retry()).toMatchObject({ selectedModelId: id, warningMessage: null });
     expect((await createStageFramingStore(a.slot).read()).framing.get(id)).toEqual(view(2));
     expect((await a.read()).list?.models).toHaveLength(1);
     await a.quit();
@@ -204,11 +204,11 @@ describe("Stage character lifecycle through Control and preview IPC", () => {
     await mkdir(blocked);
     expect(await stage.open(y)).toMatchObject({ result: "loaded" });
     expect(await stage.payload()).toMatchObject({ summary: { packageId: "pkg_y" } });
-    expect((await stage.read()).status).toEqual({ selectedModelId: null, warningMessage: expect.any(String) });
+    expect((await stage.read()).status).toMatchObject({ selectedModelId: null, warningMessage: expect.any(String) });
     await stage.adjust(view(3));
     await rmdir(blocked);
     const retry = await stage.retry();
-    expect(retry).toEqual({ selectedModelId: expect.any(String), warningMessage: null });
+    expect(retry).toMatchObject({ selectedModelId: expect.any(String), warningMessage: null });
     expect(retry.selectedModelId).not.toBe(xId);
     await stage.quit();
     const document = await createStageFramingStore(tracking).read();
@@ -229,9 +229,36 @@ describe("Stage character lifecycle through Control and preview IPC", () => {
     expect(await next.payload()).toBeNull();
     expect(next.previewSend).not.toHaveBeenCalledWith(runtimeExportBridgeChannels.loadedPayload, expect.anything());
     await writeStageExport(x, "pkg_x", 2);
-    expect(await next.retry()).toEqual({ selectedModelId: id, warningMessage: null });
+    expect(await next.retry()).toMatchObject({ selectedModelId: id, warningMessage: null });
     expect(await next.payload()).toMatchObject({ summary: { packageId: "pkg_x", packageRevision: 2 } });
     expect(await next.view()).toEqual(view(2));
+  });
+
+  it("retries the failed manual folder without reviving the previously saved character", async () => {
+    await writeStageExport(x);
+    await writeStageExport(y, "pkg_y");
+    const stage = await launchStage(root);
+    const xId = await stage.register(x, "X");
+    expect(await stage.select(xId)).toEqual({ result: "loaded" });
+    await stage.adjust(view(2));
+    await writeFile(path.join(y, "runtime-export.json"), "{");
+    stage.previewSend.mockClear();
+    expect(await stage.open(y)).toMatchObject({ result: "error" });
+    expect(await stage.retry()).toMatchObject({
+      displayedModelId: null, savedModelId: xId, errorMessage: expect.any(String)
+    });
+    expect(await stage.payload()).toBeNull();
+    expect(stage.previewSend).not.toHaveBeenCalledWith(runtimeExportBridgeChannels.loadedPayload, expect.anything());
+    expect((await createStageFramingStore(stage.slot).read()).selectedModelId).toBe(xId);
+    await writeStageExport(y, "pkg_y");
+    const recovered = await stage.retry();
+    expect(recovered).toMatchObject({ displayedModelId: expect.any(String), errorMessage: null });
+    expect(recovered.displayedModelId).not.toBe(xId);
+    expect(recovered.savedModelId).toBe(recovered.displayedModelId);
+    expect(await stage.payload()).toMatchObject({ summary: { packageId: "pkg_y" } });
+    expect(await stage.view()).toEqual(reset);
+    expect(await stage.select(xId)).toEqual({ result: "loaded" });
+    expect(await stage.view()).toEqual(view(2));
   });
 
   it("recovers a missing export without switching away from a later manual choice", async () => {
@@ -240,7 +267,7 @@ describe("Stage character lifecycle through Control and preview IPC", () => {
     const stage = await launchStage(root);
     expect(await stage.restore()).toMatchObject({ result: "error" });
     expect(await stage.payload()).toBeNull();
-    expect((await stage.read()).status).toEqual({ selectedModelId: null, warningMessage: expect.any(String) });
+    expect((await stage.read()).status).toMatchObject({ selectedModelId: null, warningMessage: expect.any(String) });
     expect(await stage.open(y)).toMatchObject({ result: "loaded" });
     const yId = (await stage.read()).status.selectedModelId;
     expect(yId).toEqual(expect.any(String));
@@ -252,7 +279,7 @@ describe("Stage character lifecycle through Control and preview IPC", () => {
     expect(await next.restore()).toMatchObject({ result: "loaded" });
     await writeStageExport(x);
     next.previewSend.mockClear();
-    expect(await next.retry()).toEqual({ selectedModelId: yId, warningMessage: null });
+    expect(await next.retry()).toMatchObject({ selectedModelId: yId, warningMessage: null });
     expect(await next.payload()).toMatchObject({ summary: { packageId: "pkg_y" } });
     expect(await next.view()).toEqual(view(3));
     expect(next.previewSend).not.toHaveBeenCalledWith(applyView, expect.anything());
@@ -281,7 +308,7 @@ describe("Stage character lifecycle through Control and preview IPC", () => {
     const next = await launchStage(root);
     expect(await next.restore()).toMatchObject({ result: "error" });
     await writeFile(files[kind], intact);
-    expect(await next.retry()).toEqual({ selectedModelId: expect.any(String), warningMessage: null });
+    expect(await next.retry()).toMatchObject({ selectedModelId: expect.any(String), warningMessage: null });
     expect(await next.payload()).toMatchObject({ summary: { packageId: "pkg_x" } });
     expect(await next.view()).toEqual(view(1.8));
     await next.quit();
@@ -315,7 +342,7 @@ describe("Stage character lifecycle through Control and preview IPC", () => {
       if (resetBeforeRetry) await stage.resetView();
       stage.previewSend.mockClear();
       await writeFile(file, intact);
-      expect(await stage.retry()).toEqual({ selectedModelId: id, warningMessage: null });
+      expect(await stage.retry()).toMatchObject({ selectedModelId: id, warningMessage: null });
       const expected = resetBeforeRetry ? reset : view(1.8);
       expect(await stage.view()).toEqual(expected);
       if (resetBeforeRetry) {
@@ -338,7 +365,7 @@ describe("Stage character lifecycle through Control and preview IPC", () => {
     const stage = await launchStage(root);
     expect(await stage.restore()).toMatchObject({ result: "error" });
     await writeFile(files.window, intact);
-    expect(await stage.retry()).toEqual({ selectedModelId: null, warningMessage: null });
+    expect(await stage.retry()).toMatchObject({ selectedModelId: null, warningMessage: null });
     expect(await stage.payload()).toBeNull();
     await stage.quit();
     await expectWindowRestored();
@@ -384,7 +411,7 @@ describe("Stage character lifecycle through Control and preview IPC", () => {
       expect(await readFile(copiedWindow, "utf8")).toBe(originalWindow);
     }
     const next = await launchStage(root);
-    expect(await next.retry()).toEqual({ selectedModelId: expect.any(String), warningMessage: null });
+    expect(await next.retry()).toMatchObject({ selectedModelId: expect.any(String), warningMessage: null });
     expect(await next.payload()).toMatchObject({ summary: { packageId: "pkg_x" } });
     expect(await next.view()).toEqual(view(1.8));
     await next.quit();

@@ -7,6 +7,7 @@ import {
 import type { AddressInfo, Socket } from "node:net";
 
 import type { RuntimePlayerLiveParameterFrame } from "../../preload/live-parameter-bridge-contract";
+import { runtimePlayerBrowserSourceProtocolVersion } from "../../preload/browser-source-transport-contract";
 import type { RuntimeExportLoadedPayload } from "../../preload/runtime-export-bridge-contract";
 import type {
   RuntimePlayerActiveVariantSelectionState
@@ -41,6 +42,7 @@ import {
 import { readBrowserSourceClientMessage } from "./browser-source-client-message";
 import { createBrowserSourceToken, isBrowserSourceTokenMatch } from "./browser-source-token";
 import {
+  createBrowserSourceWebSocketPath,
   runtimePlayerBrowserSourceBindAddress,
   runtimePlayerBrowserSourceDefaultPort,
   runtimePlayerBrowserSourceTokenQueryKey
@@ -262,10 +264,7 @@ export class RuntimePlayerBrowserSourceServer {
     this.#session.clearLatestFrame();
   }
 
-  publishStageDisplayState(input: {
-    readonly stageWindow: RuntimePlayerBrowserSourceStageDisplayState["stageWindow"];
-    readonly stageView: RuntimePlayerBrowserSourceStageDisplayState["stageView"];
-  }, options: {
+  publishStageDisplayState(input: Omit<RuntimePlayerBrowserSourceStageDisplayState, "updatedAtIso">, options: {
     readonly notify?: "immediate" | "sampled";
   } = {}): void {
     this.#session.publishStageDisplayState(input, options);
@@ -393,7 +392,7 @@ export class RuntimePlayerBrowserSourceServer {
         encodeURIComponent(this.#token)
       }`;
       sendHtml(response, 200, createBrowserSourceStageShellHtml({
-        webSocketPath: `/ws${tokenQuery}`,
+        webSocketPath: createBrowserSourceWebSocketPath(this.#token),
         runtimeExportStatusPath: `/runtime-export/status${tokenQuery}`,
         runtimeExportPayloadPath: `/runtime-export/payload${tokenQuery}`,
         clientDiagnosticsPath: `${CLIENT_DIAGNOSTICS_PATH}${tokenQuery}`,
@@ -556,6 +555,19 @@ export class RuntimePlayerBrowserSourceServer {
         statusCode: 400,
         statusLabel: "Bad Request",
         reason: "missing-websocket-key"
+      });
+      rejectUpgrade(socket, 400, "Bad Request");
+      return;
+    }
+
+    // An OBS page can outlive a Player upgrade. A v1 renderer cannot apply
+    // frame-centred views and must not count towards preview suspension.
+    const versions = url.searchParams.getAll("v");
+    if (versions.length !== 1 || versions[0] !== String(runtimePlayerBrowserSourceProtocolVersion)) {
+      this.#session.markWsUpgradeRejected({
+        statusCode: 400,
+        statusLabel: "Bad Request",
+        reason: "unsupported-protocol"
       });
       rejectUpgrade(socket, 400, "Bad Request");
       return;

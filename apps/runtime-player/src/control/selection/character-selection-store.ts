@@ -1,7 +1,7 @@
 import { createStore } from "zustand/vanilla";
 
 import type {
-  CharacterApi, CharacterList, CharacterSelectionStatus
+  CharacterApi, CharacterList, CharacterSelectionStatus, ModelKind
 } from "../../preload/character-bridge-contract";
 
 type Action = "register" | "select" | "retry";
@@ -10,11 +10,12 @@ type Feedback = { action: Action; message: string; error: boolean };
 export type SelectionState = {
   list: CharacterList | null;
   status: CharacterSelectionStatus | null;
-  // null follows the saved selection. An empty ID opens the corresponding registration field.
+  // null follows the Stage. An empty ID opens the corresponding registration field.
   characterId: string | null;
   modelId: string | null;
   characterName: string;
   modelName: string;
+  kind: ModelKind;
   refreshing: boolean;
   readFailed: boolean;
   pending: Action | null;
@@ -23,21 +24,26 @@ export type SelectionState = {
 
 export function selectionChoices(state: SelectionState) {
   const { list, status } = state;
-  const selected = list?.models.find(model => model.modelId === status?.selectedModelId);
+  const selectedId = status?.displayedModelId ?? status?.requestedModelId ?? status?.selectedModelId;
+  const selected = list?.models.find(model => model.modelId === selectedId);
   const owner = list?.characters.find(character => character.characterId === selected?.characterId);
   const characterId = state.characterId ?? selected?.characterId ?? list?.characters[0]?.characterId ?? "";
   const models = list?.models.filter(model => model.characterId === characterId) ?? [];
   const modelId = state.modelId ?? (characterId === selected?.characterId ? selected.modelId : models[0]?.modelId ?? "");
-  const registration = characterId
-    ? { characterId, modelName: state.modelName.trim() }
-    : { characterName: state.characterName.trim(), modelName: state.modelName.trim() };
-  return { selected, owner, characterId, models, modelId, registration };
+  const registration = {
+    ...(characterId ? { characterId } : { characterName: state.characterName.trim() }),
+    modelName: state.modelName.trim(),
+    ...(state.kind === "3d" ? { kind: state.kind } : {})
+  };
+  const unsupported = status?.supports3d === false &&
+    models.some(model => model.modelId === modelId && model.kind === "3d");
+  return { selected, owner, characterId, models, modelId, registration, unsupported };
 }
 
 export function createCharacterSelectionStore(api: CharacterApi) {
   const store = createStore<SelectionState>(() => ({
     list: null, status: null, characterId: null, modelId: null,
-    characterName: "", modelName: "", refreshing: false, readFailed: false,
+    characterName: "", modelName: "", kind: "2d", refreshing: false, readFailed: false,
     pending: null, feedback: null
   }));
   const { getState, setState } = store;
@@ -76,8 +82,9 @@ export function createCharacterSelectionStore(api: CharacterApi) {
 
   async function run(action: Action) {
     const state = getState();
-    if (state.pending || state.refreshing) return;
-    const { modelId, registration } = selectionChoices(state);
+    if (state.pending || state.refreshing || state.status?.loading) return;
+    const { modelId, registration, unsupported } = selectionChoices(state);
+    if (action === "select" && unsupported) return;
     setState({ pending: action, feedback: null });
     function report(message: string, error = true) {
       setState({ feedback: { action, message, error } });
@@ -91,7 +98,9 @@ export function createCharacterSelectionStore(api: CharacterApi) {
         const model = getState().list?.models.find(item => item.modelId === response.modelId);
         if (!model) return;
         setState({ characterId: model.characterId, modelId: model.modelId, characterName: "", modelName: "" });
-        report("This export is in the shared list. Choose Show on Stage to use it here.", false);
+        report(model.kind === "3d" && getState().status?.supports3d === false
+          ? "Registered. Show this model on the Tracking Host."
+          : "This export is in the shared list. Choose Show on Stage to use it here.", false);
       } else if (action === "select") {
         const response = await api.select(modelId);
         if (response.result === "error") report(response.message);

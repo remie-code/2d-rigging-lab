@@ -45,10 +45,12 @@ export function BrowserSourceOutputPanel({
       <StatusRow label="Bind Address" value={formatBindAddress(status)} />
       <StatusRow label="Port" value={formatBrowserSourcePort(status)} />
       <StatusRow label="URL Token" value={formatUrlToken(status)} />
-      <StatusRow
-        label="Recommended OBS Size"
-        value={formatRecommendedObsSize(status)}
-      />
+      {status?.state === "running" && (
+        <StatusRow
+          label="Recommended OBS Size"
+          value={`${status.stageDisplayState.frame.pixelWidth} x ${status.stageDisplayState.frame.pixelHeight}`}
+        />
+      )}
       <StatusRow label="Clients" value={formatConnectedClients(status)} />
       <StatusRow
         label="Local Preview"
@@ -124,7 +126,7 @@ export function BrowserSourceOutputPanel({
         </p>
         <ul className="mt-2 grid gap-1">
           <li>Add a Browser Source and paste the URL.</li>
-          <li>Set width, height, and FPS for the stage.</li>
+          <li>Use the recommended width and height. Other aspect ratios add transparent padding.</li>
           <li>Keep transparent background/custom CSS behavior enabled.</li>
           <li>Leave shutdown and refresh lifecycle options off while testing.</li>
         </ul>
@@ -184,21 +186,6 @@ function formatUrlToken(status: RuntimePlayerBrowserSourceStatus | null): string
   }
 
   return status.browserSourceUrl === null ? "URL unavailable" : "Included in URL";
-}
-
-function formatRecommendedObsSize(
-  status: RuntimePlayerBrowserSourceStatus | null
-): string {
-  if (status === null) {
-    return "Checking";
-  }
-
-  const bounds = status.stageDisplayState.stageWindow.bounds;
-  if (bounds === null) {
-    return "Stage Window size unavailable";
-  }
-
-  return `${bounds.width} x ${bounds.height}`;
 }
 
 function formatConnectedClients(
@@ -273,6 +260,9 @@ function formatWsRequest(
   }
 
   const diagnostics = status.requestDiagnostics;
+  if (diagnostics.lastWsUpgradeRejected?.reason === "unsupported-protocol") {
+    return "Incompatible client. Refresh the Browser Source in OBS to load the current Player.";
+  }
   if (
     status.connectedClientCount > 0 &&
     diagnostics.lastWsConnectedAtIso !== null

@@ -1,0 +1,5 @@
+{
+  "name": "RiggingLab.Stage3D.Exporter",
+  "references": ["RiggingLab.Stage3D.Format"],
+  "includePlatforms": ["Editor"]
+}

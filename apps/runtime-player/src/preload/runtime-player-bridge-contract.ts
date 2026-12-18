@@ -106,7 +106,7 @@ export type RuntimePlayerStageViewStatus = RuntimePlayerStageViewStatusReport & 
 };
 
 export const runtimePlayerStageViewCoordinateSpace =
-  "stage-viewport-px-v1" as const;
+  "stage-frame-center-v2" as const;
 
 export type RuntimePlayerStageViewTransform = {
   readonly zoomScale: number;

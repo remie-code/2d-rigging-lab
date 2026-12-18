@@ -1,3 +1,4 @@
+import { defaultStageFrame } from "../shared/stage-frame";
 import {
   Children,
   createElement,
@@ -92,7 +93,7 @@ describe("StagePage Browser Source output", () => {
     expect(markup).toContain("49200");
     expect(markup).toContain("Included in URL");
     expect(markup).toContain("Recommended OBS Size");
-    expect(markup).toContain("1280 x 720");
+    expect(markup).toContain("1080 x 1920");
     expect(markup).toContain("1 connected client");
     expect(markup).toContain("Local Preview");
     expect(markup).toContain(
@@ -118,6 +119,26 @@ describe("StagePage Browser Source output", () => {
     expect(markup).toContain("59.8 fps");
     expect(markup).not.toContain(">Source FPS<");
     expect(markup).toContain("OBS Browser Source setup");
+  });
+
+  it("recommends the actual output pixels when preview is closed and tells stale clients to refresh OBS", () => {
+    const status = createBrowserSourceStatus();
+    const markup = renderStagePage({
+      ...status,
+      stageDisplayState: {
+        ...status.stageDisplayState, stageWindow: { bounds: null },
+        frame: { logicalWidth: 1620, logicalHeight: 1920, pixelWidth: 1080, pixelHeight: 1280 }
+      },
+      requestDiagnostics: {
+        ...status.requestDiagnostics,
+        lastWsUpgradeRejected: {
+          reason: "unsupported-protocol", statusCode: 400, statusLabel: "Bad Request",
+          rejectedAtIso: "2026-06-23T01:01:02.000Z"
+        }
+      }
+    });
+    expect(markup).toContain("1080 x 1280");
+    expect(markup).toMatch(/Refresh[^<]+OBS/);
   });
 
   it("renders server error and no-client states distinctly", () => {
@@ -326,6 +347,7 @@ function createBrowserSourceStatus(
     },
     latestFrame: null,
     stageDisplayState: {
+      frame: defaultStageFrame,
       stageWindow: {
         bounds: {
           x: 10,

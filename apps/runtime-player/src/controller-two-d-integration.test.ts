@@ -1,3 +1,4 @@
+import { createStageFrameGl } from "./runtimes/two-d/renderer/stage-frame-gl.fixture";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -101,7 +102,8 @@ function setup(role: "trackingHost" | "autonomousHost") {
     },
     cancelAnimationFrame: (id: number) => callbacks.delete(id)
   });
-  const canvas = { addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as HTMLCanvasElement;
+  const gl = createStageFrameGl();
+  const canvas = { getContext: () => gl, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as HTMLCanvasElement;
   const renderer = createStaticStageCanvasRenderer(canvas, { fixedCanvasSize: { width: 64, height: 64 } });
   const userDataPath = join(tmpdir(), "controller-two-d-" + randomUUID());
   const closed = { isDestroyed: () => true };
