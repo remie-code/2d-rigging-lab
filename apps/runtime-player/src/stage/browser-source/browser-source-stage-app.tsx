@@ -70,6 +70,7 @@ export function BrowserSourceStageSurface({
         ref={canvasRef}
         aria-hidden="true"
         className="browser-source-stage-canvas"
+        style={{ visibility: renderStatus === "rendering" ? "visible" : "hidden" }}
       />
     </main>
   );

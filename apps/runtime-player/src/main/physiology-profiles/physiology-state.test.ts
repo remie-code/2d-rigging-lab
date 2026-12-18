@@ -94,7 +94,7 @@ describe("RuntimePlayerPhysiologyState", () => {
     );
   });
 
-  it("treats a schema-version reject as stale and keeps universal defaults", () => {
+  it("protects rejected schema versions but only marks a partially restored profile stale", () => {
     const state = new RuntimePlayerPhysiologyState();
     const payload = createPayload();
     const identity = createPhysiologyRuntimeExportIdentity(payload);
@@ -108,8 +108,14 @@ describe("RuntimePlayerPhysiologyState", () => {
 
     const status = state.setRuntimeExportPayload(payload, loadResult);
 
-    expect(status.profileStatus.kind).toBe("stale");
+    expect(status.profileStatus.kind).toBe("load-warning");
     expect(state.getPhysiologyConfig().gaze).toEqual(DEFAULT_GAZE_BASELINE);
+    const restored = state.setRuntimeExportPayload(payload, {
+      ...loadResult, state: "loaded", warningMessages: ["Ignored unknown field."],
+      profile: createProfileDocument(identity.fingerprint, { gaze: { cameraFocus: .9 } })
+    });
+    expect(restored.profileStatus.kind).toBe("stale");
+    expect(restored.sections.find(section => section.section === "gaze")?.tones.cameraFocus).toBe(.9);
   });
 
   it("resets a section back to the universal default", () => {

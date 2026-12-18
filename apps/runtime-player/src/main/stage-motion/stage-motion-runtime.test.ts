@@ -4,11 +4,12 @@ import type { TrackingFrame } from "../../preload/input-tracking-frame-contract"
 import type {
   RuntimePlayerStageViewTransform
 } from "../../preload/runtime-player-bridge-contract";
-import type { InputProfile } from "../input-profiles/input-profile-document";
+import type { InputProfile } from "../controllers/tracking/input-profiles/input-profile-document";
 import type {
   RuntimePlayerStageMotionSettings
 } from "../../preload/runtime-player-bridge-contract";
 import { runtimePlayerDefaultStageMotionSettings } from "../window-state/window-state-stage-motion-settings";
+import { parseRuntimePlayerStageViewTransform } from "../window-state/window-state-document";
 import { RuntimePlayerStageMotionRuntime } from "./stage-motion-runtime";
 import {
   deriveStagePresenceStageMotionSettings,
@@ -16,6 +17,27 @@ import {
 } from "../presence/stage-presence-drive";
 
 describe("RuntimePlayerStageMotionRuntime", () => {
+  it.each([false, true])("switches just lateral history in place with horizontal invert=%s", invert => {
+    const runtime = new RuntimePlayerStageMotionRuntime();
+    const settings = {
+      ...runtimePlayerDefaultStageMotionSettings, enabled: true,
+      horizontal: { ...runtimePlayerDefaultStageMotionSettings.horizontal, invert }
+    };
+    const baseTransform = createTransform({ zoomScale: 2, pan: { x: 10, y: -5 } });
+    const update = (mirror: boolean, x: number, z: number) => runtime.update({
+      baseTransform, settings, mirror, inputProfile: createInputProfile(), sessionNeutral: null,
+      trackingFrame: createTrackingFrame({ x, z })
+    }).browserSourceTransform;
+    const initial = update(true, 0.5, 0.5);
+    // Same timestamp, different depth. The existing depth filter must not jump.
+    const switched = update(false, 0.5, 1);
+    expect(switched.zoomScale).toBe(initial.zoomScale);
+    expect(switched.pan.y).toBe(initial.pan.y);
+    expect(switched.pan.x - initial.pan.x).toBeCloseTo(invert ? 80 : -80);
+    expect(update(true, -1, -1)).toEqual(initial);
+    expect(baseTransform.pan).toEqual({ x: 10, y: -5 });
+  });
+
   it.each([false, true])("composes speech Stage Y and scale with Presence enabled=%s", (enabled) => {
     const runtime = new RuntimePlayerStageMotionRuntime();
     const settings = deriveStagePresenceStageMotionSettings({ enabled, strength: 1 });
@@ -33,16 +55,51 @@ describe("RuntimePlayerStageMotionRuntime", () => {
     const offset = frame(40, 2, -65);
     expect(offset.browserSourceTransform).toEqual(createTransform({
       zoomScale: 2 * (enabled ? 1.15 : 1),
-      pan: { x: enabled ? 215 : 15, y: -25 }
+      pan: { x: expect.closeTo(enabled ? 377 : 15, 9), y: expect.closeTo(enabled ? 263 : -25, 9) }
     }));
     expect(offset.nativeDisplayTransform).toEqual(offset.browserSourceTransform);
-    expect(frame(-20, 0.75, -65).browserSourceTransform.pan.y).toBe(-85);
+    expect(frame(-20, 0.75, -65).browserSourceTransform.pan.y).toBeCloseTo(enabled ? 23 : -85, 9);
     const depthOnly = frame(-20, 0.75, 0, 0.948);
     expect(depthOnly.browserSourceTransform.zoomScale).toBeCloseTo(0.75 * (enabled ? 1.15 : 1) * 0.948);
     expect(depthOnly.nativeDisplayTransform).toEqual(depthOnly.browserSourceTransform);
     const restored = frame(-20, 0.75, 0);
-    expect(restored.browserSourceTransform.pan.y).toBe(-20);
+    expect(restored.browserSourceTransform.pan.y).toBeCloseTo(enabled ? 88 : -20, 9);
     expect(restored.nativeDisplayTransform).toEqual(enabled ? restored.browserSourceTransform : null);
+  });
+
+  it("keeps the old Spout2 point across moving speech and smoothed posture samples without changing the saved view", () => {
+    const baseTransform = parseRuntimePlayerStageViewTransform({
+      coordinateSpace: "stage-viewport-px-v1", zoomScale: 1.25, pan: { x: 185, y: -320 }
+    })!;
+    const runtime = new RuntimePlayerStageMotionRuntime();
+    const settings = deriveStagePresenceStageMotionSettings({ enabled: true, strength: 1 });
+    // Arbitrary model point after the original 1080 x 1920 fit, relative to top left.
+    const oldPoint = { x: 660, y: 480 };
+    let lateral = 0;
+    let depth = 0;
+    for (const [i, signed] of [1, -1, 0, 0.5].entries()) {
+      const speechStageScale = 1 - i * 0.026;
+      const stageYOffsetPx = i * -13;
+      const { browserSourceTransform: view, nativeDisplayTransform } = runtime.update({
+        baseTransform, settings: runtimePlayerDefaultStageMotionSettings,
+        trackingFrame: null, inputProfile: null, sessionNeutral: null,
+        drive: {
+          settings, horizontalInput: signed, depthInput: signed, timestampMs: i * 32,
+          speechStageScale, stageYOffsetPx
+        }
+      });
+      const amount = i === 0 ? 1 : 1 - Math.exp(-settings.reaction * 0.032);
+      lateral += (signed * settings.horizontal.strengthPx - lateral) * amount;
+      depth += (signed * settings.scale.strength - depth) * amount;
+      const oldZoom = 1.25 * (1 + depth) * speechStageScale;
+      expect(view.zoomScale).toBeCloseTo(oldZoom, 10);
+      expect(540 + view.pan.x + (oldPoint.x - 540) * view.zoomScale)
+        .toBeCloseTo(oldPoint.x * oldZoom + 185 + lateral, 9);
+      expect(960 + view.pan.y + (oldPoint.y - 960) * view.zoomScale)
+        .toBeCloseTo(oldPoint.y * oldZoom - 320 + stageYOffsetPx, 9);
+      expect(nativeDisplayTransform).toEqual(view);
+      expect(baseTransform).toEqual(createTransform({ zoomScale: 1.25, pan: { x: 320, y: -80 } }));
+    }
   });
 
   it("composes base Stage transform with calibrated horizontal and near depth input", () => {
@@ -67,10 +124,10 @@ describe("RuntimePlayerStageMotionRuntime", () => {
     expect(result.browserSourceTransform).toEqual({
       zoomScale: 2.06,
       pan: {
-        x: 50,
-        y: -5
+        x: expect.closeTo(82.4, 9),
+        y: expect.closeTo(52.6, 9)
       },
-      coordinateSpace: "stage-viewport-px-v1"
+      coordinateSpace: "stage-frame-center-v2"
     });
     expect(result.nativeDisplayTransform).toEqual(
       result.browserSourceTransform
@@ -127,8 +184,11 @@ describe("RuntimePlayerStageMotionRuntime", () => {
     // (0.15) ⇒ zoomScale ×1.15. Derived from settings so it tracks the §12 gain map.
     expect(result.browserSourceTransform).toEqual({
       zoomScale: 1 + settings.scale.strength,
-      pan: { x: 10 + settings.horizontal.strengthPx, y: -5 },
-      coordinateSpace: "stage-viewport-px-v1"
+      pan: {
+        x: expect.closeTo(10 + settings.horizontal.strengthPx + 540 * settings.scale.strength, 9),
+        y: expect.closeTo(-5 + 960 * settings.scale.strength, 9)
+      },
+      coordinateSpace: "stage-frame-center-v2"
     });
     expect(result.nativeDisplayTransform).toEqual(result.browserSourceTransform);
     // Only the sanitized composed transform crosses — no raw signal / seed leaks.
@@ -275,7 +335,7 @@ function createTransform(input: {
   return {
     zoomScale: input.zoomScale,
     pan: input.pan,
-    coordinateSpace: "stage-viewport-px-v1"
+    coordinateSpace: "stage-frame-center-v2"
   };
 }
 

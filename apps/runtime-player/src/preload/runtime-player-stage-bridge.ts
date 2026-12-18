@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+import type { StageFrame } from "../shared/stage-frame";
 
 import { dynamicsTuningBridgeChannels } from "./dynamics-tuning-bridge-channels";
 import { liveParameterBridgeChannels } from "./live-parameter-bridge-channels";
@@ -74,6 +75,12 @@ export function installRuntimePlayerStageBridge(): void {
         subscribeToVoidEvent(liveParameterBridgeChannels.cleared, callback)
     },
     stageView: {
+      getFrame: () => ipcRenderer.invoke(stageViewBridgeChannels.getFrame),
+      onFrameChanged: (callback) => {
+        const receive = (_event: IpcRendererEvent, frame: StageFrame) => callback(frame);
+        ipcRenderer.on(stageViewBridgeChannels.frameChanged, receive);
+        return () => { ipcRenderer.removeListener(stageViewBridgeChannels.frameChanged, receive); };
+      },
       getViewTransform: () =>
         ipcRenderer.invoke(stageViewBridgeChannels.getViewTransform),
       getArrangeState: () =>

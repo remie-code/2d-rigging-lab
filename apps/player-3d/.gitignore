@@ -1,0 +1,16 @@
+/local/
+/Unity/[Ll]ibrary/
+/Unity/[Tt]emp/
+/Unity/[Oo]bj/
+/Unity/[Ll]ogs/
+/Unity/[Uu]ser[Ss]ettings/
+/Unity/[Bb]uild*/
+/Unity/.vs/
+/Unity/*.sln
+/Unity/*.csproj
+/Unity/*.log
+/Unity/MemoryCaptures/
+/Unity/Recordings/
+*.bundle
+*.stage3d.json
+__pycache__/

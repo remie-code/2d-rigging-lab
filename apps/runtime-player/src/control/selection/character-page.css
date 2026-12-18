@@ -1,0 +1,36 @@
+.character-roster { min-width:0; overflow-wrap:anywhere; }
+.roster-person { border-bottom:1px solid var(--player-line); }
+.roster-person:first-child { border-top:1px solid var(--player-line); }
+.roster-heading,.roster-outfit,.roster-heading > button:first-child,.roster-active,.roster-actions,.roster-feedback { display:flex; align-items:center; gap:12px; }
+.roster-heading { min-height:78px; gap:4px; }
+.roster-heading > button:first-child { flex:1; min-width:0; padding:10px 4px; text-align:left; gap:16px; }
+.roster-heading > [aria-expanded=false] > svg { transform:rotate(-90deg); }
+.roster-heading > button:first-child:hover { color:var(--player-mint); }
+.roster-heading .character-avatar { width:54px; height:54px; font-size:22px; }
+.roster-heading strong { font-size:22px; }
+.roster-heading strong,.roster-outfit > span:first-of-type { min-width:0; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
+.roster-person small { flex:none; padding-inline:6px; border:1px solid currentColor; border-radius:5px; color:var(--player-muted); }
+.roster-outfits { margin:0 0 12px 69px; padding-left:25px; border-left:1px solid var(--player-line); }
+.roster-outfit { position:relative; min-height:50px; border-bottom:1px solid var(--player-line); }
+.roster-outfit::before { content:""; position:absolute; left:-26px; width:18px; border-bottom:1px solid var(--player-line); }
+.roster-outfit > span:first-of-type { flex:1; font-size:17px; }
+.roster-outfit > :nth-child(n+3) { flex:none; }
+.roster-active,.roster-add { color:var(--player-mint); }
+.roster-add { margin-top:8px; }
+.roster-feedback { color:var(--player-warning); justify-content:space-between; padding-block:10px; }
+.roster-feedback button { flex:none; }
+.roster-dialog { position:fixed; z-index:51; inset:0; margin:auto; display:flex; flex-direction:column; gap:16px; padding:24px; width:min(500px,94vw); height:fit-content; max-height:90vh; overflow:auto; overflow-wrap:anywhere; background:var(--player-panel); border:1px solid var(--player-line); border-radius:12px; box-shadow:0 18px 54px #0008; }
+.roster-dialog > * { flex:none; min-width:0; }
+.roster-close { position:absolute; top:12px; right:12px; width:36px; height:36px; display:grid; place-items:center; }
+.roster-dialog h2 { font-size:21px; font-weight:700; padding-right:30px; }
+.roster-dialog h3 { font-size:18px; font-weight:600; }
+.roster-caption,.roster-export { color:var(--player-muted); user-select:text; }
+.roster-menu,.roster-dialog form { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
+.roster-dialog [role=alert],.roster-danger { color:var(--player-error); }
+.roster-dialog fieldset { min-width:0; }
+.roster-dialog fieldset label { display:inline-flex; align-items:center; min-height:34px; gap:6px; margin-right:18px; }
+.roster-dialog input { accent-color:var(--player-mint); }
+.roster-dialog input[type=text] { display:block; width:100%; min-height:38px; background:var(--player-bg); color:var(--player-text); border:1px solid var(--player-line); margin-top:6px; padding:5px 8px; border-radius:6px; }
+.roster-dialog fieldset button { max-width:100%; margin:6px 6px 0 0; }
+.roster-dialog [aria-pressed=true] { color:var(--player-mint); background:var(--player-selected); border-color:var(--player-mint); }
+.roster-actions { justify-content:flex-end; }

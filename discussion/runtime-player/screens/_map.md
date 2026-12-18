@@ -4,6 +4,8 @@
 
 ## Files
 
+[Phase 5 の画面案](player-stage-phase5/_map.md)と[合意事項](../architecture/stage-phase5-decisions.md)。旧画面の記録は下表に残す。
+
 | Path | Status | Content |
 |---|---|---|
 | [initial-runtime-player-screen.md](initial-runtime-player-screen.md) | Updated / Wave6 current UX facts | Runtime Export未ロードでもInput Source接続できる現行画面体験、Control/Stage分離、Loaded/Live状態、Wave6 Body Follow v0 |

@@ -1,19 +1,17 @@
 import { describe, expect, it } from "vitest";
 
 import { runtimePlayerMappingSlotIds } from "../../../preload/model-mapping-bridge-contract";
-import {
-  semanticSlotDefinitions,
-  type SemanticSlotSourceKind
-} from "../../live-mapping/semantic-slot-definitions";
+import type { SemanticSlotSourceKind } from "../../controllers/semantic-slot-sources";
+import { semanticSlotDefinitions } from "../../models/two-d/mapping/semantic-slot-definitions";
 import type { RuntimePlayerMappingSlot } from "../../../preload/model-mapping-bridge-contract";
-import { validateControlChannelIntentSpeechStream } from "../channel-intent-validation";
-import { semanticSlotNormalizedRange } from "../semantic-slot-normalized-range";
+import { validateControlChannelIntentSpeechStream } from "../../controllers/autonomous/control-channel/channel-intent-validation";
+import { semanticSlotNormalizedRange } from "../../controllers/autonomous/control-channel/semantic-slot-normalized-range";
 import {
   createControlChannelAcceptedResponse,
   createControlChannelRejectedResponse,
   createControlChannelServerHello,
   parseControlChannelRequestEnvelope
-} from "../channel-protocol-messages";
+} from "../../controllers/autonomous/control-channel/channel-protocol-messages";
 import {
   runtimePlayerControlChannelProtocolVersion,
   runtimePlayerControlChannelRejectionCodes,

@@ -40,6 +40,25 @@ function event(head, at, patch) {
   return { name: "A", width: 1080, height: 1920, head, tail: head, at, connection: 1, ...patch };
 }
 
+test("readback measures every frame without image IPC or sender activity", () => {
+  const cpu = { at: 0, main: { user: 0, system: 0 }, processes: [] };
+  const leg = {
+    mode: "readback", channels: [], elapsed: 8000, begin: cpu, end: { ...cpu, at: 6000 },
+    frames: [1999, 2000, 2020].map((time, i) => ({ time, rendered: time + 1, stageMs: 1, readMs: 3 + i }))
+  };
+  const result = summarizeLeg(leg, plan);
+  assert.equal(result.rendered, 2);
+  assert.equal(result.readMs.mean, 4.5);
+  assert.equal(result.enqueueMs, null);
+  assert.equal(result.ipcRoundTripMs, null);
+  assert.deepEqual(result.channels, []);
+  for (const patch of [{ readMs: undefined }, { queuedAt: 1 }, { ipcBusy: true }, { returnedAt: 3 }]) {
+    const frames = [{ ...leg.frames[1], ...patch }];
+    assert.throws(() => summarizeLeg({ ...leg, frames }, plan), /Readback/);
+  }
+  assert.throws(() => summarizeLeg({ ...leg, channels: [{}] }, plan), /Readback/);
+});
+
 test("exclude warm-up and separate gaps, duplicates, corrupt markers and out-of-order events", () => {
   const channel = {
     name: "A", paused: [],

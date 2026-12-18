@@ -7,7 +7,7 @@ import {
   DEFAULT_HEAD_BASELINE,
   DEFAULT_POSTURE_BASELINE
 } from "../physiology";
-import { RUNTIME_PLAYER_SPEECH_DIP_FLOOR } from "../control-channel/speech-timeline-state";
+import { RUNTIME_PLAYER_SPEECH_DIP_FLOOR } from "../controllers/autonomous/control-channel/speech-timeline-state";
 import {
   ARTICULATION_FLOOR_CRISP,
   ARTICULATION_FLOOR_DEFAULT,

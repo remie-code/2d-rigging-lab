@@ -1,0 +1,116 @@
+.settings-shell {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  min-height: 0;
+}
+.settings-sidebar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 144px minmax(0, 1fr) 74px;
+  min-height: 0;
+  background: var(--player-panel);
+  padding-inline: 16px;
+}
+.settings-identity {
+  display: flex;
+  border-bottom: 1px solid var(--player-line);
+  min-width: 0;
+}
+.settings-sidebar nav {
+  display: flex;
+  flex-direction: column;
+  margin-inline: -8px;
+  gap: 6px;
+  padding-block: 14px;
+  overflow: auto;
+}
+.settings-sidebar nav button, .settings-sidebar .player-show-stage {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding-inline: 16px;
+  min-height: 44px;
+  border-radius: 8px;
+  font-size: 18px;
+  font-weight: 500;
+}
+.settings-sidebar nav button:not([aria-current]):hover { background: #ffffff0e; }
+.settings-sidebar nav [aria-current="page"] { background: var(--player-selected); color: var(--player-mint); }
+.settings-sidebar .player-show-stage {
+  border-top: 1px solid var(--player-line);
+  border-radius: 0;
+  height: 100%;
+  padding-inline: 8px;
+}
+.settings-sidebar .player-show-stage svg:last-child { margin-left: auto; }
+.settings-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  gap: 12px;
+}
+.settings-page > header, .settings-page > footer, .settings-actions, .settings-row, .settings-save {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.settings-page > header, .settings-page > footer { flex: none; }
+.settings-page > header, .settings-row { justify-content: space-between; }
+.settings-page > header h1 { font-size: 28px; font-weight: 700; line-height: 1.45; }
+.settings-page > footer, .settings-actions { justify-content: flex-end; flex-wrap: wrap; }
+.settings-page > footer { color: var(--player-muted); min-height: 28px; }
+.settings-row { min-height: 48px; border-bottom: 1px solid var(--player-line); padding-block: 6px; }
+.settings-row > * { min-width: 0; }
+.settings-note { color: var(--player-muted); font-size: 14px; overflow-wrap: anywhere; }
+.settings-section + .settings-section { margin-top: 20px; }
+.settings-section > h2 { font-size: 20px; line-height: 1.5; font-weight: 600; margin-bottom: 6px; }
+.settings-save { gap: 8px; font-size: 15px; color: var(--player-muted); }
+.settings-save > span { overflow-wrap: anywhere; max-height: 16vh; overflow: auto; }
+.settings-save > button { flex: none; }
+.settings-save[data-state="saved"] svg { color: var(--player-mint); }
+.settings-save[data-state="dirty"] { color: var(--player-warning); }
+.settings-save[role="alert"] { color: var(--player-error); }
+.player-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 46px;
+  height: 34px;
+  padding: 3px;
+}
+.player-switch::before {
+  content: "";
+  position: absolute;
+  inset: 4px 0;
+  border-radius: 20px;
+  background: #676e78;
+}
+.player-switch::after {
+  position: relative;
+  content: "";
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--player-text);
+}
+.player-switch[aria-checked=true] { justify-content: flex-end; }
+.player-switch[aria-checked=true]::before { background: var(--player-mint); }
+.player-switch[aria-checked=true]::after { background: #12392f; }
+.player-switch:focus-visible { outline-offset: 2px; }
+.settings-body { display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 28px; gap: 12px; }
+.settings-scroll { min-width: 0; flex: 1; overflow: auto; overflow-wrap: anywhere; user-select: text; }
+.settings-scroll:focus-visible { outline-offset: -2px; }
+.settings-warnings { flex: none; max-height: 22%; overflow: auto; }
+.settings-warning { color: var(--player-warning); display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.settings-warning > span { overflow-wrap: anywhere; }
+.settings-warning > button { flex: none; margin-left: auto; }
+@media (max-width: 919px), (max-height: 615px) {
+  .settings-shell { grid-template-columns: 208px minmax(0, 1fr); }
+  .settings-body { padding: 16px; }
+  .settings-sidebar { grid-template-rows: 108px minmax(0, 1fr) 56px; }
+  .settings-sidebar nav button, .settings-sidebar .player-show-stage { gap: 10px; font-size: 15px; padding-inline: 8px; }
+}

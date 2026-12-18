@@ -7,6 +7,7 @@ import {
 import type { AddressInfo, Socket } from "node:net";
 
 import type { RuntimePlayerLiveParameterFrame } from "../../preload/live-parameter-bridge-contract";
+import { runtimePlayerBrowserSourceProtocolVersion } from "../../preload/browser-source-transport-contract";
 import type { RuntimeExportLoadedPayload } from "../../preload/runtime-export-bridge-contract";
 import type {
   RuntimePlayerActiveVariantSelectionState
@@ -41,6 +42,7 @@ import {
 import { readBrowserSourceClientMessage } from "./browser-source-client-message";
 import { createBrowserSourceToken, isBrowserSourceTokenMatch } from "./browser-source-token";
 import {
+  createBrowserSourceWebSocketPath,
   runtimePlayerBrowserSourceBindAddress,
   runtimePlayerBrowserSourceDefaultPort,
   runtimePlayerBrowserSourceTokenQueryKey
@@ -89,6 +91,8 @@ export class RuntimePlayerBrowserSourceServer {
   readonly #stageDevAssetFetcher: BrowserSourceStageDevAssetFetch | undefined;
   readonly #session: RuntimePlayerBrowserSourceSession;
   #server: ReturnType<typeof createServer> | null = null;
+  readonly #sockets = new Set<Socket>();
+  #lifecycle = Promise.resolve();
   #heartbeatTimer: NodeJS.Timeout | null = null;
 
   constructor(options: RuntimePlayerBrowserSourceServerOptions = {}) {
@@ -138,16 +142,26 @@ export class RuntimePlayerBrowserSourceServer {
     return this.#session.onStatusChanged(listener);
   }
 
-  async start(): Promise<RuntimePlayerBrowserSourceStatus> {
+  start(): Promise<RuntimePlayerBrowserSourceStatus> {
+    const operation = this.#lifecycle.then(() => this.#start());
+    this.#lifecycle = operation.then(() => {}, () => {});
+    return operation;
+  }
+
+  async #start(): Promise<RuntimePlayerBrowserSourceStatus> {
     if (this.#server !== null) {
       return this.#session.getStatus();
     }
 
     this.#session.markStarting();
     const server = createServer((request, response) => {
-      void this.#handleHttpRequest(request, response);
+      void this.#handleHttpRequest(request, response).catch(() => response.destroy());
     });
     this.#server = server;
+    server.on("connection", (socket) => {
+      this.#sockets.add(socket);
+      socket.once("close", () => this.#sockets.delete(socket));
+    });
     server.on("upgrade", (request, socket) => {
       this.#handleUpgrade(request, socket as Socket);
     });
@@ -167,6 +181,9 @@ export class RuntimePlayerBrowserSourceServer {
       throw error;
     }
 
+    server.on("error", (error) => {
+      if (server === this.#server) this.#session.markError(error);
+    });
     const address = server.address();
     const port = readListeningPort(address);
     this.#session.markRunning({
@@ -178,9 +195,15 @@ export class RuntimePlayerBrowserSourceServer {
     return this.#session.getStatus();
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    const operation = this.#lifecycle.then(() => this.#stop());
+    this.#lifecycle = operation.catch(() => {});
+    return operation;
+  }
+
+  async #stop(): Promise<void> {
     this.#stopHeartbeat();
-    this.#session.closeClients();
+    this.#session.markStopped();
 
     const server = this.#server;
     this.#server = null;
@@ -194,10 +217,12 @@ export class RuntimePlayerBrowserSourceServer {
           }
           resolve();
         });
+        // closeAllConnections alone excludes upgrades. Don't wait for HTTP headers,
+        // a diagnostics body or a WebSocket peer to finish a graceful close.
+        for (const socket of this.#sockets) socket.destroy();
+        this.#sockets.clear();
       });
     }
-
-    this.#session.markStopped();
   }
 
   publishRuntimeExportLoaded(
@@ -239,10 +264,7 @@ export class RuntimePlayerBrowserSourceServer {
     this.#session.clearLatestFrame();
   }
 
-  publishStageDisplayState(input: {
-    readonly stageWindow: RuntimePlayerBrowserSourceStageDisplayState["stageWindow"];
-    readonly stageView: RuntimePlayerBrowserSourceStageDisplayState["stageView"];
-  }, options: {
+  publishStageDisplayState(input: Omit<RuntimePlayerBrowserSourceStageDisplayState, "updatedAtIso">, options: {
     readonly notify?: "immediate" | "sampled";
   } = {}): void {
     this.#session.publishStageDisplayState(input, options);
@@ -370,7 +392,7 @@ export class RuntimePlayerBrowserSourceServer {
         encodeURIComponent(this.#token)
       }`;
       sendHtml(response, 200, createBrowserSourceStageShellHtml({
-        webSocketPath: `/ws${tokenQuery}`,
+        webSocketPath: createBrowserSourceWebSocketPath(this.#token),
         runtimeExportStatusPath: `/runtime-export/status${tokenQuery}`,
         runtimeExportPayloadPath: `/runtime-export/payload${tokenQuery}`,
         clientDiagnosticsPath: `${CLIENT_DIAGNOSTICS_PATH}${tokenQuery}`,
@@ -408,6 +430,7 @@ export class RuntimePlayerBrowserSourceServer {
       request,
       MAX_CLIENT_DIAGNOSTICS_BODY_BYTES
     );
+    if (response.destroyed) return;
     if (body === null) {
       sendJson(response, 413, {
         error: "payload-too-large"
@@ -455,6 +478,7 @@ export class RuntimePlayerBrowserSourceServer {
           : { fetcher: this.#stageDevAssetFetcher })
       });
 
+      if (response.destroyed) return;
       if (asset === null) {
         this.#session.markAssetRequest({
           routeKind: "dev",
@@ -481,6 +505,7 @@ export class RuntimePlayerBrowserSourceServer {
         asset.bytes
       );
     } catch {
+      if (response.destroyed) return;
       this.#session.markAssetRequest({
         routeKind: "dev",
         statusCode: 502,
@@ -530,6 +555,19 @@ export class RuntimePlayerBrowserSourceServer {
         statusCode: 400,
         statusLabel: "Bad Request",
         reason: "missing-websocket-key"
+      });
+      rejectUpgrade(socket, 400, "Bad Request");
+      return;
+    }
+
+    // An OBS page can outlive a Player upgrade. A v1 renderer cannot apply
+    // frame-centred views and must not count towards preview suspension.
+    const versions = url.searchParams.getAll("v");
+    if (versions.length !== 1 || versions[0] !== String(runtimePlayerBrowserSourceProtocolVersion)) {
+      this.#session.markWsUpgradeRejected({
+        statusCode: 400,
+        statusLabel: "Bad Request",
+        reason: "unsupported-protocol"
       });
       rejectUpgrade(socket, 400, "Bad Request");
       return;

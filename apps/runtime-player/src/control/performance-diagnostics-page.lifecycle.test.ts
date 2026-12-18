@@ -1,3 +1,4 @@
+import { defaultStageFrame } from "../shared/stage-frame";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -25,7 +26,9 @@ type HookEffectState = {
   readonly cleanup: void | (() => void);
 };
 type ElementProps = {
-  readonly label?: unknown;
+  readonly actions?: ReactNode;
+  readonly "aria-label"?: string;
+  readonly onChange?: (event: { currentTarget: { value: string } }) => void;
   readonly onClick?: () => void;
   readonly disabled?: boolean;
   readonly children?: ReactNode;
@@ -53,11 +56,11 @@ describe("PerformanceDiagnosticsPage lifecycle", () => {
     expect("onSetRuntimeCoreProfiling" in props).toBe(false);
     let tree = render(page, props);
 
-    findButton(react, tree, "Start Capture").onClick?.();
+    findButton(react, tree, "10秒間計測").onClick?.();
     tree = render(page, props);
 
-    expect(findButton(react, tree, "Start Capture").disabled).toBe(true);
-    expect(findButton(react, tree, "Stop Capture").disabled).toBe(false);
+    expect(findButton(react, tree, "計測対象").disabled).toBe(true);
+    expect(findButton(react, tree, "計測を停止").disabled).toBe(false);
 
     vi.setSystemTime(new Date("2026-06-25T01:00:01.000Z"));
     props = {
@@ -72,21 +75,21 @@ describe("PerformanceDiagnosticsPage lifecycle", () => {
     };
     tree = render(page, props);
 
-    findButton(react, tree, "Stop Capture").onClick?.();
+    findButton(react, tree, "計測を停止").onClick?.();
     tree = render(page, props);
 
-    const copyButton = findButton(react, tree, "Copy Report");
-    expect(copyButton.disabled).toBe(false);
+    const copyButton = findButton(react, tree, "結果をコピー");
+    expect(copyButton.disabled).toBeFalsy();
 
     copyButton.onClick?.();
     expect(onCopyReport).toHaveBeenCalledTimes(1);
     expect(onCopyReport.mock.calls[0]?.[0]).toContain("renderFps: 60");
 
-    findButton(react, tree, "Clear Report").onClick?.();
+    findButton(react, tree, "クリア").onClick?.();
     tree = render(page, props);
 
-    expect(findButton(react, tree, "Copy Report").disabled).toBe(true);
-    expect(findButton(react, tree, "Start Capture").disabled).toBe(false);
+    expect(findButton(react, tree, "結果をコピー").disabled).toBe(true);
+    expect(findButton(react, tree, "10秒間計測").disabled).toBe(false);
   });
 
   it("completes a timed capture and enables Copy Report", async () => {
@@ -102,21 +105,63 @@ describe("PerformanceDiagnosticsPage lifecycle", () => {
     });
     let tree = render(page, props);
 
-    findButton(react, tree, "Start Capture").onClick?.();
+    findButton(react, tree, "10秒間計測").onClick?.();
     vi.advanceTimersByTime(10_000);
     tree = render(page, props);
 
-    const copyButton = findButton(react, tree, "Copy Report");
-    expect(copyButton.disabled).toBe(false);
+    const copyButton = findButton(react, tree, "結果をコピー");
+    expect(copyButton.disabled).toBeFalsy();
 
     copyButton.onClick?.();
     expect(onCopyReport.mock.calls[0]?.[0]).toContain(
       "captureDurationMs: 10000"
     );
+    expect(onCopyReport.mock.calls[0]?.[0]).toContain("availability: metrics-unavailable");
+    expect(onCopyReport.mock.calls[0]?.[0]).not.toContain("renderFps: 0");
+  });
+
+  it("captures both for 30 seconds, keeps the original target after editing and excludes secrets", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", createTimerWindow());
+    const { page, react, render } = await setupPageHarness();
+    const onCopyReport = vi.fn();
+    const props = createPageProps({ onCopyReport, nativeStageMetrics: createMetrics() });
+    let tree = render(page, props);
+    findButton(react, tree, "計測対象").onChange?.({ currentTarget: { value: "both" } });
+    findButton(react, tree, "計測時間").onChange?.({ currentTarget: { value: "30" } });
+    tree = render(page, props);
+    findButton(react, tree, "30秒間計測").onClick?.();
+    vi.advanceTimersByTime(2000);
+    render(page, { ...props, browserSourceStatus: null });
+    render(page, { ...props, nativeStageMetrics: createMetrics({ renderCount: 1800 }) });
+    vi.advanceTimersByTime(28000);
+    tree = render(page, props);
+    findButton(react, tree, "計測対象").onChange?.({ currentTarget: { value: "browser-source" } });
+    tree = render(page, props);
+    findButton(react, tree, "結果をコピー").onClick?.();
+    const text = onCopyReport.mock.calls[0]?.[0];
+    expect(text).toContain("captureDurationMs: 30000");
+    expect(text).toContain("captureTarget: both");
+    expect(text).toContain("renderFps: 60");
+    expect(text).toContain("availability: no-browser-source-client");
+    expect(text).not.toContain("token_fixture");
+  });
+
+  it("cleans up a pending timer on model change or page disposal", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", createTimerWindow());
+    const { page, react, render, dispose } = await setupPageHarness();
+    const props = createPageProps({ onCopyReport: vi.fn(), nativeStageMetrics: createMetrics() });
+    const tree = render(page, props);
+    findButton(react, tree, "10秒間計測").onClick?.();
+    expect(vi.getTimerCount()).toBe(1);
+    dispose();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
 async function setupPageHarness(): Promise<{
+  readonly dispose: () => void;
   readonly page: PerformanceDiagnosticsPageModule;
   readonly react: ReactModule;
   readonly render: (
@@ -143,6 +188,7 @@ async function setupPageHarness(): Promise<{
   return {
     page,
     react,
+    dispose: hookHarness.dispose,
     render: (pageModule, props) => {
       hookHarness.resetCursor();
       return pageModule.PerformanceDiagnosticsPage(props);
@@ -151,6 +197,7 @@ async function setupPageHarness(): Promise<{
 }
 
 function createHookHarness(): {
+  readonly dispose: () => void;
   readonly resetCursor: () => void;
   readonly useEffect: (
     effect: HookEffect,
@@ -165,6 +212,12 @@ function createHookHarness(): {
   let hookIndex = 0;
 
   return {
+    dispose: () => {
+      for (const hook of hookValues) {
+        const cleanup = (hook as HookEffectState | null)?.cleanup;
+        if (typeof cleanup === "function") cleanup();
+      }
+    },
     resetCursor: () => {
       hookIndex = 0;
     },
@@ -266,11 +319,12 @@ function findElementWithLabel(
 
   const props = node.props as ElementProps;
 
-  if (props.label === label && typeof props.onClick === "function") {
+  if (props["aria-label"] === label || (react.Children.toArray(props.children).includes(label) &&
+    typeof props.onClick === "function")) {
     return props;
   }
 
-  for (const child of react.Children.toArray(props.children)) {
+  for (const child of react.Children.toArray([props.actions, props.children])) {
     const match = findElementWithLabel(react, child, label);
     if (match !== null) {
       return match;
@@ -387,6 +441,7 @@ function createBrowserSourceStatus(): RuntimePlayerBrowserSourceStatus {
     },
     latestFrame: null,
     stageDisplayState: {
+      frame: defaultStageFrame,
       stageWindow: {
         bounds: null
       },

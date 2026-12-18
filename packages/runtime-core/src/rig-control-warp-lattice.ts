@@ -380,8 +380,13 @@ const isFiniteVec2 = (value: unknown): value is Vec2Dto =>
   typeof value.y === "number" &&
   Number.isFinite(value.y);
 
-const createZeroOffsets = (count: number): readonly Vec2Dto[] =>
-  Array.from({ length: count }, () => ({ x: 0, y: 0 }));
+const createZeroOffsets = (count: number): readonly Vec2Dto[] => {
+  const offsets = new Array<Vec2Dto>(count);
+  for (let index = 0; index < count; index++) {
+    offsets[index] = { x: 0, y: 0 };
+  }
+  return offsets;
+};
 
 const interpolateVec2 = (left: Vec2Dto, right: Vec2Dto, t: number): Vec2Dto => ({
   x: normalizeTransformNumber(left.x + (right.x - left.x) * t),

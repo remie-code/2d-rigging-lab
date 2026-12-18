@@ -48,13 +48,20 @@ export interface KeyformTargetApplicationResult<
   readonly diagnostics: readonly DiagnosticDto[];
 }
 
-export const applyKeyformTargetPatches = <
-  TDrawable extends RuntimeDrawableEvaluationBase
->(input: {
+interface KeyformTargetApplicationInput<TDrawable extends RuntimeDrawableEvaluationBase> {
   readonly drawables: readonly TDrawable[];
   readonly patches: readonly SampledKeyformTargetPatch[];
   readonly hashPrecisionDecimals?: number;
-}): KeyformTargetApplicationResult<TDrawable> => {
+}
+
+export const applyKeyformTargetPatches = <TDrawable extends RuntimeDrawableEvaluationBase>(
+  input: KeyformTargetApplicationInput<TDrawable>
+): KeyformTargetApplicationResult<TDrawable> =>
+  applyOrderedKeyformTargetPatches({ ...input, patches: sortPatches(input.patches) });
+
+export const applyOrderedKeyformTargetPatches = <TDrawable extends RuntimeDrawableEvaluationBase>(
+  input: KeyformTargetApplicationInput<TDrawable>
+): KeyformTargetApplicationResult<TDrawable> => {
   const diagnostics: DiagnosticDto[] = [];
   const drawablesById = new Map<DrawableId, TDrawable>(
     input.drawables.map((drawable) => [
@@ -63,7 +70,7 @@ export const applyKeyformTargetPatches = <
     ])
   );
 
-  for (const sampledPatch of sortPatches(input.patches)) {
+  for (const sampledPatch of input.patches) {
     const resolvedPatch = resolvePatchTarget(sampledPatch);
 
     if (resolvedPatch.status === "invalid") {

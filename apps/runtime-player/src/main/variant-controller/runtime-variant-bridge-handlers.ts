@@ -7,6 +7,7 @@ import type {
   RuntimePlayerVariantMultiToggleRequest,
   RuntimePlayerVariantSingleSelectRequest
 } from "../../preload/runtime-variant-bridge-contract";
+import { assertControlSender, isWindowSender, sendControlEvent } from "../window-management/control-ipc";
 import type { RuntimePlayerWindowSet } from "../window-management/runtime-player-windows";
 import { RuntimePlayerVariantSessionState } from "./runtime-variant-session-state";
 
@@ -34,15 +35,18 @@ export function registerRuntimeVariantBridgeHandlers(input: {
   readonly session?: RuntimePlayerVariantSessionState;
 }): RuntimePlayerVariantBridgeRegistration {
   const session = input.session ?? new RuntimePlayerVariantSessionState();
+  let generation = 0;
+  const getStatus = () => ({ ...session.getStatus(), generation });
   const listeners = new Set<RuntimeVariantStatusListener>();
 
   const publishStatus = (
     status = session.getStatus()
   ): RuntimePlayerVariantControllerStatus => {
-    sendToWindow(
+    status = { ...status, generation };
+    sendControlEvent(
       input.windows.controlWindow,
       runtimeVariantBridgeChannels.statusChanged,
-      status
+      status, "settings"
     );
     sendToWindow(
       input.windows.stageWindow,
@@ -55,45 +59,39 @@ export function registerRuntimeVariantBridgeHandlers(input: {
     return status;
   };
 
-  ipcMain.handle(runtimeVariantBridgeChannels.getStatus, () =>
-    session.getStatus()
-  );
-  ipcMain.handle(
-    runtimeVariantBridgeChannels.selectSingle,
-    (_event, request: RuntimePlayerVariantSingleSelectRequest) =>
-      runVariantAction({
-        session,
-        publishStatus,
-        action: () => session.selectSingle(request),
-        successMessage: "Variant selection updated."
-      })
-  );
-  ipcMain.handle(
-    runtimeVariantBridgeChannels.toggleMulti,
-    (_event, request: RuntimePlayerVariantMultiToggleRequest) =>
-      runVariantAction({
-        session,
-        publishStatus,
-        action: () => session.toggleMulti(request),
-        successMessage: "Variant selection updated."
-      })
-  );
-  ipcMain.handle(runtimeVariantBridgeChannels.resetToDefault, () =>
-    runVariantAction({
-      session,
-      publishStatus,
-      action: () => session.resetToDefault(),
-      successMessage: "Variant selection reset to model default."
-    })
-  );
+  ipcMain.handle(runtimeVariantBridgeChannels.getStatus, event => {
+    if (!isWindowSender(event, input.windows.stageWindow)) assertControlSender(event, input.windows.controlWindow, "settings");
+    return getStatus();
+  });
+
+  function mutation<T>(channel: string, apply: (request: T) => RuntimePlayerVariantControllerStatus) {
+    ipcMain.handle(channel, (event, request: T & { generation: number }): RuntimePlayerVariantActionResult => {
+      assertControlSender(event, input.windows.controlWindow, "settings");
+      const atIso = new Date().toISOString();
+      if (!request || request.generation !== generation) {
+        return { result: "error", message: "モデルが切り替わりました。", status: getStatus(), atIso };
+      }
+      try {
+        return { result: "ok", message: "差分を変更しました。", status: publishStatus(apply(request)), atIso };
+      } catch {
+        return { result: "error", message: "差分を変更できません。", status: getStatus(), atIso };
+      }
+    });
+  }
+  mutation<RuntimePlayerVariantSingleSelectRequest>(runtimeVariantBridgeChannels.selectSingle, request => session.selectSingle(request));
+  mutation<RuntimePlayerVariantMultiToggleRequest>(runtimeVariantBridgeChannels.toggleMulti, request => session.toggleMulti(request));
+  mutation(runtimeVariantBridgeChannels.resetToDefault, () => session.resetToDefault());
 
   return {
-    session,
-    getStatus: () => session.getStatus(),
-    setRuntimeExportPayload: (payload) =>
-      publishStatus(session.setRuntimeExportPayload(payload)),
-    clearRuntimeExport: () =>
-      publishStatus(session.clearRuntimeExport()),
+    session, getStatus,
+    setRuntimeExportPayload(payload) {
+      generation++;
+      return publishStatus(session.setRuntimeExportPayload(payload));
+    },
+    clearRuntimeExport() {
+      generation++;
+      return publishStatus(session.clearRuntimeExport());
+    },
     publishStatus,
     onStatusChanged: (listener) => {
       listeners.add(listener);
@@ -102,33 +100,6 @@ export function registerRuntimeVariantBridgeHandlers(input: {
       };
     }
   };
-}
-
-function runVariantAction(input: {
-  readonly session: RuntimePlayerVariantSessionState;
-  readonly publishStatus: (
-    status: RuntimePlayerVariantControllerStatus
-  ) => RuntimePlayerVariantControllerStatus;
-  readonly action: () => RuntimePlayerVariantControllerStatus;
-  readonly successMessage: string;
-}): RuntimePlayerVariantActionResult {
-  const atIso = new Date().toISOString();
-  try {
-    const status = input.publishStatus(input.action());
-    return {
-      result: "ok",
-      message: input.successMessage,
-      status,
-      atIso
-    };
-  } catch (error) {
-    return {
-      result: "error",
-      message: error instanceof Error ? error.message : String(error),
-      status: input.session.getStatus(),
-      atIso
-    };
-  }
 }
 
 function sendToWindow(

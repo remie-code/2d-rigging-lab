@@ -1,7 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export type RuntimePlayerRendererEntry = "control" | "stage";
+export type RuntimePlayerRendererEntry = "control" | "settings" | "stage";
 
 const mainDirectoryPath = path.dirname(fileURLToPath(import.meta.url));
 

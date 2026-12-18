@@ -103,11 +103,40 @@ export const affine2dMatricesEqual = (
   left?.f === right?.f;
 
 export const normalizeTransformNumber = (value: number): number => {
-  if (Math.abs(value) < 1e-12) {
+  const magnitude = Math.abs(value);
+  if (magnitude < 1e-12) {
     return 0;
   }
 
-  return Number(value.toFixed(12));
+  // Above 2^13 the double spacing exceeds 1e-12, and 2^13 itself is exact.
+  if (magnitude >= 8192) {
+    return value;
+  }
+
+  // The nearest integer fits in 53 bits. Dividing it by 1e12 rounds the same
+  // decimal value back to a double as Number(value.toFixed(12)).
+  const scaled = value * 1e12;
+  const rounded = Math.round(scaled);
+  if (rounded - scaled === 0.5) {
+    // Multiplication may have rounded onto a half-integer from either side.
+    // high * 1e12 is exact (24 + 28 significant bits), as are both
+    // subtractions of nearby numbers (Sterbenz's lemma). Rounding the low
+    // product can equal the exact remainder but cannot cross it.
+    const high = Math.fround(value);
+    const lowProduct = (value - high) * 1e12;
+    const remainder = scaled - high * 1e12;
+    if (lowProduct === remainder) {
+      return Number(value.toFixed(12));
+    }
+    return (lowProduct < remainder ? rounded - 1 : rounded) / 1e12;
+  }
+
+  // At 2^52 the product rounds directly to an integer, with ties to even.
+  // A true half-integer requires value * 8192 to be odd (1e12 = 2^12 * 5^12).
+  if (Math.abs(scaled) >= 2 ** 52 && Number.isInteger(value * 8192)) {
+    return Number(value.toFixed(12));
+  }
+  return rounded / 1e12;
 };
 
 const cloneVec2 = (value: Vec2Dto): Vec2Dto => ({

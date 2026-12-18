@@ -28,7 +28,7 @@
       "maximum": 9007199254740991
     },
     "stageY": {
-      "description": "Stage viewport logical pixels (stage-viewport-px-v1), relative to the current manual position. Positive values move down. The first time must be zero and times must strictly increase.",
+      "description": "Stage logical units (stage-frame-center-v2), relative to the current manual position. Positive values move down. The first time must be zero and times must strictly increase.",
       "type": "array",
       "minItems": 1,
       "maxItems": 64,

@@ -18,6 +18,16 @@ Editor本体の実装waveは `discussion/implementation/` に残し、Runtime Pl
 
 ## 3. Key Files
 
+[Phase 5 の計画](orchestration/player-stage-phase5-plan.md) と [検証記録](reviews/player-stage-phase5/_map.md)。UI刷新と左右反転。
+
+[Phase 4 の計画](orchestration/player-stage-phase4-plan.md) と [検証記録](reviews/player-stage-phase4/_map.md)。普段のPlayerへの移行と復旧。
+
+[Phase 3 の計画](orchestration/player-stage-phase3-plan.md) と [検証記録](reviews/player-stage-phase3/_map.md)。配信枠と3Dの制作・再生経路。
+
+[Phase 2 の計画](orchestration/player-stage-phase2-plan.md) と [検証記録](reviews/player-stage-phase2/_map.md)。Phase 1.5完了後のStage再構成。
+
+2026-12-18　[Phase 1.5の性能改善](orchestration/runtime-core-performance-plan.md)を開始。Stage再構成前に両モデルの評価を高速化する。
+
 2026-12-18　[2D・3Dの全体計画](orchestration/player-stage-roadmap.md)と[最初の技術検証](orchestration/player-3d-feasibility-plan.md)。既存2DのWave番号とは別に管理する。[各検証の結果](reviews/player-3d-feasibility/_map.md)を参照。
 
 | Path | Status | Content |

@@ -1,0 +1,82 @@
+import type { RuntimePlayerStageViewTransform } from "../../../preload/runtime-player-bridge-contract";
+import type { StageFrame } from "../../../shared/stage-frame";
+import { RuntimeSession } from "./runtime-session";
+
+export { ThreeDRuntimeError, type ThreeDRuntimeErrorCode } from "./runtime-error";
+export type ThreeDFrame = StageFrame;
+export type ThreeDView = RuntimePlayerStageViewTransform;
+
+interface Pose {
+  headDeg: { x: number; y: number; z: number };
+  positionM: { x: number; y: number; z: number };
+  leftEyeDeg: { x: number; y: number; z: number };
+  rightEyeDeg: { x: number; y: number; z: number };
+}
+
+/** observedMs uses the Stage monotonic clock. The transport adds ageMs at write time. */
+export interface ThreeDInputSample extends Pose {
+  /** Independent of the raw axes and the profile's saved calibration. Omitted means legacy direction. */
+  motionMirror?: boolean;
+  sampleSeq: number;
+  observedMs: number;
+  tracked: boolean;
+  weights: readonly { name: string; value: number }[];
+  calibration: Pose & { revision: number; valid: boolean };
+}
+
+export interface ThreeDConfigure {
+  manifestPath: string;
+  /** The package's own model ID, not the Stage registration UUID. */
+  modelId: string;
+  sha256: string;
+  frame: ThreeDFrame;
+  view: ThreeDView;
+  revision: number;
+  senderName: string;
+  previewVisible: boolean;
+}
+
+export interface ThreeDRuntimeOptions {
+  /** Trusted executable and launch arguments supplied by Stage, never by a model. */
+  executable: string;
+  args?: readonly string[];
+  configure: ThreeDConfigure;
+  signal?: AbortSignal;
+  timeouts?: Partial<{
+    startupMs: number;
+    controlMs: number;
+    stopMs: number;
+    pingMs: number;
+    inputMs: number;
+  }>;
+  nowMs?: () => number;
+  onFailure?: (error: Error) => void;
+  onPreviewState?: (visible: boolean) => void;
+  onViewChanged?: (view: ThreeDView, baseRevision: number) => void;
+  onStaleView?: () => void;
+  onInputTimeout?: () => void;
+  onInputResumed?: () => void;
+}
+
+export interface ThreeDRuntime {
+  /** Only available while this session owns a live runtime. */
+  readonly pid: number;
+  /** Checked after an abnormal stop before releasing sender ownership. */
+  readonly exitConfirmed?: boolean;
+  /** Stage checks sender availability before enabling and independently inspects it afterwards. */
+  setOutput(enabled: boolean): Promise<void>;
+  /** Disable output first. Re-enabling requires a new authorization from Stage. */
+  setFrame(frame: ThreeDFrame): Promise<void>;
+  setView(view: ThreeDView, revision: number): Promise<void>;
+  setPreview(visible: boolean): Promise<void>;
+  ping(): Promise<void>;
+  sendInput(sample: ThreeDInputSample): void;
+  /** Drop the unsent observation on profile changes, retaining the in-flight ACK. */
+  discardPendingInput(): void;
+  /** All callers wait for the same shutdown, including process exit. */
+  stop(): Promise<void>;
+}
+
+export async function startThreeDRuntime(options: ThreeDRuntimeOptions): Promise<ThreeDRuntime> {
+  return new RuntimeSession(options).start();
+}

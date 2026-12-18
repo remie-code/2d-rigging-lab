@@ -1,6 +1,7 @@
 export const stageViewBridgeChannels = {
   getStatus: "runtime-player:stage-view:get-status",
   getState: "runtime-player:stage-view:get-state",
+  retryWindowSave: "runtime-player:stage-view:retry-window-save",
   reportStatus: "runtime-player:stage-view:report-status",
   reportViewTransform: "runtime-player:stage-view:report-view-transform",
   focusStage: "runtime-player:stage-view:focus-stage",
@@ -13,6 +14,8 @@ export const stageViewBridgeChannels = {
     "runtime-player:stage-view:update-stage-motion-settings",
   copyWindowTitle: "runtime-player:stage-view:copy-window-title",
   getViewTransform: "runtime-player:stage-view:get-view-transform",
+  getFrame: "runtime-player:stage-view:get-frame",
+  frameChanged: "runtime-player:stage-view:frame-changed",
   getRenderMetrics: "runtime-player:stage-view:get-render-metrics",
   getArrangeState: "runtime-player:stage-view:get-arrange-state",
   reportRenderMetrics: "runtime-player:stage-view:report-render-metrics",

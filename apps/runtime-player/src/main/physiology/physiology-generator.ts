@@ -9,7 +9,7 @@ import { deriveBehaviorSeed } from "./deterministic-hash";
  * Purity/decoupling: this module holds only 振る舞いの知識A. It emits SEMANTIC
  * slot activations (slotId → 0..1). It never touches Electron, a wall clock, or
  * Math.random, and it never knows a model parameterId — Domain C hands the
- * output to the headless resolver (live-mapping/headless-slot-resolver.ts) which
+ * output to the headless resolver (models/two-d/mapping/headless-slot-resolver.ts) which
  * owns 身体の知識B.
  *
  * Repertoire extension (§4.2): add a behavior by passing another

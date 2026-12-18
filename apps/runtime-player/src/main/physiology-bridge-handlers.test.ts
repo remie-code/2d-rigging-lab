@@ -1,4 +1,5 @@
-import { mkdtemp } from "node:fs/promises";
+import { bindSettingsWindow } from "./window-management/control-ipc";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -48,6 +49,74 @@ afterEach(() => {
 });
 
 describe("registerPhysiologyBridgeHandlers", () => {
+  it.each(["invalid JSON", "{}", '{"schemaVersion":"v999"}'])(
+    "blocks every write after a failed read and leaves the original file intact (%s)", async original => {
+    const userDataPath = await mkdtemp(path.join(os.tmpdir(), "motion-physiology-"));
+    const profileStore = new PhysiologyProfileStore({ userDataPath });
+    const payload = createPayload();
+    const registration = registerPhysiologyBridgeHandlers({
+      windows: createFakeWindows(), physiologyState: new RuntimePlayerPhysiologyState(), profileStore
+    });
+    const { profileFilePath } = await profileStore.loadProfile(payload);
+    await mkdir(path.dirname(profileFilePath), { recursive: true });
+    await writeFile(profileFilePath, original);
+    const save = vi.spyOn(profileStore, "saveProfile");
+    const current = await registration.setRuntimeExportPayload(payload);
+    expect(current.profileStatus.kind).toBe("load-warning");
+    for (const channel of [physiologyBridgeChannels.updateTone,
+      physiologyBridgeChannels.setStagePresenceEnabled,
+      physiologyBridgeChannels.resetSection,
+      physiologyBridgeChannels.retryProfileSave]) {
+      await expect(Promise.resolve().then(() => invokeHandler(channel, current.runtimeExport))).rejects.toThrow("読み込めなかった");
+    }
+    await registration.flushPendingProfileSave();
+    expect(save).not.toHaveBeenCalled();
+    expect(await readFile(profileFilePath, "utf8")).toBe(original);
+  });
+
+  it("retains unsaved changes after a failed pre-switch flush and retries on the same export", async () => {
+    const userDataPath = await mkdtemp(path.join(os.tmpdir(), "motion-physiology-"));
+    const profileStore = new PhysiologyProfileStore({ userDataPath });
+    const payload = createPayload();
+    const registration = registerPhysiologyBridgeHandlers({
+      windows: createFakeWindows(), physiologyState: new RuntimePlayerPhysiologyState(), profileStore
+    });
+    const save = vi.spyOn(profileStore, "saveProfile").mockRejectedValueOnce(new Error("write failed"));
+    await registration.setRuntimeExportPayload(payload);
+    await invokeHandler(physiologyBridgeChannels.updateTone, { section: "gaze", field: "dwell", tone: .9 });
+    registration.setProfileWritesBlocked!(true);
+    await expect(registration.flushPendingProfileSave()).rejects.toThrow("write failed");
+    expect(invokeHandler(physiologyBridgeChannels.getStatus)).toMatchObject({ profileStatus: { kind: "save-failed" } });
+    registration.setProfileWritesBlocked!(false);
+    expect(await invokeHandler(physiologyBridgeChannels.retryProfileSave)).toMatchObject({ result: "ok" });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(invokeHandler(physiologyBridgeChannels.getStatus)).toMatchObject({ profileStatus: { kind: "saved" } });
+    expect((await profileStore.loadProfile(payload)).profile?.overrides.gaze).toMatchObject({ dwell: .9 });
+  });
+
+  it("requires the settings frame and rejects edits, resets and retries from a previous load", async () => {
+    const registration = registerPhysiologyBridgeHandlers({
+      windows: createFakeWindows(), physiologyState: new RuntimePlayerPhysiologyState()
+    });
+    await registration.setRuntimeExportPayload(createPayload());
+    const main = controlWindow.webContents;
+    expect(() => handlers.get(physiologyBridgeChannels.getStatus)!({ sender: main, senderFrame: main.mainFrame })).toThrow();
+    const sender = settingsWindow.webContents;
+    const event = { sender, senderFrame: sender.mainFrame };
+    const status = handlers.get(physiologyBridgeChannels.getStatus)!(event) as { runtimeExport: object };
+    const stale = { ...status.runtimeExport, loadedAtIso: "previous" };
+    for (const channel of [physiologyBridgeChannels.updateTone,
+      physiologyBridgeChannels.setStagePresenceEnabled,
+      physiologyBridgeChannels.resetSection,
+      physiologyBridgeChannels.retryProfileSave]) {
+      const handler = handlers.get(channel)!;
+      await expect(Promise.resolve().then(() => handler(event, stale, stale))).rejects.toThrow("モデル");
+      registration.setProfileWritesBlocked!(true);
+      await expect(Promise.resolve().then(() => handler(event, status.runtimeExport, status.runtimeExport))).rejects.toThrow("切替中");
+      registration.setProfileWritesBlocked!(false);
+    }
+  });
+
   it("reports physiology absence as data on the Tracking Host (available:false)", async () => {
     // The Tracking Host body is driven by tracking; the bridge reports absence as
     // DATA sourced from the state's availability seam — no `if (role === ...)`.
@@ -65,6 +134,10 @@ describe("registerPhysiologyBridgeHandlers", () => {
 
     expect(status.available).toBe(false);
     expect(status.status).toBe("unavailable");
+    for (const channel of [physiologyBridgeChannels.updateTone, physiologyBridgeChannels.resetSection,
+      physiologyBridgeChannels.retryProfileSave, physiologyBridgeChannels.setStagePresenceEnabled]) {
+      await expect(Promise.resolve().then(() => invokeHandler(channel, {}))).rejects.toThrow("自律動作");
+    }
   });
 
   it("reports physiology present on the Autonomous Host (available:true)", async () => {
@@ -288,13 +361,25 @@ class CountingPhysiologyProfileStore extends PhysiologyProfileStore {
 function invokeHandler<TResult>(channel: string, ...args: unknown[]): TResult {
   const handler = handlers.get(channel);
   expect(handler).toBeTypeOf("function");
-  return handler?.({}, ...args) as TResult;
+  const sender = settingsWindow.webContents;
+  const event = { sender, senderFrame: sender.mainFrame };
+  if (channel !== physiologyBridgeChannels.getStatus) {
+    const status = handlers.get(physiologyBridgeChannels.getStatus)!(event) as { runtimeExport: unknown };
+    args.push(status.runtimeExport);
+  }
+  return handler?.(event, ...args) as TResult;
 }
 
+let controlWindow: ReturnType<typeof createFakeWindow>;
+let settingsWindow: ReturnType<typeof createFakeWindow>;
+
 function createFakeWindows(): RuntimePlayerWindowSet {
+  controlWindow = createFakeWindow();
+  settingsWindow = createFakeWindow();
+  bindSettingsWindow(controlWindow as unknown as RuntimePlayerWindowSet["controlWindow"],
+    settingsWindow as unknown as RuntimePlayerWindowSet["controlWindow"]);
   return {
-    controlWindow:
-      createFakeWindow() as unknown as RuntimePlayerWindowSet["controlWindow"],
+    controlWindow: controlWindow as unknown as RuntimePlayerWindowSet["controlWindow"],
     stageWindow:
       createFakeWindow() as unknown as RuntimePlayerWindowSet["stageWindow"]
   };
@@ -303,6 +388,7 @@ function createFakeWindows(): RuntimePlayerWindowSet {
 function createFakeWindow() {
   return {
     webContents: {
+      mainFrame: {},
       isDestroyed: vi.fn(() => false),
       send: vi.fn()
     },

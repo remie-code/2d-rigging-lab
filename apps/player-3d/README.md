@@ -1,0 +1,76 @@
+# Stage3D
+
+Unity 2022.3.22f1 の Windows x64 プレイヤー。Mono、Built-in Render Pipeline、D3D11、Linear を使用する。プロジェクトにモデルや制作側のシェーダーは入れず、[共通の形式検査](../../packages/stage3d-format/)をローカル UPM として参照する。
+
+## ビルドと静的プレビュー
+
+リポジトリ直下から PowerShell で実行する。Unity Editor の場所を変更する場合は `build.ps1 -Editor <Unity.exe のフルパス>` を使う。Unity が同じプロジェクトを開いている間はビルドできない。通常版と隔離版は Visual Studio C++ x64 ビルドツール、Windows SDK、[2D と同じ Spout2 SDK 2.007.017](../runtime-player/native/spout2/README.md) が必要。SDK の場所を環境変数 `SPOUT2_ROOT` または引数 `-SpoutRoot` に指定する。
+
+```powershell
+./apps/player-3d/build.ps1
+$model = (Resolve-Path experiments/player-stage-phase3/export/local/model/model.stage3d.json).Path
+& ./apps/player-3d/local/build/Stage3D.exe -stageModel $model -stageFrame 1620,1080,1280
+```
+
+信頼できる専用 Exporter で書き出した `motion.version=1` を含む `model.stage3d.json` と隣の `avatar.bundle` を使う。SHA-256 は取り違えや破損を検出する。配布時は `local/build/` 内の実行ファイルとデータ、DLL、Mono ランタイム、`Spout2-LICENSE.txt` を同じ配置で扱う。
+
+- `-stageModel` は manifest の絶対パス。`-stageModelId` と `-stageSha256` を指定すると選択時の値と照合する。
+- `-stageFrame 論理幅,出力幅,出力高さ` の既定は `1080,1080,1920`。論理高さは常に 1920。出力は論理枠と同じ縦横比にする。
+- `-stageView 倍率,横移動,縦移動` の既定は `1,0,0`。枠の中央から右と下が正の論理量。プレビューでは枠内からの左ドラッグで移動し、ホイールでポインター位置を中心に拡縮する。窓のリサイズは表示だけに反映する。
+- 静止画試験では `-batchmode -stageSnapshot <新規PNGの絶対パス> -logFile <ログの絶対パス>` を加える。PNG は透明背景のストレート α。既存画像は上書きしない。`-stageReference` の併用は旧版と比較するための平行投影 1280×1280 に限る。
+- 初描画が成功するとログに `[Stage3D] READY` と実際の ID、ハッシュ、画素寸法を出す。失敗は `[Stage3D] FAILED` と理由、終了コード 1。静止画試験は保存後に終了する。単独プレビューでは窓を閉じて終了する。単独起動では通信、送信、演技、設定保存は行わない。
+
+## Stage からの起動
+
+[Player の子プロセス管理](../runtime-player/src/main/stage/three-d/) が起動ごとの `-stagePort`、`-stageSession`、子専用環境変数 `STAGE_TOKEN` を指定する。TCP ループバックで認証後、モデルと配信枠、構図、送信名、窓の表示状態を受け取る。Unity が UDP 入力を直接開くことはない。
+
+初描画後に `ready` を返し、明示的な出力開始要求で送信を開始する。出力中は枠を変更できない。送信を止め、解放の応答を受けてから枠を変更し、改めて開始を要求する。ドラッグとホイールの変更は親へ通知し、親が採用した構図と版を受け取る。窓の × は非表示を通知し、描画と送信を続ける。停止要求と親の切断時は送信を解放して終了する。親から起動した場合も `-batchmode` のときは窓を表示できない。
+
+入力受領は通信スレッド、生存確認の `pong` は描画を行う Unity の主スレッドから応答する。描画やプレビューの致命的な失敗は、送信の解放・解放失敗・2 秒の期限のいずれかを待って親へ通知する。親との接続が切れてから 3 秒たっても終了処理で通信の後片付けを完了できない場合、Windows の実行版は自身のプロセスだけを強制終了する。全スレッドが停止した場合にはこの監視も動かない。
+
+プレビューはフォーカスを移さずに再表示する。Windows から自分のプレビュー窓に届いた `WM_MOUSEWHEEL` の座標と回転量を使い、後でポインターが移動しても回転時の位置を中心に拡縮する。1 目盛りで 1.1 倍、細かい回転はその割合で処理し、枠外の余白では拡縮しない。窓へのハンドラー登録に失敗した場合に限り、Unity のスクロールイベントで拡縮する。
+
+## 隔離試験・演技比較ビルド
+
+| コマンド | 出力先 | 用途 |
+|---|---|---|
+| `./apps/player-3d/build.ps1 -Isolated` | `local/build-isolated/` | 専用の送信名簿と `RiggingLab-Stage-test-` で始まる送信名を使い、通常の名簿と設定を分ける |
+| `./apps/player-3d/build.ps1 -Replay` | `local/build-replay/` | 演技比較の専用入口 `-batchmode -stageMotionReplay <準備済み出力先> -stageModel <manifest>` を有効にする。通信と送信プラグインは使用しない |
+
+隔離版の子プロセスだけに `STAGE_TEST_CAPTURE_DIR` で空の試験フォルダーの絶対パスを指定すると、演技の更新を止める。送信開始の成功ごとにプレビューと同じ出力テクスチャーから `sender-1.png`、`sender-2.png` の順で保存する。既存ファイルを上書きしない。Spout2 に渡す際だけ、D3D11 の行順に合わせて同寸の送信専用テクスチャーへ上下反転して転写する。
+
+隔離版の `INPUT` ログは状態と校正の変化、描画で取得した新しい入力の件数、受信から描画命令完了までの最大時間を記録する。GPU の完了時刻や受信機での表示時刻を測る値ではない。
+
+### 描画と送信の間隔
+
+隔離版の起動時に子の環境変数 `STAGE_TEST_FRAME_TIMES` へ既存フォルダー内の絶対パスの接頭辞を渡す。複数の子を区別するため、次のファイル名にプロセス ID が付く。既存のファイルは上書きしない。通常版はこの指定を使用しない。性能計測時は演技を止める `STAGE_TEST_CAPTURE_DIR` を指定しない。
+
+| ファイル | ヘッダーと記録時点 |
+|---|---|
+| `<接頭辞>.<pid>.render.csv` | `qpcTicks,qpcFrequency,outputActive,pixelWidth,pixelHeight,previewVisible`。Unity の描画命令完了時。送信 Active と窓の表示は 1、その他は 0 |
+| `<接頭辞>.<pid>.sender.csv` | `qpcTicks,qpcFrequency,sequence,dropped`。ネイティブ側でモデル画像の転送が成功した時刻、1 始まりの連番と未記録総数。送信を開始した子の終了時にまとめて保存 |
+
+どちらも Windows の `QueryPerformanceCounter` の生のカウントと `QueryPerformanceFrequency` を使う。同じ PC で受信側の QPC と比較できる。経過秒はカウント差を周波数で割る。終了後に読み、未記録や強制終了で欠けたデータは比較に使わない。
+
+## 試験
+
+ビルド時に投影、拡縮、表示領域、不正な枠と構図を検査する。実画像試験には Windows、Python 3、NumPy、Pillow、[専用 Exporter の出力](../../experiments/player-stage-phase3/export/) と [Wave 0 の rest.png](../../experiments/player-stage-phase3/unity/) が必要。GPU を使う試験は一つずつ実行する。
+
+```powershell
+./apps/player-3d/tests/host/test.ps1
+./apps/player-3d/tests/host/wheel.ps1
+./apps/player-3d/tests/transport/test.ps1
+./apps/player-3d/build.ps1 -Isolated
+python -B apps/player-3d/tests/static.py --isolated
+node --experimental-transform-types apps/player-3d/tests/sender.mjs
+node --experimental-transform-types apps/player-3d/tests/preview-session.mjs
+./apps/player-3d/tests/clean-build.ps1 -Isolated -Model $model
+```
+
+初めの 3 件は CPU で [制御の応答順・失敗時の処理とホイール入力](tests/host/) と [ローカル通信](tests/transport/) を検査する。静止画試験はビルド済みの隔離版を使い、実行ごとに `apps/player-3d/local/static-*/` に証跡を作る。最後の試験はソースだけを `tmp/` の新規作業先に複製して再構築し、外部モデルを読む。通常版を検査するときはそれぞれ `--isolated` と `-Isolated` を省く。
+
+2 本の Node 試験は Node 24、[隔離版の 2D 検査ヘルパー](../runtime-player/native/spout2/README.md)、[隔離版の 3D プラグイン](native/README.md) が必要。起動前に製品名と各バイナリーの隔離用名簿を調べ、ヘルパーと DLL がそれぞれ `out/obj-isolated/` と `local/native-isolated/` のビルド結果と一致することを確認する。毎回新しい試験名を使う。`sender.mjs` は非表示で起動したプレイヤーの初期状態、開始後の実名・寸法・DXGI 形式、停止後と終了後の送信名解放を確認する。
+
+`preview-session.mjs` には PowerShell 7 とデスクトップが必要。今回起動した隔離版の窓に限り [窓操作ツール](tests/preview/) でドラッグとホイールのメッセージを送り、親の応答待ち中の追加操作と、応答後に届く最新の構図を検査する。実カーソルの移動やグローバル入力は行わない。非表示中の合成入力の到達も検査し、編集後・非表示・再表示・再起動の画像を比較する。構図は試験プロセスのメモリーで引き継ぐ。証跡は `local/preview-*/` に保存する。
+
+実際の受信画像や窓の非表示と再表示、録測入力による追跡の確認には [Stage 結合試験](../../experiments/player-stage-phase3/stage/w2.mjs) の `--static` と `--tracking` を使う。

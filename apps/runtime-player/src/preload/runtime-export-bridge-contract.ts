@@ -107,11 +107,8 @@ export type RuntimeExportStatus =
   | RuntimeExportLoadedStatus
   | RuntimeExportErrorStatus;
 
-export type RuntimeExportOpenDirectoryResult =
-  | {
-      readonly result: "canceled";
-      readonly runtimeExport: RuntimeExportStatus;
-    }
+export type RuntimeExportLoadResult =
+  | { readonly result: "superseded" }
   | {
       readonly result: "loaded";
       readonly runtimeExport: RuntimeExportLoadedStatus;
@@ -121,22 +118,22 @@ export type RuntimeExportOpenDirectoryResult =
       readonly runtimeExport: RuntimeExportErrorStatus;
     };
 
+export type RuntimeExportOpenDirectoryResult =
+  | RuntimeExportLoadResult
+  | {
+      readonly result: "canceled";
+      readonly runtimeExport: RuntimeExportStatus;
+    };
+
 export type RuntimeExportRestoreLastDirectoryRequest = {
   readonly reason?: "startup" | "retry";
 };
 
 export type RuntimeExportRestoreLastDirectoryResult =
+  | RuntimeExportLoadResult
   | {
       readonly result: "not-configured";
       readonly runtimeExport: RuntimeExportStatus;
-    }
-  | {
-      readonly result: "loaded";
-      readonly runtimeExport: RuntimeExportLoadedStatus;
-    }
-  | {
-      readonly result: "error";
-      readonly runtimeExport: RuntimeExportErrorStatus;
     };
 
 export type RuntimeExportApi = {

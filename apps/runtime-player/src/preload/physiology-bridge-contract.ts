@@ -139,15 +139,18 @@ export type PhysiologyActionResult = {
 export type RuntimePlayerPhysiologyApi = {
   readonly getStatus: () => Promise<PhysiologyStatus>;
   readonly updateTone: (
-    request: PhysiologyToneUpdateRequest
+    request: PhysiologyToneUpdateRequest,
+    expected: PhysiologyRuntimeExportRef
   ) => Promise<PhysiologyActionResult>;
   readonly setStagePresenceEnabled: (
-    request: PhysiologyStagePresenceEnabledRequest
+    request: PhysiologyStagePresenceEnabledRequest,
+    expected: PhysiologyRuntimeExportRef
   ) => Promise<PhysiologyActionResult>;
   readonly resetSection: (
-    request: PhysiologySectionResetRequest
+    request: PhysiologySectionResetRequest,
+    expected: PhysiologyRuntimeExportRef
   ) => Promise<PhysiologyActionResult>;
-  readonly retryProfileSave: () => Promise<PhysiologyActionResult>;
+  readonly retryProfileSave: (expected: PhysiologyRuntimeExportRef) => Promise<PhysiologyActionResult>;
   readonly onStatusChanged: (
     callback: (status: PhysiologyStatus) => void
   ) => () => void;

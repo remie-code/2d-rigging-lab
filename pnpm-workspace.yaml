@@ -1,5 +1,7 @@
 packages:
   - packages/*
+  - '!packages/stage3d-format'
+  - '!packages/stage3d-exporter'
   - apps/*
 
 auditConfig:

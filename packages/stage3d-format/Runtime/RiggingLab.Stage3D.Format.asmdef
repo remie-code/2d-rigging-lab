@@ -1,0 +1,6 @@
+{
+  "name": "RiggingLab.Stage3D.Format",
+  "rootNamespace": "RiggingLab.Stage3D.Format",
+  "overrideReferences": true,
+  "precompiledReferences": ["Newtonsoft.Json.dll"]
+}

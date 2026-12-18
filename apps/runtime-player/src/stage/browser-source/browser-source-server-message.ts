@@ -1,4 +1,5 @@
 import type { RuntimePlayerLiveParameterFrame } from "../../preload/live-parameter-bridge-contract";
+import { parseStageFrame } from "../../shared/stage-frame";
 import {
   runtimePlayerBrowserSourceProtocolVersion,
   type RuntimePlayerBrowserSourceRuntimeExportPayload,
@@ -631,6 +632,7 @@ function readStageDisplayState(
     return null;
   }
 
+  const frame = parseStageFrame(value.frame);
   const bounds = value.stageWindow.bounds === null
     ? null
     : readStageWindowBounds(value.stageWindow.bounds);
@@ -639,6 +641,7 @@ function readStageDisplayState(
     : readStageViewTransform(value.stageView.transform);
 
   if (
+    frame === null ||
     bounds === null && value.stageWindow.bounds !== null ||
     transform === null && value.stageView.transform !== null
   ) {
@@ -646,6 +649,7 @@ function readStageDisplayState(
   }
 
   return {
+    frame,
     stageWindow: {
       bounds
     },
@@ -683,7 +687,7 @@ function readStageWindowBounds(
 function readStageViewTransform(
   value: unknown
 ): RuntimePlayerBrowserSourceStageDisplayState["stageView"]["transform"] {
-  if (!isRecord(value) || value.coordinateSpace !== "stage-viewport-px-v1") {
+  if (!isRecord(value) || value.coordinateSpace !== "stage-frame-center-v2") {
     return null;
   }
 
@@ -710,7 +714,7 @@ function readStageViewTransform(
       x: pan.x,
       y: pan.y
     },
-    coordinateSpace: "stage-viewport-px-v1"
+    coordinateSpace: value.coordinateSpace
   };
 }
 

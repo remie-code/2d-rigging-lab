@@ -91,6 +91,7 @@ export type RuntimePlayerInputCalibrationPromptStatus =
   | "ok";
 
 export type RuntimePlayerInputCalibrationPromptSnapshot = {
+  readonly rejection?: "missing-frame" | "missing-position" | "insufficient-movement" | "missing-neutral" | undefined;
   readonly key: RuntimePlayerInputCalibrationPromptKey;
   readonly label: string;
   readonly status: RuntimePlayerInputCalibrationPromptStatus;
@@ -116,6 +117,18 @@ export type RuntimePlayerInputCalibrationSnapshot = {
   readonly canFinish: boolean;
 };
 
+/** Only present while the tracking host is bound to a 3D child. No raw poses cross this bridge. */
+export type RuntimePlayerThreeDCalibrationStatus = {
+  readonly generation: number;
+  readonly phase: "loading" | "uncalibrated" | "calibrating" | "ready" | "failed" | "read-failed";
+  readonly profileId: string | null;
+  readonly valid: boolean;
+  readonly revision: number;
+  readonly tracking: "offline" | "tracked" | "untracked";
+  readonly canLookForward: boolean;
+  readonly message: string;
+};
+
 export type RuntimePlayerInputProfileStatus = {
   readonly source: "ifacialmocap";
   readonly transport: "udp";
@@ -129,6 +142,7 @@ export type RuntimePlayerInputProfileStatus = {
   };
   readonly temporaryDefaultsActive: boolean;
   readonly sessionNeutral: RuntimePlayerInputSessionNeutralSnapshot | null;
+  readonly threeDCalibration?: RuntimePlayerThreeDCalibrationStatus;
   readonly calibration: RuntimePlayerInputCalibrationSnapshot | null;
 };
 
@@ -138,18 +152,22 @@ export type RuntimePlayerInputProfileActionResultKind =
   | "validation-error";
 
 export type RuntimePlayerInputProfileActionResult = {
+  /** A later selection owns the current feedback and status. */
+  readonly superseded?: true;
   readonly result: RuntimePlayerInputProfileActionResultKind;
   readonly message: string;
   readonly status: RuntimePlayerInputProfileStatus;
 };
 
 export type RuntimePlayerInputProfileStartCalibrationRequest = {
+  readonly profileId?: string | null;
   readonly displayName?: string;
   readonly mode?: RuntimePlayerInputCalibrationMode;
   readonly section?: RuntimePlayerInputCalibrationSectionKey;
 };
 
 export type RuntimePlayerInputProfileFinishCalibrationRequest = {
+  readonly sessionId?: string;
   readonly displayName?: string;
 };
 
@@ -157,19 +175,23 @@ export type RuntimePlayerInputProfileSetActiveRequest = {
   readonly profileId: string;
 };
 
+export type RuntimePlayerLookForwardRequest =
+  | { readonly kind: "2d"; readonly profileId: string | null }
+  | { readonly kind: "3d"; readonly profileId: string | null; readonly generation: number };
+
 export type RuntimePlayerInputProfileApi = {
   readonly getStatus: () => Promise<RuntimePlayerInputProfileStatus>;
   readonly setActiveProfile: (
     request: RuntimePlayerInputProfileSetActiveRequest
   ) => Promise<RuntimePlayerInputProfileActionResult>;
   readonly useTemporaryDefaults: () => Promise<RuntimePlayerInputProfileActionResult>;
-  readonly lookForward: () => Promise<RuntimePlayerInputProfileActionResult>;
+  readonly lookForward: (request?: RuntimePlayerLookForwardRequest) => Promise<RuntimePlayerInputProfileActionResult>;
   readonly startCalibration: (
     request?: RuntimePlayerInputProfileStartCalibrationRequest
   ) => Promise<RuntimePlayerInputProfileActionResult>;
-  readonly cancelCalibration: () => Promise<RuntimePlayerInputProfileActionResult>;
-  readonly recordCalibrationSample: () => Promise<RuntimePlayerInputProfileActionResult>;
-  readonly advanceCalibrationPrompt: () => Promise<RuntimePlayerInputProfileActionResult>;
+  readonly cancelCalibration: (request?: { sessionId: string }) => Promise<RuntimePlayerInputProfileActionResult>;
+  readonly recordCalibrationSample: (request?: { sessionId: string }) => Promise<RuntimePlayerInputProfileActionResult>;
+  readonly advanceCalibrationPrompt: (request?: { sessionId: string }) => Promise<RuntimePlayerInputProfileActionResult>;
   readonly finishCalibration: (
     request?: RuntimePlayerInputProfileFinishCalibrationRequest
   ) => Promise<RuntimePlayerInputProfileActionResult>;

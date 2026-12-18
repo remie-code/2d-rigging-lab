@@ -1,6 +1,8 @@
-import { clipboard, ipcMain, type BrowserWindow } from "electron";
+import { clipboard, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { assertControlSender, isWindowSender, sendControlEvent } from "./window-management/control-ipc";
 
 import { stageViewBridgeChannels } from "../preload/stage-view-bridge-channels";
+import { defaultStageFrame, type StageFrame } from "../shared/stage-frame";
 import type {
   RuntimePlayerStageRenderMetricsSnapshot
 } from "../preload/performance-diagnostics-contract";
@@ -31,6 +33,7 @@ import {
 } from "./performance-diagnostics-metrics-validation";
 
 export interface RegisterStageViewBridgeHandlersInput {
+  readonly getFrame?: () => StageFrame;
   readonly windows: RuntimePlayerWindowSet;
   readonly windowState: RuntimePlayerWindowStateController;
   readonly state?: RuntimePlayerStageViewStatusState;
@@ -39,9 +42,12 @@ export interface RegisterStageViewBridgeHandlersInput {
     settings: RuntimePlayerStageMotionSettings
   ) => void;
   readonly onStageWindowReopened?: () => void | Promise<void>;
+  readonly focusThreeDPreview?: () => Promise<void> | null;
+  readonly isThreeD?: () => boolean;
 }
 
 export interface RuntimePlayerStageViewBridgeRegistration {
+  publishFrame(frame: StageFrame): void;
   readonly statusState: RuntimePlayerStageViewStatusState;
   getCaptureState(): RuntimePlayerStageCaptureState;
   focusStage(): Promise<RuntimePlayerStageViewActionResult>;
@@ -66,7 +72,7 @@ export function registerStageViewBridgeHandlers(
     arrangeModeEnabled: mutableCaptureState.arrangeModeEnabled
   });
   const publishState = (): void => {
-    sendToWindow(
+    sendControlEvent(
       input.windows.controlWindow,
       stageViewBridgeChannels.stateChanged,
       getState()
@@ -103,12 +109,14 @@ export function registerStageViewBridgeHandlers(
   getRuntimePlayerStageWindowLifecycle(input.windows)
     ?.onStageWindowChanged((event) => {
       if (event.reason === "closed") {
+        latestRenderMetrics = null;
+        sendControlEvent(input.windows.controlWindow, stageViewBridgeChannels.renderMetricsChanged, null);
         mutableCaptureState.arrangeModeEnabled = false;
         mutableCaptureState.clickThroughEnabled = false;
         const status = statusState.setReportedStatus(
           createStageWindowUnavailableStatusReport()
         );
-        sendToWindow(
+        sendControlEvent(
           input.windows.controlWindow,
           stageViewBridgeChannels.statusChanged,
           status
@@ -124,20 +132,56 @@ export function registerStageViewBridgeHandlers(
 
   input.windowState.subscribe(publishState);
 
-  ipcMain.handle(stageViewBridgeChannels.getStatus, () => statusState.getStatus());
-  ipcMain.handle(stageViewBridgeChannels.getState, () => getState());
-  ipcMain.handle(stageViewBridgeChannels.getArrangeState, () =>
+  const stageOnly = new Set<string>([
+    stageViewBridgeChannels.getFrame, stageViewBridgeChannels.getArrangeState,
+    stageViewBridgeChannels.reportStatus, stageViewBridgeChannels.reportViewTransform,
+    stageViewBridgeChannels.reportRenderMetrics
+  ]);
+  const allowedInMain = new Set<string>([
+    stageViewBridgeChannels.getStatus, stageViewBridgeChannels.getState, stageViewBridgeChannels.getViewTransform,
+    stageViewBridgeChannels.getRenderMetrics, stageViewBridgeChannels.focusStage
+  ]);
+  function handle(channel: string, action: (event: IpcMainInvokeEvent, value: unknown) => unknown) {
+    ipcMain.handle(channel, (event, value: unknown) => {
+      if (stageOnly.has(channel)) {
+        if (!isWindowSender(event, input.windows.stageWindow)) throw new Error("ステージからのみ操作できます。");
+      } else if (channel !== stageViewBridgeChannels.getViewTransform || !isWindowSender(event, input.windows.stageWindow)) {
+        assertControlSender(event, input.windows.controlWindow, allowedInMain.has(channel) ? "both" : "settings");
+      }
+      return action(event, value);
+    });
+  }
+
+  handle(stageViewBridgeChannels.getStatus, () => statusState.getStatus());
+  handle(stageViewBridgeChannels.getState, () => getState());
+  handle(stageViewBridgeChannels.retryWindowSave, async () => {
+    const before = input.windowState.getDocument();
+    await input.windowState.retrySave();
+    if (before.stageEnvironment !== input.windowState.getDocument().stageEnvironment) {
+      applyCurrentStageWindowEnvironment();
+    }
+    if (before.stageMotion !== input.windowState.getDocument().stageMotion) {
+      input.onStageMotionSettingsChanged?.(input.windowState.getStageMotionSettings());
+    }
+    if (before.stageView !== input.windowState.getDocument().stageView) {
+      sendToWindow(input.windows.stageWindow, stageViewBridgeChannels.applyViewTransformRequested,
+        input.windowState.getStageViewTransform());
+    }
+    return getState();
+  });
+  handle(stageViewBridgeChannels.getFrame, () => input.getFrame?.() ?? defaultStageFrame);
+  handle(stageViewBridgeChannels.getArrangeState, () =>
     getArrangeState()
   );
-  ipcMain.handle(stageViewBridgeChannels.getViewTransform, () =>
+  handle(stageViewBridgeChannels.getViewTransform, () =>
     input.windowState.getStageViewTransform()
   );
-  ipcMain.handle(stageViewBridgeChannels.getRenderMetrics, () =>
+  handle(stageViewBridgeChannels.getRenderMetrics, () =>
     latestRenderMetrics
   );
-  ipcMain.handle(stageViewBridgeChannels.reportStatus, (_event, report: unknown) => {
+  handle(stageViewBridgeChannels.reportStatus, (_event, report: unknown) => {
     const status = statusState.setReportedStatus(report);
-    sendToWindow(
+    sendControlEvent(
       input.windows.controlWindow,
       stageViewBridgeChannels.statusChanged,
       status
@@ -145,19 +189,19 @@ export function registerStageViewBridgeHandlers(
     publishState();
     return status;
   });
-  ipcMain.handle(
+  handle(
     stageViewBridgeChannels.reportViewTransform,
     (_event, transform: unknown) => {
-      input.windowState.updateStageViewTransform(transform);
+      if (!input.isThreeD?.()) input.windowState.updateStageViewTransform(transform);
       return getState();
     }
   );
-  ipcMain.handle(
+  handle(
     stageViewBridgeChannels.reportRenderMetrics,
     (_event, snapshot: unknown) => {
       latestRenderMetrics =
         readRuntimePlayerStageRenderMetricsSnapshot(snapshot);
-      sendToWindow(
+      sendControlEvent(
         input.windows.controlWindow,
         stageViewBridgeChannels.renderMetricsChanged,
         latestRenderMetrics
@@ -165,15 +209,27 @@ export function registerStageViewBridgeHandlers(
       return latestRenderMetrics;
     }
   );
-  const focusStage = () =>
-    focusStageWindow({
+  const focusStage = async () => {
+    const preview = input.focusThreeDPreview?.();
+    if (preview) {
+      try {
+        await preview;
+        return createStageViewActionResult({ message: "3D preview shown.", status: getState() });
+      } catch {
+        return createStageViewActionResult({
+          result: "error", message: "3D preview could not be shown.", status: getState()
+        });
+      }
+    }
+    return focusStageWindow({
       input,
       mutableCaptureState,
       getState,
       publishCaptureState
     });
-  ipcMain.handle(stageViewBridgeChannels.focusStage, () => focusStage());
-  ipcMain.handle(stageViewBridgeChannels.setArrangeMode, (_event, enabled) =>
+  };
+  handle(stageViewBridgeChannels.focusStage, () => focusStage());
+  handle(stageViewBridgeChannels.setArrangeMode, (_event, enabled) =>
     setArrangeModeEnabled({
       input,
       mutableCaptureState,
@@ -182,7 +238,7 @@ export function registerStageViewBridgeHandlers(
       enabled: readIpcBoolean(enabled)
     })
   );
-  ipcMain.handle(stageViewBridgeChannels.setClickThrough, (_event, enabled) =>
+  handle(stageViewBridgeChannels.setClickThrough, (_event, enabled) =>
     setClickThroughEnabled({
       input,
       mutableCaptureState,
@@ -192,7 +248,7 @@ export function registerStageViewBridgeHandlers(
       source: "control"
     })
   );
-  ipcMain.handle(stageViewBridgeChannels.setAlwaysOnTop, (_event, enabled) =>
+  handle(stageViewBridgeChannels.setAlwaysOnTop, (_event, enabled) =>
     setAlwaysOnTopEnabled({
       input,
       getState,
@@ -200,7 +256,7 @@ export function registerStageViewBridgeHandlers(
       enabled: readIpcBoolean(enabled)
     })
   );
-  ipcMain.handle(
+  handle(
     stageViewBridgeChannels.updateStageMotionSettings,
     (_event, update: unknown) =>
       updateStageMotionSettings({
@@ -210,10 +266,10 @@ export function registerStageViewBridgeHandlers(
         update
       })
   );
-  ipcMain.handle(stageViewBridgeChannels.copyWindowTitle, () =>
+  handle(stageViewBridgeChannels.copyWindowTitle, () =>
     copyStageWindowTitle(input, getState)
   );
-  ipcMain.handle(stageViewBridgeChannels.resetView, () => {
+  handle(stageViewBridgeChannels.resetView, () => {
     const transform = input.windowState.updateStageViewTransform(
       createResetRuntimePlayerStageViewTransform()
     );
@@ -228,7 +284,7 @@ export function registerStageViewBridgeHandlers(
       status: getState()
     });
   });
-  ipcMain.handle(stageViewBridgeChannels.centerModel, () => {
+  handle(stageViewBridgeChannels.centerModel, () => {
     const transform = input.windowState.updateStageViewTransform(
       centerRuntimePlayerStageViewTransform(
         input.windowState.getStageViewTransform()
@@ -251,6 +307,8 @@ export function registerStageViewBridgeHandlers(
     getCaptureState: () =>
       createRuntimePlayerStageCaptureState(input, mutableCaptureState),
     focusStage,
+    publishFrame: (frame) =>
+      sendToWindow(input.windows.stageWindow, stageViewBridgeChannels.frameChanged, frame),
     publishDisplayViewTransform: (transform) => {
       sendToWindow(
         input.windows.stageWindow,
@@ -280,6 +338,7 @@ function sendToWindow(
   window: BrowserWindow,
   channel: string,
   payload: RuntimePlayerStageViewStatus |
+    StageFrame |
     RuntimePlayerStageStateSnapshot |
     RuntimePlayerStageRenderMetricsSnapshot |
     RuntimePlayerStageViewTransform |
@@ -336,7 +395,8 @@ function createRuntimePlayerStageCaptureState(
     arrangeModeEnabled: mutableCaptureState.arrangeModeEnabled,
     clickThroughEnabled: mutableCaptureState.clickThroughEnabled,
     alwaysOnTopEnabled: input.windowState.getStageAlwaysOnTop(),
-    windowTitle: runtimePlayerStageWindowTitle,
+    windowTitle: input.windows.stageWindow.isDestroyed() ? runtimePlayerStageWindowTitle :
+      input.windows.stageWindow.getTitle?.() ?? runtimePlayerStageWindowTitle,
     background: "transparent",
     stageUi: mutableCaptureState.arrangeModeEnabled
       ? "arrange-overlay-visible"

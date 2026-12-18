@@ -1,0 +1,305 @@
+using System;
+using System.Collections.Concurrent;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.Serialization;
+using System.Text;
+using System.Threading;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using RiggingLab.Stage3D.Transport;
+
+static class TransportTests
+{
+    const string Session = "synthetic-session";
+    const string Token = "synthetic-authentication";
+    static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
+    static int rejected;
+
+    static void Check(bool ok, string reason)
+    {
+        if (!ok) throw new Exception(reason);
+    }
+
+    static JObject Request(string type, int seq) => new JObject {
+        ["type"] = type, ["v"] = 1, ["seq"] = seq, ["session"] = Session
+    };
+
+    static JObject Configure()
+    {
+        var message = Request("configure", 1);
+        message["manifestPath"] = @"C:\synthetic\合成\model.stage3d.json";
+        message["modelId"] = "synthetic-model";
+        message["sha256"] = new string('a', 64);
+        message["senderName"] = "RiggingLab-Stage-test-transport";
+        message["previewVisible"] = false;
+        message["revision"] = 0;
+        message["frame"] = new JObject {
+            ["logicalWidth"] = 1080, ["logicalHeight"] = 1920, ["pixelWidth"] = 720, ["pixelHeight"] = 1280
+        };
+        message["view"] = new JObject {
+            ["coordinateSpace"] = "stage-frame-center-v2", ["zoomScale"] = 1,
+            ["pan"] = new JObject { ["x"] = -0.25, ["y"] = 1 }
+        };
+        return message;
+    }
+
+    static JObject Input(int seq)
+    {
+        var m = Request("input", seq);
+        m["sampleSeq"] = seq;
+        m["observedMs"] = seq * 10;
+        m["ageMs"] = 0;
+        m["tracked"] = true;
+        if (seq == 5) m["motionMirror"] = true;
+        var calibration = new JObject { ["revision"] = seq, ["valid"] = true };
+        foreach (var key in new[] { "headDeg", "positionM", "leftEyeDeg", "rightEyeDeg" })
+        {
+            m[key] = new JObject { ["x"] = 1, ["y"] = 2, ["z"] = 0 };
+            calibration[key] = m[key];
+        }
+        m["calibration"] = calibration;
+        var names = new[] { "jawOpen", "mouthFunnel", "mouthPucker", "mouthClose", "eyeBlink_L", "eyeBlink_R",
+            "mouthSmile_L", "mouthSmile_R", "mouthStretch_L", "mouthStretch_R", "mouthLowerDown_L",
+            "mouthLowerDown_R", "mouthUpperUp_L", "mouthUpperUp_R" };
+        m["weights"] = new JArray(names.Select(n => new JObject { ["name"] = n, ["value"] = 0.4 }));
+        return m;
+    }
+
+    static string Line(JObject message) => message.ToString(Formatting.None) + "\n";
+
+    sealed class Connection : IDisposable
+    {
+        readonly TcpClient peer;
+        readonly StreamReader reader;
+        readonly NetworkStream socket;
+        int expectedSeq;
+        public readonly StageTransport child;
+
+        public Connection(Action timeout = null)
+        {
+            var server = new TcpListener(IPAddress.Loopback, 0);
+            server.Start();
+            try
+            {
+                string port = ((IPEndPoint)server.LocalEndpoint).Port.ToString();
+                child = new StageTransport(new[] { "-stagePort", port, "-stageSession", Session }, timeout);
+                peer = server.AcceptTcpClient();
+                peer.NoDelay = true;
+                peer.ReceiveTimeout = 3000;
+                socket = peer.GetStream();
+                reader = new StreamReader(socket, Utf8);
+                Check((string)Receive("hello")["token"] == Token, "hello token");
+            }
+            finally { server.Stop(); }
+        }
+
+        public void Write(byte[] data) => socket.Write(data, 0, data.Length);
+        public void Send(string text) => Write(Utf8.GetBytes(text));
+
+        public JObject Receive(string type, int reply = 0)
+        {
+            var result = JObject.Parse(reader.ReadLine() ?? throw new EndOfStreamException());
+            Check((int)result["v"] == 1 && (string)result["session"] == Session &&
+                (int)result["seq"] == ++expectedSeq && (string)result["type"] == type, "response envelope " + type);
+            Check(reply == 0 ? result["replyTo"] == null : (int)result["replyTo"] == reply, "replyTo");
+            return result;
+        }
+
+        public JObject Control(string type)
+        {
+            JObject command = null;
+            Check(SpinWait.SpinUntil(() => child.TryRead(out command), 3000), "control timeout " + type);
+            Check((string)command["type"] == type, "control ordering");
+            return command;
+        }
+
+        public void Ready()
+        {
+            var data = Utf8.GetBytes(Line(Configure()));
+            int split = Array.IndexOf(data, (byte)0xe5) + 1; // Inside the first Japanese character.
+            Check(split > 0, "split position");
+            Write(data.Take(split).ToArray());
+            Check(!child.TryRead(out _), "incomplete message");
+            Write(data.Skip(split).ToArray());
+            Check(JToken.DeepEquals(Control("configure"), Configure()), "UTF-8 configure");
+            child.Send(new JObject { ["type"] = "ready", ["replyTo"] = 1, ["enabled"] = false });
+            Receive("ready", 1);
+        }
+
+        public void CheckClosed()
+        {
+            Check(SpinWait.SpinUntil(() => child.Disconnected, 3000), "disconnect timeout");
+            Check(!child.TryRead(out _), "control after disconnect");
+        }
+
+        public void Eof()
+        {
+            peer.Close();
+            CheckClosed();
+        }
+
+        public void Dispose()
+        {
+            child.Dispose();
+            reader.Dispose();
+            peer.Dispose();
+        }
+    }
+
+    static void RoundTrip()
+    {
+        using var c = new Connection();
+        c.Ready();
+        var preview = Request("preview", 2);
+        preview["visible"] = true;
+        c.Send(Line(preview) + Line(Input(3)) + Line(Request("ping", 4)) + Line(Input(5)));
+        c.Receive("inputAck", 3);
+        c.Receive("inputAck", 5);
+        var input = c.child.ReadInput();
+        Check(input.IsNewSample && input.Sample.SampleSeq == 5 && input.Sample.MotionMirror &&
+            input.Sample.Calibration.Revision == 5 &&
+            input.ReceivedMs >= 0 && input.ReceivedMs <= c.child.NowMs, "latest input and calibration");
+        Check(!c.child.ReadInput().IsNewSample, "duplicate input");
+        c.Control("preview");
+        Check((int)c.Control("ping")["seq"] == 4, "main-thread heartbeat");
+        c.child.Send(new JObject { ["type"] = "pong", ["replyTo"] = 4 });
+        c.Receive("pong", 4);
+
+        var view = Request("view", 6);
+        view["revision"] = 1;
+        view["view"] = Configure()["view"];
+        var frame = Request("frame", 7);
+        frame["frame"] = Configure()["frame"];
+        var output = Request("output", 8);
+        output["enabled"] = false;
+        c.Send(Line(view) + Line(frame) + Line(output));
+        c.Control("view");
+        c.Control("frame");
+        c.Control("output");
+        string ping = Line(Request("ping", 9));
+        c.Send(ping.PadLeft(StageWire.MaxBytes + 1));
+        c.Control("ping");
+        c.child.Send(new JObject { ["type"] = "pong", ["replyTo"] = 9 });
+        c.Receive("pong", 9);
+        c.Send(Line(Request("stop", 10)));
+        c.Control("stop");
+        c.child.Send(new JObject { ["type"] = "stopped", ["replyTo"] = 10 });
+        c.child.Dispose();
+        c.Receive("stopped", 10);
+    }
+
+    static void Reject(Action<Connection> send, string code = "IPC_INVALID", bool ready = false)
+    {
+        using var c = new Connection();
+        if (ready) c.Ready();
+        send(c);
+        var error = c.Receive("error");
+        Check((string)error["code"] == code && (string)error["message"] == code &&
+            !Line(error).Contains(Token) && error.Count == 6, "unexpected error or raw data");
+        c.CheckClosed();
+        rejected++;
+    }
+
+    static void InputWithoutRender()
+    {
+        using var c = new Connection();
+        c.Ready();
+        for (int seq = 2; seq <= 101; seq++)
+        {
+            c.Send(Line(Input(seq)));
+            c.Receive("inputAck", seq);
+        }
+        var frame = c.child.ReadInput();
+        Check(frame.IsNewSample && frame.Sample.SampleSeq == 101 && frame.Sample.Calibration.Revision == 101,
+            "latest input after 100 ACKs");
+        foreach (JToken value in new JToken[] { double.NaN, double.PositiveInfinity, new string('a', StageWire.MaxBytes) })
+        {
+            try { c.child.Send(new JObject { ["type"] = "test", ["invalid"] = value }); }
+            catch (InvalidDataException) { rejected++; continue; }
+            throw new Exception("Bad outbound message accepted");
+        }
+        c.Send(Line(Request("ping", 102)));
+        Check((int)c.Control("ping")["seq"] == 102, "heartbeat must wait for a render tick");
+    }
+
+    static void ParentLoss()
+    {
+        int released = 0, stalled = 0, full = 0;
+        // A stopped writer cannot consume queued bytes. Build just that state
+        // without racing a real worker or depending on the size of a TCP buffer.
+        var type = typeof(StageTransport);
+        var blocked = (StageTransport)FormatterServices.GetUninitializedObject(type);
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        using var pending = new BlockingCollection<byte[]>(1);
+        pending.Add(new byte[] { 1 });
+        void Set(string field, object value) => type.GetField(field, flags).SetValue(blocked, value);
+        Set("gate", new object());
+        Set("session", Session);
+        Set("outgoing", pending);
+        Set("onDisconnectTimeout", (Action)(() => Interlocked.Increment(ref full)));
+        type.GetMethod("Disconnect", flags).Invoke(blocked, new object[] { "IPC_INVALID" });
+        Check(blocked.Disconnected && pending.IsAddingCompleted, "queue overflow did not disconnect");
+        using (var normal = new Connection(() => Interlocked.Increment(ref released)))
+        {
+            normal.Ready();
+            normal.Eof();
+        }
+        using var hung = new Connection(() => Interlocked.Increment(ref stalled));
+        hung.Ready();
+        hung.Eof();
+        Thread.Sleep(100);
+        Check(stalled == 0, "shutdown grace omitted");
+        Check(SpinWait.SpinUntil(() => Volatile.Read(ref stalled) == 1, 5000), "missing shutdown fallback");
+        Thread.Sleep(100);
+        Check(Volatile.Read(ref full) == 1, "send overflow launched more than one shutdown fallback");
+        Check(Volatile.Read(ref released) == 0, "normal cleanup triggered fallback");
+    }
+
+    static void Main()
+    {
+        Environment.SetEnvironmentVariable("STAGE_TOKEN", Token);
+        RoundTrip();
+        InputWithoutRender();
+        ParentLoss();
+
+        void Bad(Action<JObject> mutate)
+        {
+            var message = Configure();
+            mutate(message);
+            Reject(c => c.Send(Line(message)));
+        }
+        Bad(m => m["session"] = "old");
+        Bad(m => m["seq"] = 2);
+        Bad(m => m["v"] = 2);
+        Bad(m => m["replyTo"] = 1);
+        Bad(m => m.Remove("view"));
+        Bad(m => m["frame"]["logicalHeight"] = "1920");
+        Bad(m => m["view"]["pan"]["x"] = false);
+        Bad(m => m["senderName"] = "RiggingLab-Stage-not-test");
+        Bad(m => m["senderName"] = "RiggingLab-Stage-test-\0x");
+        Bad(m => m["senderName"] = "RiggingLab-Stage-test-" + new string('字', 90));
+        Bad(m => m["senderName"] = "RiggingLab-Stage-test-" + new string('a', 255));
+        Reject(c => c.Write(new byte[] { 0xc0, 0xaf, 10 }));
+        Reject(c => c.Send("\uFEFF" + Line(Configure())));
+        Reject(c => c.Send(Line(Configure()).Replace("\"seq\":1", "\"seq\":1,\"seq\":1")));
+        Reject(c => c.Send(Line(Configure()).Replace("-0.25", "1e400")));
+        Reject(c => c.Send(Line(Configure()).Replace("-0.25", "NaN")));
+        Reject(c => c.Send(Line(Configure()).PadLeft(StageWire.MaxBytes + 2)));
+        Reject(c => c.Send(Line(Request("ping", 1))));
+        Reject(c => c.Send(Line(Configure()) + Line(Input(2))));
+        Reject(c => c.Send(Line(Request("stop", 1))), ready: true);
+        Reject(c => c.Send(Line(Request("unknown", 2))), ready: true);
+        Reject(c => c.Send(Line(Request("stop", 2)) + Line(Request("ping", 3))), ready: true);
+        var invalid = Input(2);
+        invalid["weights"][0]["value"] = 2;
+        Reject(c => c.Send(Line(invalid)), "INPUT_INVALID", true);
+        var invalidDirection = Input(2);
+        invalidDirection["motionMirror"] = "true";
+        Reject(c => c.Send(Line(invalidDirection)), "INPUT_INVALID", true);
+        Console.WriteLine($"PASS: loopback, input/ACK, render heartbeat, stop, EOF, shutdown fallback and {rejected} rejections.");
+    }
+}

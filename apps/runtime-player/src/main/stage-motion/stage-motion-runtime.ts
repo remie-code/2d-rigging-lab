@@ -4,8 +4,9 @@ import type {
   RuntimePlayerStageMotionSettings,
   RuntimePlayerStageViewTransform
 } from "../../preload/runtime-player-bridge-contract";
-import { normalizeInputProfileHeadPositionDepth } from "../input-profiles/input-profile-head-position-normalization";
-import type { InputProfile } from "../input-profiles/input-profile-document";
+import { compensateStagePanForLegacyZoom } from "../../shared/stage-frame";
+import { normalizeInputProfileHeadPositionDepth } from "../controllers/tracking/input-profiles/input-profile-head-position-normalization";
+import type { InputProfile } from "../controllers/tracking/input-profiles/input-profile-document";
 import { normalizeRuntimePlayerStageViewTransform } from "../window-state/window-state-document";
 import { normalizeInputProfileHeadPositionHorizontal } from "./stage-motion-input";
 import type { RuntimePlayerStageMotionDrive } from "../presence/stage-presence-drive";
@@ -24,6 +25,7 @@ export class RuntimePlayerStageMotionRuntime {
   private runtimeState: RuntimePlayerStageMotionRuntimeState =
     createResetStageMotionRuntimeState();
   private previousFrameTimestampMs: number | null = null;
+  private mirror = true;
 
   reset(): void {
     this.runtimeState = createResetStageMotionRuntimeState();
@@ -34,6 +36,7 @@ export class RuntimePlayerStageMotionRuntime {
     readonly baseTransform: RuntimePlayerStageViewTransform;
     readonly settings: RuntimePlayerStageMotionSettings;
     readonly trackingFrame: TrackingFrame | null;
+    readonly mirror?: boolean;
     readonly inputProfile: InputProfile | null;
     readonly sessionNeutral: RuntimePlayerInputSessionNeutralSnapshot | null;
     /**
@@ -91,10 +94,16 @@ export class RuntimePlayerStageMotionRuntime {
       ? 0
       : Math.max(0, input.trackingFrame.timestampMs -
         this.previousFrameTimestampMs);
+    // Reorient the horizontal filter without disturbing the depth history.
+    const mirror = input.mirror ?? true;
+    if (mirror !== this.mirror) {
+      this.runtimeState = { ...this.runtimeState, smoothedOffsetX: -this.runtimeState.smoothedOffsetX };
+      this.mirror = mirror;
+    }
     const result = composeRuntimePlayerStageMotionTransform({
       baseTransform,
       settings: input.settings,
-      horizontalInput,
+      horizontalInput: mirror || horizontalInput === null ? horizontalInput : -horizontalInput,
       depthInput,
       elapsedMs,
       previousState: this.runtimeState
@@ -139,10 +148,13 @@ export class RuntimePlayerStageMotionRuntime {
     const stageYOffsetPx = drive.stageYOffsetPx ?? 0;
     const speechStageScale = drive.speechStageScale ?? 1;
     const hasSpeechMotion = stageYOffsetPx !== 0 || speechStageScale !== 1;
+    // Presence already compensated for its own zoom. Apply only the speech delta.
+    const zoomScale = result.transform.zoomScale * speechStageScale;
+    const pan = compensateStagePanForLegacyZoom(result.transform.pan, zoomScale - result.transform.zoomScale);
     const transform = hasSpeechMotion ? {
       ...result.transform,
-      zoomScale: result.transform.zoomScale * speechStageScale,
-      pan: { ...result.transform.pan, y: result.transform.pan.y + stageYOffsetPx }
+      zoomScale,
+      pan: { x: pan.x, y: pan.y + stageYOffsetPx }
     } : result.transform;
     return {
       browserSourceTransform: transform,

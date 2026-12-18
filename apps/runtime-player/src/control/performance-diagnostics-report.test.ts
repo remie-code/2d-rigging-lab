@@ -1,3 +1,4 @@
+import { defaultStageFrame } from "../shared/stage-frame";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -723,6 +724,72 @@ describe("Performance Diagnostics report", () => {
   });
 });
 
+describe("missing and interrupted samples", () => {
+  function report(...samples: PerformanceDiagnosticsCaptureSample[]) {
+    return createPerformanceDiagnosticsReport({
+      target: "both", startedAtIso: "2026-01-01T00:00:00Z", endedAtIso: "2026-01-01T00:00:01Z",
+      requestedDurationMs: 1000, durationMs: 1000, samples
+    });
+  }
+  function sample(renderCount: number, client = 1) {
+    const metrics = createMetrics({ renderCount });
+    const browser = createBrowserSourceStatus({ connectedClientCount: 1, renderMetrics: metrics });
+    return createSample({
+      nativeStageMetrics: metrics,
+      browserSourceStatus: { ...browser, latestRendererDiagnostics: { ...browser.latestRendererDiagnostics!, clientId: client } }
+    });
+  }
+
+  it("distinguishes a missing Browser status, one snapshot, an actual zero, and missing applied counts", () => {
+    const first = createSample({ nativeStageMetrics: createMetrics(), browserSourceStatus: null });
+    const missing = report(first);
+    expect(missing.nativeStage.renderFps).toBeNull();
+    expect(missing.browserSource.availability).toBe("metrics-unavailable");
+    expect(missing.browserSource.browserSourceClientCount).toBeNull();
+    expect(missing.input.inputPacketCount).toBeNull();
+    const { liveRenderInputEvaluationDurationSampleCount, compiledEvaluatorFrameCount, ...metrics } = createMetrics();
+    const second = createSample({ nativeStageMetrics: metrics });
+    const result = report(first, second);
+    expect(result.nativeStage.renderFps).toBe(0);
+    expect(result.nativeStage.appliedLiveFrameFps).toBeNull();
+    expect(result.nativeStage.compiledEvaluatorFrameCount).toBeNull();
+    expect(result.browserSource.availability).toBe("no-browser-source-client");
+  });
+
+  it("invalidates samples across resets, including a counter that recovered before the end", () => {
+    const result = report(sample(10), sample(1), sample(20));
+    expect(result.nativeStage.availability).toBe("metrics-unavailable");
+    expect(result.browserSource.availability).toBe("metrics-unavailable");
+  });
+
+  it("discards only a changed Browser client or a recreated Stage", () => {
+    const changed = report(sample(1), sample(5, 2));
+    expect(changed.nativeStage.renderFps).toBe(4);
+    expect(changed.browserSource.renderFps).toBeNull();
+    const destroyed = sample(3);
+    const recreated = report(sample(1), {
+      ...destroyed, stage: { ...destroyed.stage, windowState: "destroyed" }
+    }, sample(5));
+    expect(recreated.nativeStage.renderFps).toBeNull();
+    expect(recreated.browserSource.renderFps).toBe(4);
+  });
+
+  it("keeps connection diagnostics in 3D while suppressing all prior 2D model and rendering values", () => {
+    const status = createBrowserSourceStatus({
+      connectedClientCount: 1, renderMetrics: createMetrics({ renderCount: 12345 }), sourceFps: 44.4
+    });
+    const markup = renderToStaticMarkup(createElement(PerformanceDiagnosticsPage, {
+      disabledReason: "3Dはフレーム計測の対象外です。", modelName: "現在の姿",
+      inputStatus: createInputStatus({ estimatedFps: 60 }), stageState: null,
+      nativeStageMetrics: null, browserSourceStatus: status, onCopyReport: vi.fn()
+    }));
+    for (const label of ["現在の姿", "60.0 fps", "WebGL2", "接続数", "3Dはフレーム計測の対象外"]) {
+      expect(markup).toContain(label);
+    }
+    expect(markup).not.toMatch(/12345|44\.4|token_fixture|ソース時刻のFPS/);
+  });
+});
+
 describe("PerformanceDiagnosticsPage", () => {
   it("renders empty native and Browser Source states clearly", () => {
     const markup = renderToStaticMarkup(
@@ -738,17 +805,12 @@ describe("PerformanceDiagnosticsPage", () => {
       })
     );
 
-    expect(markup).toContain("Performance Diagnostics Capture");
-    expect(markup).toContain("Waiting for native Stage metrics");
-    expect(markup).toContain("No Browser Source client connected");
-    expect(markup).toContain("Input Receive FPS");
-    expect(markup).toContain("Input Packet Count");
-    expect(markup).toContain("Native Render FPS");
-    expect(markup).toContain("Browser Render FPS");
-    expect(markup).toContain("Browser Source Timestamp FPS");
-    expect(markup).not.toContain(">Source FPS<");
-    expect(markup).toContain("Copy Report");
-    expect(markup).toContain("No capture report yet.");
+    for (const label of ["計測対象", "描画情報を待っています", "未接続", "現在の受信速度", "受信数",
+      "ステージ", "Browser Source", "ソース時刻のFPS", "結果をコピー", "未計測", "反映", "描画"]) {
+      expect(markup).toContain(label);
+    }
+    expect(markup).not.toContain("token_fixture");
+    expect(markup).not.toContain("0.0</strong>");
   });
 });
 
@@ -896,6 +958,7 @@ function createBrowserSourceStatus(input: {
       producedAtIso: "2026-06-25T00:00:01.000Z"
     },
     stageDisplayState: {
+      frame: defaultStageFrame,
       stageWindow: {
         bounds: {
           x: 10,
@@ -974,6 +1037,14 @@ function createMetrics(
     evaluationCacheHitCount: 0,
     evaluationCacheMissCount: 0,
     evaluationCacheInvalidationCount: 0,
+    compiledEvaluatorFrameCount: 0,
+    compiledRenderFrameCount: 0,
+    transientCompileCount: 0,
+    transientInstanceCount: 0,
+    publicSnapshotMaterializationCount: 0,
+    runtimeModelInstanceCacheHitCount: 0,
+    runtimeModelInstanceCacheMissCount: 0,
+    runtimeModelInstanceCacheInvalidationCount: 0,
     lastPoseEvaluationDurationMs: null,
     poseEvaluationDurationSampleCount: 0,
     lastSnapshotToRenderDrawableDurationMs: null,

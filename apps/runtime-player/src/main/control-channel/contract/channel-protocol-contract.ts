@@ -1,5 +1,5 @@
 import type { RuntimePlayerMappingSlotId } from "../../../preload/model-mapping-bridge-contract";
-import type { NeutralContext } from "../neutral-context";
+import type { NeutralContext } from "../../controllers/autonomous/control-channel/neutral-context";
 
 /**
  * Control Channel contract (C4 §3 外殻). The contract-of-record is the pure-JSON
@@ -297,4 +297,4 @@ export type RuntimePlayerControlChannelIntentSpeechStreamPayload =
       readonly timeline: readonly RuntimePlayerControlChannelSpeechMoraPayload[];
     }
   | { readonly op: "end"; readonly utteranceId: string };
-import type { SpeechMotionCatalog } from "../speech-motion-assets";
+import type { SpeechMotionCatalog } from "../../controllers/autonomous/control-channel/speech-motion-assets";

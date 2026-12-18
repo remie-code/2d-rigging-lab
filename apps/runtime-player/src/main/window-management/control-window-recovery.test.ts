@@ -139,8 +139,11 @@ describe("RuntimePlayerQuitController", () => {
 
   it("settles failed flush operations and still continues the quit flow", async () => {
     const quit = vi.fn();
+    let finish!: () => void;
+    const disposeOutputs = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
     const quitController = new RuntimePlayerQuitController({
       quit,
+      disposeOutputs,
       disconnectInput: vi.fn(async () => {
         throw new Error("disconnect failed");
       }),
@@ -152,6 +155,10 @@ describe("RuntimePlayerQuitController", () => {
 
     const flush = quitController.handleBeforeQuit(createCloseEvent());
 
+    expect(quitController.handleBeforeQuit(createCloseEvent())).toBe(flush);
+    expect(disposeOutputs).toHaveBeenCalledOnce();
+    expect(quit).not.toHaveBeenCalled();
+    finish();
     await flush;
 
     expect(quitController.hasCompletedQuitFlush()).toBe(true);

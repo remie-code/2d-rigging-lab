@@ -4,7 +4,7 @@ import type { RuntimeExportLoadedPayload } from "../../preload/runtime-export-br
 import {
   createParameterSignatureHash,
   createSafePackageId
-} from "../model-mapping-profiles/model-mapping-export-identity";
+} from "../models/two-d/mapping/profiles/model-mapping-export-identity";
 import type {
   DynamicsTuningRuntimeExportIdentity
 } from "./dynamics-tuning-profile-document";

@@ -1,0 +1,9 @@
+{
+  "name": "com.rigginglab.stage3d-exporter",
+  "version": "1.0.0",
+  "displayName": "RiggingLab Stage 3D Exporter",
+  "unity": "2022.3",
+  "dependencies": {
+    "com.rigginglab.stage3d-format": "1.0.0"
+  }
+}

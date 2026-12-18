@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { semanticSlotDefinitions } from "../live-mapping/semantic-slot-definitions";
+import { semanticSlotDefinitions } from "../models/two-d/mapping/semantic-slot-definitions";
 import {
   createGazeBehavior,
   GAZE_HORIZONTAL_SLOT_ID,

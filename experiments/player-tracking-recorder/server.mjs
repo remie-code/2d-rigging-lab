@@ -9,7 +9,7 @@ import { steps, archive, Recorder } from './recorder.mjs'
 import {
   IFACIALMOCAP_DEFAULT_UDP_PORT as port,
   IFACIALMOCAP_UDP_START_REQUEST_V2 as request,
-} from '../../apps/runtime-player/src/main/input-adapters/ifacialmocap/ifacialmocap-udp-start-request.ts'
+} from '../../apps/runtime-player/src/main/controllers/tracking/input-adapters/ifacialmocap/ifacialmocap-udp-start-request.ts'
 
 export function listen(rec, address, receivePort, targetPort, clock = () => performance.now()) {
   const udp = createSocket('udp4')

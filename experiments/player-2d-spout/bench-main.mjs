@@ -56,9 +56,9 @@ function openSender(log, generation, size, fail) {
 }
 
 function channel(lane, size, fail) {
-  const name = "RiggingLab-W2-Remie2D-" + lane;
+  const name = (size.isolated?.namePrefix ?? "RiggingLab-W2-Remie2D") + "-" + lane;
   const timeout = size.measureMs + size.warmupMs + 12000;
-  const watch = spawn(exe("watch.exe"), [name, String(timeout)], { windowsHide: true });
+  const watch = spawn(exe(size.isolated?.watchExe ?? "watch.exe"), [name, String(timeout)], { windowsHide: true });
   const log = { lane, name, watchPid: watch.pid, events: [], senders: [], paused: [] };
   createInterface({ input: watch.stdout }).on("line", line => {
     const at = now();
@@ -107,7 +107,7 @@ export function setupBenchmark(payload, fail) {
     console.log("Benchmark", index, mode);
     row = { index, mode, renderer, electron: process.versions.electron, model: payload.summary };
     const size = { ...plan, measureMs: plan.durations[index] };
-    channels = mode === "local" ? [] : [channel("A", size, fail)];
+    channels = mode === "send" || mode === "restart" ? [channel("A", size, fail)] : [];
     if (mode === "restart") channels.push(channel("B", size, fail));
     poses = [];
   });

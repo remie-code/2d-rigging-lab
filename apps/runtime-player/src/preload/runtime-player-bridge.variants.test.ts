@@ -38,10 +38,12 @@ describe("installRuntimePlayerBridge variants", () => {
     const callback = vi.fn();
     const status = createVariantStatus();
     const singleRequest = {
+      generation: 7,
       variantGroupId: "vgrp_expression",
       variantId: "var_smile"
     };
     const multiRequest = {
+      generation: 7,
       variantGroupId: "vgrp_accessory",
       variantId: "var_glasses",
       active: false
@@ -50,7 +52,7 @@ describe("installRuntimePlayerBridge variants", () => {
     api.variants.getStatus();
     api.variants.selectSingle(singleRequest);
     api.variants.toggleMulti(multiRequest);
-    api.variants.resetToDefault();
+    api.variants.resetToDefault({ generation: 7 });
     const unsubscribe = api.variants.onStatusChanged(callback);
 
     expect(electronMocks.invoke).toHaveBeenNthCalledWith(
@@ -69,7 +71,8 @@ describe("installRuntimePlayerBridge variants", () => {
     );
     expect(electronMocks.invoke).toHaveBeenNthCalledWith(
       4,
-      runtimeVariantBridgeChannels.resetToDefault
+      runtimeVariantBridgeChannels.resetToDefault,
+      { generation: 7 }
     );
     expect(electronMocks.on).toHaveBeenCalledWith(
       runtimeVariantBridgeChannels.statusChanged,

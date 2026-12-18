@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { isUtf8 } from 'node:buffer'
-import { parseIFacialMocapFrame } from '../../apps/runtime-player/src/main/input-adapters/ifacialmocap/ifacialmocap-frame-parser.ts'
+import { parseIFacialMocapFrame } from '../../apps/runtime-player/src/main/controllers/tracking/input-adapters/ifacialmocap/ifacialmocap-frame-parser.ts'
 
 export const steps = [
   ['楽に正面を向く', 10],

@@ -1,6 +1,8 @@
 import type {
   RuntimePlayerStageRenderMetricsSnapshot
 } from "./performance-diagnostics-contract";
+import type { StageFrame } from "../shared/stage-frame";
+import type { RuntimePlayerStageViewTransform } from "./runtime-player-bridge-contract";
 
 export type RuntimePlayerBrowserSourceBindAddress = "127.0.0.1";
 
@@ -38,16 +40,10 @@ export type RuntimePlayerBrowserSourceStageWindowBounds = {
   readonly height: number;
 };
 
-export type RuntimePlayerBrowserSourceStageViewTransform = {
-  readonly zoomScale: number;
-  readonly pan: {
-    readonly x: number;
-    readonly y: number;
-  };
-  readonly coordinateSpace: "stage-viewport-px-v1";
-};
+export type RuntimePlayerBrowserSourceStageViewTransform = RuntimePlayerStageViewTransform;
 
 export type RuntimePlayerBrowserSourceStageDisplayState = {
+  readonly frame: StageFrame;
   readonly stageWindow: {
     readonly bounds: RuntimePlayerBrowserSourceStageWindowBounds | null;
   };
@@ -111,6 +107,7 @@ export type RuntimePlayerBrowserSourceWsUpgradeRejectReason =
   | "wrong-path"
   | "missing-token"
   | "invalid-token"
+  | "unsupported-protocol"
   | "missing-websocket-key";
 
 export type RuntimePlayerBrowserSourceWsUpgradeRejectedDiagnostic = {

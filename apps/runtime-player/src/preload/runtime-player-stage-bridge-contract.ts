@@ -1,3 +1,4 @@
+import type { StageFrame } from "../shared/stage-frame";
 import type {
   RuntimeExportLoadedPayload,
   RuntimeExportStatus
@@ -32,6 +33,8 @@ export type RuntimePlayerStageRuntimeExportApi = {
 };
 
 export type RuntimePlayerStageViewReporterApi = {
+  readonly getFrame: () => Promise<StageFrame>;
+  readonly onFrameChanged: (callback: (frame: StageFrame) => void) => () => void;
   readonly getViewTransform: () => Promise<RuntimePlayerStageViewTransform>;
   readonly getArrangeState: () => Promise<RuntimePlayerStageArrangeState>;
   readonly reportStatus: (

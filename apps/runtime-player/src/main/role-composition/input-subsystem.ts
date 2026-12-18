@@ -1,40 +1,43 @@
 import type { TrackingFrame } from "../../preload/input-tracking-frame-contract";
 import type { RuntimePlayerInputSessionNeutralSnapshot } from "../../preload/input-profile-bridge-contract";
 import type { RuntimeExportLoadedPayload } from "../../preload/runtime-export-bridge-contract";
-import type { InputProfile } from "../input-profiles/input-profile-document";
-import { registerInputBridgeHandlers as defaultRegisterInputBridgeHandlers } from "../input-bridge-handlers";
-import { registerInputProfileBridgeHandlers as defaultRegisterInputProfileBridgeHandlers } from "../input-profile-bridge-handlers";
-import { registerModelMappingBridgeHandlers as defaultRegisterModelMappingBridgeHandlers } from "../model-mapping-bridge-handlers";
-import { createAutoMappingSlots, createDirectTargetCandidates } from "../live-mapping/runtime-export-auto-mapping";
-import { RuntimePlayerControlChannelOverlayStore } from "../control-channel/control-channel-overlay-store";
+import type { InputProfile } from "../controllers/tracking/input-profiles/input-profile-document";
+import { registerInputBridgeHandlers as defaultRegisterInputBridgeHandlers } from "../controllers/tracking/input-bridge-handlers";
+import { registerInputPreferences } from "../controllers/tracking/input-preferences";
+import { registerInputProfileBridgeHandlers as defaultRegisterInputProfileBridgeHandlers } from "../controllers/tracking/input-profile-bridge-handlers";
+import { ThreeDCalibrationController } from "../controllers/tracking/three-d/three-d-calibration-controller";
+import { registerModelMappingBridgeHandlers as defaultRegisterModelMappingBridgeHandlers } from "../models/two-d/mapping/model-mapping-bridge-handlers";
+import { createAutoMappingSlots, createDirectTargetCandidates } from "../models/two-d/mapping/runtime-export-auto-mapping";
+import { RuntimePlayerControlChannelOverlayStore } from "../controllers/autonomous/control-channel/control-channel-overlay-store";
 import {
   createAutonomousFrameHeart as defaultCreateAutonomousFrameHeart,
   deriveAutonomousSessionSeed
-} from "./autonomous-frame-heart";
+} from "../models/two-d/mapping/autonomous-frame-heart";
 import type { PhysiologyConfigProvider } from "../physiology";
 import {
   deriveStagePresenceStageMotionSettings,
   type RuntimePlayerStageMotionDrive
 } from "../presence/stage-presence-drive";
-import type { RuntimePlayerBodyFollowState } from "../live-mapping/body-follow-state";
-import type { RuntimePlayerVowelLipsyncState } from "../live-mapping/vowel-lipsync-estimator";
-import type { RuntimePlayerLiveMappingState } from "../live-mapping/live-mapping-state";
+import type { RuntimePlayerBodyFollowState } from "../models/two-d/mapping/body-follow-state";
+import type { RuntimePlayerVowelLipsyncState } from "../controllers/tracking/vowel-lipsync-estimator";
+import type { RuntimePlayerLiveMappingState } from "../models/two-d/mapping/live-mapping-state";
 import type { RuntimePlayerLiveParameterBridgeRegistration } from "../live-parameter-bridge-handlers";
-import type { ModelMappingProfileStore } from "../model-mapping-profiles/model-mapping-profile-store";
+import type { ModelMappingProfileStore } from "../models/two-d/mapping/profiles/model-mapping-profile-store";
 import type { RuntimePlayerHostRole } from "../profile-slots/host-role";
 import type { RuntimePlayerWindowSet } from "../window-management/runtime-player-windows";
 
 /**
- * The seam the composition root wires the rest of the app to, regardless of
- * role. The Tracking Host builds the real input/tracking pipeline behind it; the
- * Autonomous Host builds an inert (static-display) implementation. Every method
- * the composition root needs from "the input side" lives here so there is a
- * single, role-selected object rather than scattered runtime `if (role === ...)`
- * checks.
+ * Stage keeps this role-specific subsystem across model changes. Tracking
+ * supplies observations and calibration. Autonomous supplies semantic drives
+ * from physiology and Channel. Both bind a 2D mapping only for the active model.
  */
 export type RuntimePlayerInputSubsystem = {
   /** Diagnostic marker only (never used to branch behaviour at runtime). */
   readonly usesTrackingInput: boolean;
+  readonly startAutoReceive?: () => Promise<void>;
+  readonly getMotionMirror?: () => boolean;
+  /** The tracking host binds a ready 3D child here and detaches it before shutdown. */
+  readonly threeDTracking?: Pick<ThreeDCalibrationController, "bind" | "getStatus">;
   /**
    * Whether this subsystem DRIVES a physiology generator (C3 Domain C). DATA that
    * expresses「生理サブシステムの有無」— the Autonomous Host's frame heart drives
@@ -79,6 +82,7 @@ export type RuntimePlayerInputSubsystem = {
     payload: RuntimeExportLoadedPayload
   ) => Promise<void>;
   readonly clearRuntimeExport: () => void;
+  readonly setProfileWritesBlocked?: (blocked: boolean) => void;
   readonly flushPendingProfileSave: () => Promise<void>;
   readonly disconnect: () => Promise<unknown>;
 };
@@ -118,8 +122,7 @@ export type RuntimePlayerInputSubsystemComposer = (
 ) => RuntimePlayerInputSubsystem;
 
 /**
- * Tracking Host: the current full input/tracking composition, moved verbatim
- * behind the subsystem seam. Builds the three input registrars (input,
+ * Tracking Host: builds the three input registrars (input,
  * input-profile, model-mapping) and exposes them through the shared interface.
  */
 export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemComposer =
@@ -140,10 +143,32 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
       deps.liveParameters.clear();
     };
 
+    const preferences = registerInputPreferences({
+      userDataPath: deps.userDataPath,
+      controlWindow: deps.windows.controlWindow,
+      onMirrorChanged: () => {
+        tracking.refreshMotionMirror();
+        deps.bodyFollowState.resetLateral();
+        deps.requestStageMotionRepublish();
+        void modelMappingBridge.publishLatestParameterFrame(true);
+      }
+    });
+    const tracking = new ThreeDCalibrationController({
+      getMotionMirror: preferences.getMotionMirror,
+      userDataPath: deps.userDataPath,
+      getProfile: () => inputProfileBridge.getStatus(),
+      publish: () => inputProfileBridge.publishStatus()
+    });
+
     const inputBridge = registerInput({
       windows: deps.windows,
-      onTrackingFrame: () => publishLatestParameterFrame(),
+      getPreferences: preferences.getStatus,
+      onTrackingFrame: (rawFrame, observedMs) => {
+        tracking.observe(rawFrame, observedMs);
+        return publishLatestParameterFrame();
+      },
       onInputReset: () => {
+        tracking.reset();
         deps.bodyFollowState.reset();
         deps.vowelLipsyncState.reset();
         deps.resetStageMotion();
@@ -154,16 +179,21 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
       windows: deps.windows,
       inputState: inputBridge.state,
       userDataPath: deps.userDataPath,
-      onProfileChanged: () => {
+      getThreeDCalibration: () => tracking.getCalibration(),
+      getBinding: () => tracking.getBinding(),
+      onLookForward: () => tracking.lookForward(),
+      onProfileChanged: async status => {
+        const selection = tracking.selectProfile(status);
         deps.bodyFollowState.reset();
         deps.vowelLipsyncState.reset();
         deps.resetStageMotion();
         deps.requestStageMotionRepublish();
-        return publishLatestParameterFrame();
+        await Promise.all([selection, publishLatestParameterFrame()]);
       }
     });
     const modelMappingBridge = registerModelMapping({
       windows: deps.windows,
+      getMotionMirror: preferences.getMotionMirror,
       inputState: inputBridge.state,
       mappingState: deps.liveMappingState,
       bodyFollowState: deps.bodyFollowState,
@@ -177,6 +207,12 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
 
     return {
       usesTrackingInput: true,
+      startAutoReceive: inputBridge.startAutoReceive,
+      getMotionMirror: preferences.getMotionMirror,
+      threeDTracking: {
+        bind: runtime => tracking.bind(runtime),
+        getStatus: () => tracking.getStatus()
+      },
       // The Tracking Host body is driven by tracking, not a physiology generator.
       providesPhysiology: false,
       getLatestTrackingFrame: () => inputBridge.state.getLatestTrackingFrame(),
@@ -197,8 +233,14 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
       clearRuntimeExport: () => {
         modelMappingBridge.clearRuntimeExport();
       },
-      flushPendingProfileSave: () => modelMappingBridge.flushPendingProfileSave(),
-      disconnect: () => inputBridge.disconnect()
+      setProfileWritesBlocked: blocked => modelMappingBridge.setProfileWritesBlocked?.(blocked),
+      flushPendingProfileSave: async () => {
+        await Promise.all([modelMappingBridge.flushPendingProfileSave(), preferences.flush(), inputProfileBridge.flushPendingSave()]);
+      },
+      disconnect: async () => {
+        const [status] = await Promise.all([inputBridge.disconnect(), preferences.close(), inputProfileBridge.flushPendingSave()]);
+        return status;
+      }
     };
   };
 

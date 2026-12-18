@@ -26,6 +26,7 @@ import type {
   RuntimePlayerStagePngCaptureResult
 } from "../../preload/stage-png-capture-bridge-contract";
 import { registerStagePngCaptureBridgeHandlers } from "./stage-png-capture-bridge-handlers";
+import { bindSettingsWindow } from "../window-management/control-ipc";
 import { StagePngCaptureRequestBroker } from "./stage-png-capture-request-broker";
 
 type IpcHandler = (event?: unknown, ...args: unknown[]) => unknown;
@@ -34,10 +35,13 @@ const pngBytes = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01
 ]);
 
+const control = { isDestroyed: () => false, webContents: { mainFrame: {}, isDestroyed: () => false } };
+const settings = { isDestroyed: () => false, webContents: { mainFrame: {}, isDestroyed: () => false } };
 let handlers: Map<string, IpcHandler>;
 let tempRoot: string;
 
 beforeEach(async () => {
+  bindSettingsWindow(control as never, settings as never);
   handlers = new Map();
   electronMocks.ipcMainHandle.mockReset();
   electronMocks.ipcMainHandle.mockImplementation(
@@ -56,6 +60,17 @@ afterEach(async () => {
 });
 
 describe("registerStagePngCaptureBridgeHandlers", () => {
+  it("rejects a control reply, a Stage child frame and an untrusted capture request", () => {
+    const { stageWindow } = createHarness();
+    const reply = handlers.get(stagePngCaptureBridgeChannels.reportCapture)!;
+    expect(() => reply({ sender: control.webContents, senderFrame: control.webContents.mainFrame })).toThrow();
+    expect(() => reply({ sender: stageWindow.webContents, senderFrame: {} })).toThrow();
+    const main = { sender: control.webContents, senderFrame: control.webContents.mainFrame };
+    expect(() => handlers.get(stagePngCaptureBridgeChannels.capturePng)!(main)).toThrow();
+    expect(() => handlers.get(stagePngCaptureBridgeChannels.openFolder)!(main)).toThrow();
+    expect(() => handlers.get(stagePngCaptureBridgeChannels.openFolder)!({})).toThrow();
+  });
+
   it("asks the Stage, saves its PNG under the folder name, and reports the file", async () => {
     const harness = createHarness({
       answer: (request) => ({
@@ -105,6 +120,17 @@ describe("registerStagePngCaptureBridgeHandlers", () => {
 
     expect(first.fileName).toBe("astra-chan-runtime-20261028-153012.png");
     expect(second.fileName).toBe("astra-chan-runtime-20261028-153012-2.png");
+  });
+
+  it("rejects an overlapping PNG request while the first capture is still in flight", async () => {
+    const harness = createHarness({
+      answer: request => ({ requestId: request.requestId, result: "ok", pngBytes })
+    });
+    const first = invoke<RuntimePlayerStagePngCaptureResult>(stagePngCaptureBridgeChannels.capturePng);
+    const second = await invoke<RuntimePlayerStagePngCaptureResult>(stagePngCaptureBridgeChannels.capturePng);
+    expect(second).toMatchObject({ result: "error", message: "ステージを撮影中です。" });
+    expect((await first).result).toBe("ok");
+    expect(harness.stageWindow.webContents.send).toHaveBeenCalledOnce();
   });
 
   it("refuses without a loaded model and does not ask the Stage", async () => {
@@ -219,7 +245,7 @@ function createHarness(options: {
 } = {}) {
   const folderPath = path.join(tempRoot, "Pictures", "Runtime Player");
   const webContents = {
-    id: 41,
+    id: 41, mainFrame: {},
     isDestroyed: vi.fn(() => false),
     once: vi.fn(),
     removeListener: vi.fn(),
@@ -236,7 +262,7 @@ function createHarness(options: {
         // The Stage answers on a later task, through its own invoke.
         queueMicrotask(() => {
           void handlers.get(stagePngCaptureBridgeChannels.reportCapture)?.(
-            { sender: { id: 41 } },
+            { sender: webContents, senderFrame: webContents.mainFrame },
             answer(request)
           );
         });
@@ -250,6 +276,7 @@ function createHarness(options: {
 
   registerStagePngCaptureBridgeHandlers({
     windows: {
+      controlWindow: control as never,
       stageWindow: stageWindow as never
     },
     getRuntimeExportStatus: () =>
@@ -283,5 +310,5 @@ async function invoke<TResult>(channel: string): Promise<TResult> {
     throw new Error(`No handler for ${channel}`);
   }
 
-  return (await handler({ sender: { id: 41 } })) as TResult;
+  return (await handler({ sender: settings.webContents, senderFrame: settings.webContents.mainFrame })) as TResult;
 }

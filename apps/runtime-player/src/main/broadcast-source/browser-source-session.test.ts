@@ -1,3 +1,4 @@
+import { defaultStageFrame } from "../../shared/stage-frame";
 import { describe, expect, it } from "vitest";
 
 import type { RuntimePlayerLiveParameterFrame } from "../../preload/live-parameter-bridge-contract";
@@ -137,6 +138,41 @@ describe("RuntimePlayerBrowserSourceSession status sampling", () => {
     expect(notifications.at(-1)?.latestRendererDiagnostics).toMatchObject({
       renderStatus: "error",
       message: "WebGL render failed."
+    });
+  });
+
+  it("retires live input, view, diagnostics, variants and tuning in one clear including future resyncs", () => {
+    const session = new RuntimePlayerBrowserSourceSession({ token: "token_fixture" });
+    const client = createClient();
+    const id = session.addClient(client);
+    const running = {
+      type: "browser-source-renderer-diagnostics", webgl2Available: "available",
+      runtimeExportLoaded: true, renderStatus: "rendering", message: null, fps: 60, frameAgeMs: 12
+    } as const;
+    session.publishStageDisplayState(createStageDisplayState(50));
+    session.publishLiveParameterFrame(createLiveParameterFrame(2));
+    session.publishActiveVariantSelection(createActiveVariantSelection());
+    session.publishDynamicsTuningProfile(createEffectiveDynamicsTuning(2));
+    session.handleClientMessage(id, running);
+    expect(session.getStatus().latestRendererDiagnostics?.runtimeExportLoaded).toBe(true);
+    client.messages.length = 0;
+    const notifications: RuntimePlayerBrowserSourceStatus[] = [];
+    session.onStatusChanged(status => notifications.push(status));
+    session.clearRuntimeExport();
+    session.handleClientMessage(id, running);
+    expect(notifications).toMatchObject([{
+      latestFrame: null, latestRendererDiagnostics: null, runtimeExport: { loaded: false },
+      stageDisplayState: { stageView: { transform: null }, stageWindow: { bounds: null } }
+    }]);
+    const empty = {
+      runtimeExport: null, activeVariantSelection: { state: "disabled", activeSelections: [] },
+      effectiveDynamicsTuning: null
+    };
+    expect(client.messages).toMatchObject([{ type: "runtime-export-changed", ...empty }]);
+    const next = createClient();
+    session.addClient(next);
+    expect(next.messages.at(-1)).toMatchObject({
+      type: "runtime-export-resync", ...empty, latestFrame: null
     });
   });
 
@@ -321,6 +357,7 @@ function createLiveParameterFrame(sequence: number): RuntimePlayerLiveParameterF
 
 function createStageDisplayState(panX: number) {
   return {
+    frame: defaultStageFrame,
     stageWindow: {
       bounds: null
     },
@@ -331,7 +368,7 @@ function createStageDisplayState(panX: number) {
           x: panX,
           y: 0
         },
-        coordinateSpace: "stage-viewport-px-v1" as const
+        coordinateSpace: "stage-frame-center-v2" as const
       }
     }
   };

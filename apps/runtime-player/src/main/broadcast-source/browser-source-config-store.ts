@@ -89,8 +89,9 @@ export class RuntimePlayerBrowserSourceConfigStore {
 
     try {
       fileText = await readFile(this.#configFilePath, "utf8");
-    } catch {
-      return null;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
     }
 
     let parsedJson: unknown;

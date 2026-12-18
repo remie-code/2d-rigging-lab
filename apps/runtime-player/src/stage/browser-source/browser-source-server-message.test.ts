@@ -1,3 +1,4 @@
+import { defaultStageFrame } from "../../shared/stage-frame";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -10,7 +11,7 @@ describe("readBrowserSourceServerMessage", () => {
     const extraFrameKey = ["raw", "Frame"].join("");
     const message = readBrowserSourceServerMessage(JSON.stringify({
       type: "live-parameter-frame",
-      protocolVersion: 1,
+      protocolVersion: 2,
       sentAtIso: "2026-06-23T01:00:02.000Z",
       frame: {
         schemaVersion: "runtime-player-live-parameter-frame-v1",
@@ -34,7 +35,7 @@ describe("readBrowserSourceServerMessage", () => {
 
     expect(message).toStrictEqual({
       type: "live-parameter-frame",
-      protocolVersion: 1,
+      protocolVersion: 2,
       sentAtIso: "2026-06-23T01:00:02.000Z",
       frame: {
         schemaVersion: "runtime-player-live-parameter-frame-v1",
@@ -54,10 +55,48 @@ describe("readBrowserSourceServerMessage", () => {
     expect(JSON.stringify(message)).not.toContain("must-not-survive");
   });
 
+  it("rejects invalid frames and legacy transforms on both HTTP and WebSocket", () => {
+    const valid = {
+      stageWindow: { bounds: null }, updatedAtIso: null, frame: defaultStageFrame,
+      stageView: { transform: { coordinateSpace: "stage-frame-center-v2", zoomScale: 1.25, pan: { x: 10.5, y: -9 } } }
+    };
+    for (const stageDisplayState of [
+      { ...valid, frame: undefined },
+      { ...valid, frame: { ...defaultStageFrame, pixelHeight: 1280 } },
+      { ...valid, stageView: { transform: { ...valid.stageView.transform, coordinateSpace: "stage-viewport-px-v1" } } }
+    ]) {
+      expect(readBrowserSourceServerMessage(JSON.stringify({
+        type: "stage-display-state-changed", protocolVersion: 2,
+        sentAtIso: "2026-06-23T01:00:02.000Z", stageDisplayState
+      }))).toBeNull();
+      expect(readBrowserSourceRuntimeExportResponse({
+        status: "not-loaded", runtimeExport: null,
+        runtimeExportStatus: {
+          state: "empty", loaded: false, statusLabel: "No model", loadedAtIso: null, summary: null
+        },
+        stageDisplayState, activeVariantSelection: createDisabledActiveVariantSelection()
+      })).toBeNull();
+    }
+  });
+
+  it("rejects a v1 message even when its display data is already v2", () => {
+    const stageDisplayState = {
+      frame: defaultStageFrame, stageWindow: { bounds: null },
+      stageView: { transform: null }, updatedAtIso: null
+    };
+    const message = {
+      type: "stage-display-state-changed", protocolVersion: 1,
+      sentAtIso: "2026-06-23T01:00:02.000Z", stageDisplayState
+    };
+    expect(readBrowserSourceServerMessage(JSON.stringify(message))).toBeNull();
+    expect(readBrowserSourceServerMessage(JSON.stringify({ ...message, protocolVersion: 2 })))
+      .toMatchObject({ stageDisplayState });
+  });
+
   it("ignores unsupported server message families", () => {
     expect(readBrowserSourceServerMessage(JSON.stringify({
       type: "tracking-diagnostics",
-      protocolVersion: 1,
+      protocolVersion: 2,
       sentAtIso: "2026-06-23T01:00:02.000Z",
       blendshapes: {
         MouthSmileLeft: 0.5
@@ -68,7 +107,7 @@ describe("readBrowserSourceServerMessage", () => {
   it("reads Stage display state from resync and drops unrelated fields", () => {
     const message = readBrowserSourceServerMessage(JSON.stringify({
       type: "runtime-export-resync",
-      protocolVersion: 1,
+      protocolVersion: 2,
       runtimeExport: null,
       runtimeExportStatus: {
         state: "empty",
@@ -79,6 +118,7 @@ describe("readBrowserSourceServerMessage", () => {
       },
       latestFrame: null,
       stageDisplayState: {
+        frame: { ...defaultStageFrame, debug: "must-not-survive" },
         stageWindow: {
           bounds: {
             x: 100,
@@ -95,7 +135,7 @@ describe("readBrowserSourceServerMessage", () => {
               x: 24,
               y: -16
             },
-            coordinateSpace: "stage-viewport-px-v1",
+            coordinateSpace: "stage-frame-center-v2",
             raw: "must-not-survive"
           }
         },
@@ -117,6 +157,7 @@ describe("readBrowserSourceServerMessage", () => {
     expect(message).toMatchObject({
       type: "runtime-export-resync",
       stageDisplayState: {
+        frame: defaultStageFrame,
         stageWindow: {
           bounds: {
             x: 100,
@@ -132,7 +173,7 @@ describe("readBrowserSourceServerMessage", () => {
               x: 24,
               y: -16
             },
-            coordinateSpace: "stage-viewport-px-v1"
+            coordinateSpace: "stage-frame-center-v2"
           }
         },
         updatedAtIso: "2026-06-23T01:00:00.000Z"
@@ -158,7 +199,7 @@ describe("readBrowserSourceServerMessage", () => {
   it("reads active Variant selection updates without raw diagnostics", () => {
     const message = readBrowserSourceServerMessage(JSON.stringify({
       type: "active-variant-selection-changed",
-      protocolVersion: 1,
+      protocolVersion: 2,
       activeVariantSelection: {
         ...createActiveVariantSelection(),
         trackingFrame: {
@@ -172,7 +213,7 @@ describe("readBrowserSourceServerMessage", () => {
 
     expect(message).toStrictEqual({
       type: "active-variant-selection-changed",
-      protocolVersion: 1,
+      protocolVersion: 2,
       activeVariantSelection: createActiveVariantSelection(),
       sentAtIso: "2026-06-23T01:00:03.000Z"
     });
@@ -182,7 +223,7 @@ describe("readBrowserSourceServerMessage", () => {
   it("ignores product runtime-core profiling control messages", () => {
     expect(readBrowserSourceServerMessage(JSON.stringify({
       type: "runtime-core-profiling-changed",
-      protocolVersion: 1,
+      protocolVersion: 2,
       runtimeCoreProfiling: "deep",
       rawFrame: "must-not-survive",
       token: "must-not-survive",
@@ -204,6 +245,7 @@ describe("readBrowserSourceRuntimeExportResponse", () => {
         summary: null
       },
       stageDisplayState: {
+        frame: defaultStageFrame,
         stageWindow: {
           bounds: null
         },
@@ -224,6 +266,7 @@ describe("readBrowserSourceRuntimeExportResponse", () => {
         summary: null
       },
       stageDisplayState: {
+        frame: defaultStageFrame,
         stageWindow: {
           bounds: null
         },

@@ -1,7 +1,8 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
-import { ControlWindowApp } from "./control-window-app";
+import { PlayerRoot } from "./player-root";
+import { CompactPlayer } from "./compact-player";
 import "../styles/global.css";
 
 const rootElement = document.getElementById("root");
@@ -12,6 +13,6 @@ if (!rootElement) {
 
 createRoot(rootElement).render(
   <StrictMode>
-    <ControlWindowApp />
+    <PlayerRoot surface="control" Content={CompactPlayer} />
   </StrictMode>
 );

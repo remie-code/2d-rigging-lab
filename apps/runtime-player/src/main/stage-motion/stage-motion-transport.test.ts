@@ -1,3 +1,4 @@
+import { defaultStageFrame } from "../../shared/stage-frame";
 import { describe, expect, it, vi } from "vitest";
 
 import type {
@@ -17,6 +18,7 @@ describe("publishRuntimePlayerStageMotionDisplayState", () => {
     publishRuntimePlayerStageMotionDisplayState({
       browserSourceTransform: composedTransform,
       nativeDisplayTransform: composedTransform,
+      frame: defaultStageFrame,
       stageWindowBounds: null,
       deliverToNativeStageWindow: false,
       notify: "sampled",
@@ -26,6 +28,7 @@ describe("publishRuntimePlayerStageMotionDisplayState", () => {
 
     expect(publishBrowserSourceStageDisplayState).toHaveBeenCalledWith(
       expect.objectContaining({
+        frame: defaultStageFrame,
         stageView: {
           transform: composedTransform
         }
@@ -46,6 +49,7 @@ describe("publishRuntimePlayerStageMotionDisplayState", () => {
     publishRuntimePlayerStageMotionDisplayState({
       browserSourceTransform: composedTransform,
       nativeDisplayTransform: composedTransform,
+      frame: defaultStageFrame,
       stageWindowBounds: { x: 0, y: 0, width: 1280, height: 720 },
       deliverToNativeStageWindow: true,
       publishBrowserSourceStageDisplayState,
@@ -54,6 +58,7 @@ describe("publishRuntimePlayerStageMotionDisplayState", () => {
 
     expect(publishBrowserSourceStageDisplayState).toHaveBeenCalledWith(
       expect.objectContaining({
+        frame: defaultStageFrame,
         stageView: {
           transform: composedTransform
         }
@@ -73,6 +78,6 @@ function createTransform(input: {
   return {
     zoomScale: input.zoomScale,
     pan: input.pan,
-    coordinateSpace: "stage-viewport-px-v1"
+    coordinateSpace: "stage-frame-center-v2"
   };
 }

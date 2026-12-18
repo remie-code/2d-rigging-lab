@@ -1,3 +1,4 @@
+import { defaultStageFrame } from "../shared/stage-frame";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const electronMocks = vi.hoisted(() => ({
@@ -19,6 +20,7 @@ vi.mock("electron", () => ({
 }));
 
 import { browserSourceBridgeChannels } from "./browser-source-bridge-channels";
+import { outputBridgeChannels } from "./output-bridge-channels";
 import type {
   RuntimePlayerBrowserSourceStatus
 } from "./browser-source-status-contract";
@@ -31,6 +33,28 @@ describe("installRuntimePlayerBridge browserSource", () => {
     electronMocks.invoke.mockReset();
     electronMocks.on.mockReset();
     electronMocks.removeListener.mockReset();
+  });
+
+  it("exposes independent outputs alongside Browser Source diagnostics", async () => {
+    const { outputs } = installAndReadRuntimePlayerApi();
+    await outputs.getStatus();
+    await outputs.setEnabled("spout2", true);
+    await outputs.setEnabled("browser", false);
+    await outputs.retry("browser");
+    expect(electronMocks.invoke.mock.calls).toEqual([
+      [outputBridgeChannels.getStatus],
+      [outputBridgeChannels.setEnabled, "spout2", true],
+      [outputBridgeChannels.setEnabled, "browser", false],
+      [outputBridgeChannels.retry, "browser"]
+    ]);
+    const callback = vi.fn();
+    const unsubscribe = outputs.onStatusChanged(callback);
+    const [channel, receive] = electronMocks.on.mock.calls[0]!;
+    expect(channel).toBe(outputBridgeChannels.statusChanged);
+    receive({}, { revision: 8 });
+    expect(callback.mock.calls).toEqual([[{ revision: 8 }]]);
+    unsubscribe();
+    expect(electronMocks.removeListener).toHaveBeenCalledWith(channel, receive);
   });
 
   it("maps Browser Source status invocations and subscriptions to IPC", () => {
@@ -98,6 +122,7 @@ function createStatus(
     },
     latestFrame: null,
     stageDisplayState: {
+      frame: defaultStageFrame,
       stageWindow: {
         bounds: null
       },

@@ -7,7 +7,7 @@ import type {
   PhysiologySpeechToneField,
   PhysiologyToneOverrides
 } from "../../preload/physiology-bridge-contract";
-import { RUNTIME_PLAYER_SPEECH_DIP_FLOOR } from "../control-channel/speech-timeline-state";
+import { RUNTIME_PLAYER_SPEECH_DIP_FLOOR } from "../controllers/autonomous/control-channel/speech-timeline-state";
 import {
   DEFAULT_BLINK_BASELINE,
   DEFAULT_GAZE_BASELINE,

@@ -26,8 +26,39 @@ static std::string hex(const unsigned char* data) {
     return out;
 }
 
-// GetSenderInfo opens only the requested sender's named memory. Read through
-// Spout's shared handle and texture lock without copying the entire frame.
+#ifdef SPOUT_WATCH_SNAPSHOT
+// Rows may be padded. Each end can span several rows on a narrow texture.
+static Markers snapshotMarkers(const D3D11_MAPPED_SUBRESOURCE& mapped, unsigned width, unsigned height) {
+    Markers data;
+    const auto bytes = static_cast<const unsigned char*>(mapped.pData);
+    for (unsigned i = 0; i < 16; ++i) {
+        const unsigned pixel = i < 8 ? i : width * height - 8 + (i - 8);
+        const size_t offset = size_t(pixel / width) * mapped.RowPitch + (pixel % width) * 4;
+        std::memcpy(data.data() + i * 4, bytes + offset, 4);
+    }
+    return data;
+}
+
+// Test the actual extraction code without creating a Direct3D device.
+static void testSnapshotMarkers() {
+    for (unsigned width : {1u, 2u, 7u, 8u, 11u, 1080u}) {
+        const unsigned height = width == 8 ? 1 : 11;
+        const unsigned pitch = width * 4 + 36;
+        auto rows = std::make_unique<unsigned char[]>(height * pitch);
+        for (unsigned y = 0; y < height; ++y)
+            for (unsigned x = 0; x < width * 4; ++x)
+                rows[y * pitch + x] = static_cast<unsigned char>(y * width * 4 + x);
+        const auto markers = snapshotMarkers({rows.get(), pitch, 0}, width, height);
+        for (unsigned i = 0; i < 32; ++i) {
+            if (markers[i] != i ||
+                markers[i + 32] != static_cast<unsigned char>(width * height * 4 - 32 + i))
+                throw std::runtime_error("Incorrect snapshot marker bytes");
+        }
+    }
+}
+#endif
+
+// GetSenderInfo opens only the requested sender's named memory.
 class Watch {
     spoutDX sdk;
     ComPtr<ID3D11Texture2D> source, staging;
@@ -57,8 +88,16 @@ class Watch {
             throw std::runtime_error("Expected a single-sample RGBA8/BGRA8 texture of at least 8 pixels");
 
         D3D11_TEXTURE2D_DESC target{};
+#ifdef SPOUT_WATCH_SNAPSHOT
+        if (desc.MipLevels != 1 || desc.ArraySize != 1 || desc.SampleDesc.Quality != 0)
+            throw std::runtime_error("Expected a single texture for snapshot");
+        target.Width = desc.Width;
+        target.Height = desc.Height;
+#else
         target.Width = 16;
-        target.Height = target.MipLevels = target.ArraySize = target.SampleDesc.Count = 1;
+        target.Height = 1;
+#endif
+        target.MipLevels = target.ArraySize = target.SampleDesc.Count = 1;
         target.Format = desc.Format;
         target.Usage = D3D11_USAGE_STAGING;
         target.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -70,6 +109,7 @@ class Watch {
         return true;
     }
 
+#ifndef SPOUT_WATCH_SNAPSHOT
     void copyEight(unsigned start, unsigned dest) {
         for (unsigned i = 0; i < 8;) {
             const unsigned x = (start + i) % desc.Width;
@@ -81,6 +121,7 @@ class Watch {
             i += count;
         }
     }
+#endif
 
 public:
     Watch() {
@@ -96,6 +137,16 @@ public:
         if (!handle || !sdk.frame.CheckTextureAccess(source.Get())) return;
 
         auto context = sdk.GetDX11Context();
+#ifdef SPOUT_WATCH_SNAPSHOT
+        // A blocking Map completes this one copy before we release the
+        // sender's texture lock. No second GPU copy can straddle an update.
+        context->CopyResource(staging.Get(), source.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        const auto hr = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+        sdk.frame.AllowTextureAccess(source.Get());
+        if (FAILED(hr)) throw std::runtime_error("Cannot read snapshot");
+        Markers data = snapshotMarkers(mapped, desc.Width, desc.Height);
+#else
         copyEight(0, 0);
         copyEight(desc.Width * desc.Height - 8, 8);
         context->Flush();
@@ -106,6 +157,7 @@ public:
             throw std::runtime_error("Cannot read markers");
         Markers data;
         std::memcpy(data.data(), mapped.pData, data.size());
+#endif
         context->Unmap(staging.Get(), 0);
         const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now() - start);
         if (haveLast && data == last) return;
@@ -124,8 +176,18 @@ public:
 };
 
 int main(int argc, char** argv) try {
+#ifdef SPOUT_WATCH_SNAPSHOT
+    if (argc == 2 && std::strcmp(argv[1], "--test-markers") == 0) {
+        testSnapshotMarkers();
+        return 0;
+    }
+#endif
     if (argc != 3) throw std::runtime_error("watch NAME TIMEOUT_MS");
     const std::string name = argv[1], timeout = argv[2];
+#ifdef SPOUT_WATCH_SNAPSHOT
+    if (name.find("RiggingLab-Stage-test-") != 0)
+        throw std::runtime_error("Expected isolated Stage sender");
+#endif
     if (name.size() > 128 || name.find_first_not_of(' ') == std::string::npos
         || name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_. -")
            != std::string::npos)

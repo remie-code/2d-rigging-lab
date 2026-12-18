@@ -1,0 +1,74 @@
+.tracking-strip {
+  min-width: 0;
+  color: var(--player-text);
+}
+
+.tracking-connection,
+.tracking-front {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tracking-connection {
+  height: 54px;
+  border-bottom: 1px solid var(--player-line);
+  white-space: nowrap;
+}
+
+.tracking-connection h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 auto 0 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.tracking-delay {
+  color: var(--player-warning);
+  font-size: 14px;
+}
+
+.tracking-detail,
+.tracking-hint {
+  color: var(--player-muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tracking-strip .tracking-receive {
+  flex: 0 0 74px;
+  padding-inline: 6px;
+}
+
+.tracking-front {
+  height: 76px;
+  justify-content: space-between;
+}
+
+.tracking-strip .tracking-calibrate {
+  flex: 0 0 215px;
+  height: 48px;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.tracking-hint {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+  line-height: 20px;
+  text-align: right;
+}
+
+.tracking-hint > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--player-text);
+}
+
+.tracking-hint > .tracking-warning:first-child {
+  color: var(--player-warning);
+}

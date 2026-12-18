@@ -18,6 +18,6 @@ describe("Browser Source URL contract", () => {
     expect(createBrowserSourceWebSocketUrl({
       port: 49152,
       token: "token_fixture"
-    })).toBe("ws://127.0.0.1:49152/ws?token=token_fixture");
+    })).toBe("ws://127.0.0.1:49152/ws?token=token_fixture&v=2");
   });
 });

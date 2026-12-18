@@ -24,6 +24,7 @@ import type {
   RuntimePlayerStageViewTransform,
   RuntimePlayerWindowBounds
 } from "../preload/runtime-player-bridge-contract";
+import { bindSettingsWindow } from "./window-management/control-ipc";
 import { stageViewBridgeChannels } from "../preload/stage-view-bridge-channels";
 import { registerStageViewBridgeHandlers } from "./stage-view-bridge-handlers";
 import { runtimePlayerDefaultStageMotionSettings } from "./window-state/window-state-stage-motion-settings";
@@ -40,6 +41,8 @@ import {
 
 type IpcHandler = (event?: unknown, ...args: unknown[]) => unknown;
 
+let activeWindows: RuntimePlayerWindowSet;
+let settingsWindow: RuntimePlayerWindowSet["controlWindow"];
 let handlers: Map<string, IpcHandler>;
 
 beforeEach(() => {
@@ -54,6 +57,36 @@ beforeEach(() => {
 });
 
 describe("registerStageViewBridgeHandlers", () => {
+  it("guards Stage reports and control actions, and notifies the current settings window", () => {
+    createHarness();
+    const { controlWindow, stageWindow } = activeWindows;
+    const settings = createFakeWindow() as unknown as typeof controlWindow;
+    bindSettingsWindow(controlWindow, settings);
+    const from = (window: typeof controlWindow) => ({ sender: window.webContents, senderFrame: window.webContents.mainFrame });
+    for (const key of ["reportViewTransform", "reportStatus", "reportRenderMetrics", "getFrame", "getArrangeState"] as const) {
+      const handler = handlers.get(stageViewBridgeChannels[key])!;
+      expect(() => handler(from(controlWindow))).toThrow();
+      expect(() => handler(from(settings))).toThrow();
+      expect(() => handler({ ...from(stageWindow), senderFrame: {} })).toThrow();
+    }
+    expect(() => handlers.get(stageViewBridgeChannels.resetView)!(from(stageWindow))).toThrow();
+    for (const key of ["resetView", "centerModel", "setArrangeMode", "setAlwaysOnTop",
+      "setClickThrough", "updateStageMotionSettings", "copyWindowTitle", "retryWindowSave"] as const) {
+      expect(() => handlers.get(stageViewBridgeChannels[key])!(from(controlWindow), true)).toThrow("ウィンドウ");
+    }
+    expect(handlers.get(stageViewBridgeChannels.getState)!(from(controlWindow))).toBeTruthy();
+    handlers.get(stageViewBridgeChannels.setArrangeMode)!(from(settings), true);
+    expect(settings.webContents.send).toHaveBeenCalledWith(stageViewBridgeChannels.stateChanged, expect.anything());
+  });
+
+  it("shows and copies the same role-specific title", () => {
+    const { stageWindow } = createHarness();
+    stageWindow.getTitle.mockReturnValue("Stage — partner");
+    expect(invokeHandler(stageViewBridgeChannels.getState)).toMatchObject({ capture: { windowTitle: "Stage — partner" } });
+    invokeHandler(stageViewBridgeChannels.copyWindowTitle);
+    expect(electronMocks.clipboardWriteText).toHaveBeenCalledWith("Stage — partner");
+  });
+
   it("focusStage restores, shows, and focuses the Stage window before returning current state", async () => {
     const initialTransform = createTransform({
       zoomScale: 1.25,
@@ -594,6 +627,30 @@ describe("registerStageViewBridgeHandlers", () => {
     expect(result.status.stageView.transform).toEqual(centeredTransform);
   });
 
+  it("clears stale metrics for both readers and subscribers on Stage close", () => {
+    const { controlWindow, stageLifecycle } = createHarness({ stageLifecycle: {} });
+    invokeHandler(stageViewBridgeChannels.reportRenderMetrics, createRenderMetrics());
+    stageLifecycle?.emitClosed();
+    expect(invokeHandler(stageViewBridgeChannels.getRenderMetrics)).toBeNull();
+    for (const target of [settingsWindow, controlWindow]) {
+      expect(target.webContents.send).toHaveBeenCalledWith(stageViewBridgeChannels.renderMetricsChanged, null);
+    }
+  });
+
+  it("retries the settings write and applies recovered environment and motion", async () => {
+    const { stageWindow, windowState, onStageMotionSettingsChanged } = createHarness();
+    const controller = windowState.controller;
+    const retry = vi.mocked(controller.retrySave).mockImplementation(async () => {
+      controller.updateStageAlwaysOnTop(true);
+      controller.updateStageMotionSettings({ enabled: true });
+    });
+    const result = await invokeHandler<Promise<RuntimePlayerStageStateSnapshot>>(stageViewBridgeChannels.retryWindowSave);
+    expect(retry).toHaveBeenCalledOnce();
+    expect(result.persistence.status).toBe("saved");
+    expect(stageWindow.setAlwaysOnTop).toHaveBeenLastCalledWith(true);
+    expect(onStageMotionSettingsChanged).toHaveBeenCalledWith(expect.objectContaining({ enabled: true }));
+  });
+
   it("reportViewTransform stores the transform and publishes stateChanged to Control", () => {
     const { controlWindow, windowState } = createHarness();
     const transform = createTransform({
@@ -627,7 +684,10 @@ function invokeHandler<TResult>(
 ): TResult {
   const handler = handlers.get(channel);
   expect(handler).toBeTypeOf("function");
-  return handler?.({}, ...args) as TResult;
+  const report = [stageViewBridgeChannels.reportStatus, stageViewBridgeChannels.reportViewTransform,
+    stageViewBridgeChannels.reportRenderMetrics].some(value => value === channel);
+  const sender = (report ? activeWindows.stageWindow : settingsWindow).webContents;
+  return handler?.({ sender, senderFrame: sender.mainFrame }, ...args) as TResult;
 }
 
 function createHarness(options: {
@@ -681,6 +741,9 @@ function createHarness(options: {
         })
   } as RuntimePlayerWindowSet;
 
+  activeWindows = windows;
+  settingsWindow = createFakeWindow() as unknown as typeof windows.controlWindow;
+  bindSettingsWindow(windows.controlWindow, settingsWindow);
   const registration = registerStageViewBridgeHandlers({
     windows,
     windowState: windowState.controller,
@@ -719,6 +782,7 @@ function createFakeWindow(options: FakeWindowOptions = {}) {
 
   return {
     webContents: {
+      mainFrame: {},
       isDestroyed: vi.fn(() => webContentsDestroyed),
       send: vi.fn()
     },
@@ -876,6 +940,8 @@ function createFakeWindowState(
 
   return {
     controller: {
+      retrySave: vi.fn(),
+      getDocument: () => ({ stageEnvironment: alwaysOnTop, stageMotion: stageMotionSettings, stageView: transform }),
       getStageViewTransform,
       getStageAlwaysOnTop,
       getStageMotionSettings,
@@ -903,7 +969,7 @@ function createTransform(input: {
   return {
     zoomScale: input.zoomScale,
     pan: input.pan,
-    coordinateSpace: "stage-viewport-px-v1"
+    coordinateSpace: "stage-frame-center-v2"
   };
 }
 

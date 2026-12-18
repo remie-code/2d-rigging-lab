@@ -5,10 +5,48 @@ import {
 import { describe, expect, it } from "vitest";
 
 import { createStableVertexHash } from "./drawable-geometry.js";
-import { applyKeyformTargetPatches } from "./keyform-target-application.js";
+import { applyKeyformTargetPatches, applyOrderedKeyformTargetPatches } from "./keyform-target-application.js";
 import type { EvaluatedDrawableDto } from "./snapshot.js";
 
 describe("keyform target application", () => {
+  it("matches single-patch evaluation for tied bindings, diagnostics and final draw order", () => {
+    const body = createDrawable({ drawableId: "draw_body", meshId: "mesh_body", baseDrawOrder: 1 });
+    const arm = createDrawable({ drawableId: "draw_arm", meshId: "mesh_arm", vertices: [{ x: 1, y: 2 }] });
+    const drawables = [body, arm];
+    const common = {
+      targetKind: "drawable",
+      targetId: body.drawableId,
+      targetProperty: "opacity",
+      compositionMode: "replace",
+      compositionOrder: 0
+    };
+    const patches = [
+      { ...common, keyformSetId: "keyset_z", statePatch: 0.25 },
+      { ...common, keyformSetId: "keyset_y", targetProperty: "drawOrder", statePatch: 1.5 },
+      { ...common, keyformSetId: "keyset_c", targetProperty: "drawOrder", statePatch: 0 },
+      { ...common, keyformSetId: "keyset_b", targetProperty: "visibility", statePatch: 1 },
+      { ...common, keyformSetId: "keyset_a", statePatch: 0.75 }
+    ];
+    let previous: readonly EvaluatedDrawableDto[] = drawables;
+    const diagnostics = [];
+    for (const patch of patches) {
+      const step = applyKeyformTargetPatches({ drawables: previous, patches: [patch] });
+      previous = step.drawables;
+      diagnostics.push(...step.diagnostics);
+    }
+
+    const result = applyOrderedKeyformTargetPatches({ drawables, patches });
+    expect(result.drawables).toEqual(previous);
+    expect(result.drawList).toEqual([arm.drawableId, body.drawableId]);
+    expect(result.drawables[1]?.opacity).toBe(0.75);
+    expect(result.drawables[0]?.vertices?.[0]).not.toBe(arm.vertices?.[0]);
+    expect(result.diagnostics).toEqual(diagnostics);
+    expect(result.diagnostics.map((diagnostic) => diagnostic.checkId)).toEqual([
+      "keyformTarget.nonIntegerDrawOrder",
+      "keyformTarget.invalidPatchShape"
+    ]);
+  });
+
   it("applies mesh vertex replacement and recomputes geometry metadata", () => {
     const drawable = createDrawable({
       drawableId: "draw_body",

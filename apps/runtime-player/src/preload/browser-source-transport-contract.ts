@@ -14,7 +14,7 @@ import type {
   RuntimePlayerActiveVariantSelectionState
 } from "./runtime-variant-bridge-contract";
 
-export const runtimePlayerBrowserSourceProtocolVersion = 1 as const;
+export const runtimePlayerBrowserSourceProtocolVersion = 2 as const;
 
 export type RuntimePlayerBrowserSourceRuntimeExportPayload = {
   readonly schemaVersion: "runtime-player-browser-source-runtime-export-v1";

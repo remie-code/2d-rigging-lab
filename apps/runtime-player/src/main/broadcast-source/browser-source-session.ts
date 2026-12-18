@@ -1,4 +1,6 @@
 import type { RuntimePlayerLiveParameterFrame } from "../../preload/live-parameter-bridge-contract";
+import { defaultStageFrame } from "../../shared/stage-frame";
+import { browserFallbackPortLabel } from "../../preload/output-bridge-contract";
 import type { RuntimeExportLoadedPayload } from "../../preload/runtime-export-bridge-contract";
 import {
   runtimePlayerBrowserSourceProtocolVersion,
@@ -67,6 +69,7 @@ export class RuntimePlayerBrowserSourceSession {
     | RuntimePlayerBrowserSourceRuntimeExportPayload
     | null = null;
   #latestFrame: RuntimePlayerLiveParameterFrame | null = null;
+  #cleared = false;
   #lastStatusNotifiedAtMs: number | null = null;
   #sampledStatusTimer: BrowserSourceSessionTimerHandle | null = null;
   #stageDisplayState: RuntimePlayerBrowserSourceStageDisplayState =
@@ -172,7 +175,7 @@ export class RuntimePlayerBrowserSourceSession {
     this.#updateStatus({
       state: "running",
       statusLabel: isFallbackPort
-        ? "Browser Source server running on fallback port"
+        ? browserFallbackPortLabel
         : "Browser Source server running",
       port: input.port,
       browserSourceUrl: createBrowserSourceStageUrl({
@@ -185,11 +188,24 @@ export class RuntimePlayerBrowserSourceSession {
 
   markStopped(): void {
     this.closeClients();
+    this.#runtimeExport = null;
+    this.#latestFrame = null;
+    this.#activeVariantSelection = createDisabledActiveVariantSelectionState();
+    this.#effectiveDynamicsTuning = null;
+    this.#stageDisplayState = createEmptyStageDisplayState();
     this.#updateStatus({
       state: "stopped",
       statusLabel: "Browser Source server stopped",
       port: null,
       browserSourceUrl: null,
+      latestFrame: null,
+      runtimeExport: createBrowserSourceEmptyRuntimeExportStatus(),
+      stageDisplayState: this.#stageDisplayState,
+      lastClientHeartbeatAtIso: null,
+      lastServerHeartbeatAtIso: null,
+      latestRendererDiagnostics: null,
+      latestClientDiagnostic: null,
+      errorMessage: null,
       connectedClientCount: 0
     });
   }
@@ -211,12 +227,14 @@ export class RuntimePlayerBrowserSourceSession {
       this.#effectiveDynamicsTuning
   ): void {
     this.#runtimeExport = toBrowserSourceRuntimeExportPayload(payload);
+    this.#cleared = false;
     this.#activeVariantSelection =
       cloneActiveVariantSelectionState(activeVariantSelection);
     this.#effectiveDynamicsTuning = cloneEffectiveDynamicsTuningProfile(
       effectiveDynamicsTuning
     );
     this.#updateStatus({
+      latestRendererDiagnostics: null,
       runtimeExport: createBrowserSourceLoadedRuntimeExportStatus(payload)
     });
     this.#broadcast({
@@ -231,11 +249,22 @@ export class RuntimePlayerBrowserSourceSession {
   }
 
   clearRuntimeExport(statusLabel = "No Runtime Export loaded"): void {
+    this.#cleared = true;
     this.#runtimeExport = null;
     this.#activeVariantSelection = createDisabledActiveVariantSelectionState();
     this.#effectiveDynamicsTuning = null;
-    this.clearLatestFrame();
+    // A separate live-parameter-cleared message would render the old model's
+    // neutral pose before clearing it. Retire all model state in one update.
+    this.#latestFrame = null;
+    this.#stageDisplayState = {
+      ...createEmptyStageDisplayState(),
+      frame: this.#stageDisplayState.frame,
+      updatedAtIso: this.#nowIso()
+    };
     this.#updateStatus({
+      stageDisplayState: this.#stageDisplayState,
+      latestFrame: null,
+      latestRendererDiagnostics: null,
       runtimeExport: createBrowserSourceEmptyRuntimeExportStatus(statusLabel)
     });
     this.#broadcast({
@@ -296,13 +325,11 @@ export class RuntimePlayerBrowserSourceSession {
     });
   }
 
-  publishStageDisplayState(input: {
-    readonly stageWindow: RuntimePlayerBrowserSourceStageDisplayState["stageWindow"];
-    readonly stageView: RuntimePlayerBrowserSourceStageDisplayState["stageView"];
-  }, options: {
+  publishStageDisplayState(input: Omit<RuntimePlayerBrowserSourceStageDisplayState, "updatedAtIso">, options: {
     readonly notify?: BrowserSourceStatusNotificationMode;
   } = {}): void {
     this.#stageDisplayState = {
+      frame: input.frame,
       stageWindow: input.stageWindow,
       stageView: input.stageView,
       updatedAtIso: this.#nowIso()
@@ -374,6 +401,9 @@ export class RuntimePlayerBrowserSourceSession {
       "rejectedAtIso"
     >
   ): void {
+    // A cached OBS page retries every second until the source is refreshed.
+    if (diagnostic.reason === "unsupported-protocol" &&
+        this.#status.requestDiagnostics.lastWsUpgradeRejected?.reason === diagnostic.reason) return;
     this.#updateStatus({
       requestDiagnostics: {
         ...this.#status.requestDiagnostics,
@@ -391,6 +421,8 @@ export class RuntimePlayerBrowserSourceSession {
       "reportedAtIso"
     >
   ): void {
+    if (diagnostic.event === "ws-open-attempt" &&
+        this.#status.requestDiagnostics.lastWsUpgradeRejected?.reason === "unsupported-protocol") return;
     this.#updateStatus({
       latestClientDiagnostic: {
         reportedAtIso: this.#nowIso(),
@@ -409,6 +441,7 @@ export class RuntimePlayerBrowserSourceSession {
       lastClientConnectedAtIso: connectedAtIso,
       requestDiagnostics: {
         ...this.#status.requestDiagnostics,
+        lastWsUpgradeRejected: null,
         lastWsConnectedAtIso: connectedAtIso
       }
     });
@@ -472,6 +505,8 @@ export class RuntimePlayerBrowserSourceSession {
     }
 
     if (message.type === "browser-source-renderer-diagnostics") {
+      // A renderer may have sent diagnostics before receiving the clear.
+      if (this.#cleared && (message.runtimeExportLoaded || message.renderStatus === "rendering")) return;
       const latestRendererDiagnostics = {
         clientId,
         receivedAtIso: this.#nowIso(),
@@ -634,6 +669,7 @@ function createEmptyRequestDiagnostics(): RuntimePlayerBrowserSourceStatus["requ
 
 function createEmptyStageDisplayState(): RuntimePlayerBrowserSourceStageDisplayState {
   return {
+    frame: defaultStageFrame,
     stageWindow: {
       bounds: null
     },
