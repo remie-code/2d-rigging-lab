@@ -13,7 +13,7 @@ namespace RiggingLab.Stage3D.Motion
         readonly Texture2D pixels;
         readonly string view;
 
-        internal ReplayCamera(bool rear)
+        internal ReplayCamera(bool rear, bool close = false)
         {
             view = rear ? "rear" : "frames";
             camera = new GameObject(view).AddComponent<Camera>();
@@ -29,8 +29,17 @@ namespace RiggingLab.Stage3D.Motion
             camera.aspect = 6f / 7;
             camera.farClipPlane = 5;
             int width = rear ? 480 : 720, height = rear ? 560 : 840;
+            if (close)
+            {
+                width = 1200;
+                height = 848;
+                camera.aspect = (float)width / height;
+                camera.fieldOfView = 22;
+                camera.transform.position = new Vector3(0, 1.322f, 2);
+                camera.backgroundColor = new Color(.248f, .248f, .248f, 1);
+            }
             camera.targetTexture = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32,
-                RenderTextureReadWrite.sRGB) { antiAliasing = 2 };
+                RenderTextureReadWrite.sRGB) { antiAliasing = close ? 4 : 2 };
             pixels = new Texture2D(width, height, TextureFormat.RGB24, false);
         }
 

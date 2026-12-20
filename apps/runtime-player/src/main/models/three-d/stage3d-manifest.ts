@@ -46,8 +46,14 @@ function parseManifest(bytes: Buffer) {
       value.target !== "StandaloneWindows64" || value.bundle !== bundleName || value.asset !== "avatar") {
     throw new Error("Unsupported 3D model manifest or bundle.");
   }
-  if (!isRecord(value.motion) || value.motion.version !== 1) {
-    throw new Error("Missing or unsupported 3D motion settings. Expected motion.version 1.");
+  if (!isRecord(value.motion) || (value.motion.version !== 1 && value.motion.version !== 2)) {
+    throw new Error("Missing or unsupported 3D motion settings. Expected motion.version 1 or 2.");
+  }
+  const pivots = value.motion.version === 2;
+  const swings = value.motion.swings;
+  if (pivots ? (!Array.isArray(swings) || swings.length > 32 || !hasBindings(swings, swings.length, ["role", "parent"]) ||
+      "hair" in value.motion || "tie" in value.motion) : "swings" in value.motion) {
+    throw new Error("Invalid 3D motion settings for this version.");
   }
   const { modelId, displayName, sha256, camera } = value;
   if (!isStage3dPackageId(modelId) || typeof displayName !== "string" ||
@@ -65,9 +71,9 @@ function parseManifest(bytes: Buffer) {
       !Number.isFinite(fov) || fov <= 0 || fov >= 180) {
     throw new Error("Invalid 3D camera settings.");
   }
-  if (!hasBindings(value.bones, 85, ["role", "path"]) ||
-      !hasBindings(value.renderers, 2, ["role", "path"]) ||
-      !hasBindings(value.shapes, 7, ["role", "renderer", "name"])) {
+  if (!hasBindings(value.bones, pivots && Array.isArray(swings) ? 15 + swings.length : 85, ["role", "path"]) ||
+      !hasBindings(value.renderers, pivots ? 3 : 2, ["role", "path"]) ||
+      !hasBindings(value.shapes, pivots ? 19 : 7, ["role", "renderer", "name"])) {
     throw new Error("Incomplete 3D model bindings.");
   }
   return { packageId: modelId, modelName: displayName, sha256 };

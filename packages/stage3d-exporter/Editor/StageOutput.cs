@@ -75,7 +75,7 @@ namespace RiggingLab.Stage3D.Exporter
                 model.sha256 = Digest(source);
                 StageFormat.Validate(model);
                 File.Copy(source, Path.Combine(staged, model.bundle));
-                File.WriteAllText(Path.Combine(staged, Manifest), JsonUtility.ToJson(model, true), Utf8);
+                File.WriteAllText(Path.Combine(staged, Manifest), StageFormat.Serialize(model), Utf8);
                 CheckPair(staged, model, allowWave1: false);
                 CheckPair(dest, model, allowWave1: true);
                 if (Directory.Exists(dest)) Directory.Move(dest, old);

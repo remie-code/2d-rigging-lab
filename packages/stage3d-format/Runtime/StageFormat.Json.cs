@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Linq;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -8,6 +9,13 @@ namespace RiggingLab.Stage3D.Format
 {
     public static partial class StageFormat
     {
+        public static string Serialize(StageModel model)
+        {
+            Validate(model);
+            return JsonConvert.SerializeObject(model, Formatting.Indented,
+                new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore });
+        }
+
         public static StageModel Parse(string text)
         {
             var model = Decode<StageModel>(text);
@@ -64,6 +72,13 @@ namespace RiggingLab.Stage3D.Format
             if (!type.IsArray && type != typeof(string) && !type.IsPrimitive && value is JObject obj)
             {
                 var fields = type.GetFields(BindingFlags.Public | BindingFlags.Instance);
+                if (type == typeof(StageMotionProfile))
+                {
+                    bool singlePivots = obj["version"]?.Type == JTokenType.Integer && (int)obj["version"] == 2;
+                    if (singlePivots && (obj.ContainsKey("hair") || obj.ContainsKey("tie")))
+                        throw new InvalidDataException("Unexpected hair/tie for motion.version 2");
+                    fields = fields.Where(f => singlePivots ? f.Name != "hair" && f.Name != "tie" : f.Name != "swings").ToArray();
+                }
                 foreach (var field in fields)
                 {
                     if (legacy && field.Name == nameof(StageModel.motion)) continue;

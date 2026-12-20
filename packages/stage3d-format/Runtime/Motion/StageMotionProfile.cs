@@ -11,18 +11,55 @@ namespace RiggingLab.Stage3D.Format
         public StageFaceProfile face;
         public StageHairProfile hair;
         public StageTieProfile tie;
+        public StageSwing[] swings;
 
         public void Validate()
         {
-            if (version != 1) throw new InvalidDataException("Expected motion.version 1");
+            if (version != 1 && version != 2) throw new InvalidDataException("Expected motion.version 1 or 2");
             if (body == null) throw new InvalidDataException("Missing motion.body");
             if (face == null) throw new InvalidDataException("Missing motion.face");
-            if (hair == null) throw new InvalidDataException("Missing motion.hair");
-            if (tie == null) throw new InvalidDataException("Missing motion.tie");
             body.Validate();
             face.Validate();
+            if (version == 2)
+            {
+                if (hair != null || tie != null || swings == null || swings.Length > 32)
+                    throw new InvalidDataException("Invalid motion.version 2 swings");
+                foreach (var swing in swings)
+                {
+                    if (swing == null) throw new InvalidDataException("Null swing");
+                    swing.Validate();
+                }
+                return;
+            }
+            if (swings != null) throw new InvalidDataException("Unexpected motion.swings for version 1");
+            if (hair == null) throw new InvalidDataException("Missing motion.hair");
+            if (tie == null) throw new InvalidDataException("Missing motion.tie");
             hair.Validate();
             tie.Validate();
+        }
+    }
+
+    // A single deforming pivot on a driven joint. Tip direction in the
+    // neutral model's axes, independent of the DCC's joint roll.
+    [Serializable]
+    public sealed class StageSwing
+    {
+        public string role, parent;
+        public float lengthM, frequencyHz, damping, inertia, gravity, limitDeg;
+        public bool upward;
+
+        internal void Validate()
+        {
+            var check = new MotionLimits("swings");
+            check.Require(!string.IsNullOrWhiteSpace(role) && role.Length <= 64 &&
+                System.Text.RegularExpressions.Regex.IsMatch(role, @"\A[A-Za-z][A-Za-z0-9_.-]*\z"), "invalid role");
+            check.Require(parent == "Head" || parent == "Chest" || parent == "Hips", "invalid parent");
+            check.Range(nameof(lengthM), lengthM, .01f, 1);
+            check.Range(nameof(frequencyHz), frequencyHz, .25f, 8);
+            check.Range(nameof(damping), damping, .05f, 1);
+            check.Range(nameof(inertia), inertia, 0, 1);
+            check.Range(nameof(gravity), gravity, 0, 1);
+            check.Range(nameof(limitDeg), limitDeg, .1f, 45);
         }
     }
 

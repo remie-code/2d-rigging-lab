@@ -57,6 +57,23 @@ it("reads the shared C# format fixture and registers a canonical path and indepe
   expect((await registry.read()).characters).toEqual([{ name: "Actor", characterId: model.characterId }]);
 });
 
+it("uses the secondary joint count and face + ink shapes for motion v2", async () => {
+  const swing = { role: "Bob", parent: "Head" };
+  const v2 = {
+    ...valid,
+    motion: { version: 2, body: valid.motion.body, face: valid.motion.face, swings: [swing] },
+    bones: valid.bones.slice(0, 16),
+    renderers: [...valid.renderers, { role: "Ink", path: "Ink" }],
+    shapes: Array.from({ length: 19 }, (_, i) => ({ role: "test" + i, renderer: "Portrait", name: "s" + i }))
+  };
+  await writeFile(manifest, JSON.stringify(v2));
+  expect((await readStage3dManifest(manifest)).packageId).toBe(valid.modelId);
+  await writeFile(manifest, JSON.stringify({ ...v2, bones: valid.bones }));
+  await expect(readStage3dManifest(manifest)).rejects.toThrow(/bindings/i);
+  await writeFile(manifest, JSON.stringify({ ...v2, motion: { ...v2.motion, swings: [null] } }));
+  await expect(readStage3dManifest(manifest)).rejects.toThrow(/motion/i);
+});
+
 it.each([
   ["missing motion (Wave 1)", undefined],
   ["null motion", null],

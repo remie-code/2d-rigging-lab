@@ -12,9 +12,22 @@ namespace RiggingLab.Stage3D.Format
         static readonly Dictionary<string, string> Parents = BoneParents();
         static readonly string[] RendererRoles = { "Portrait", "Garment" };
         static readonly string[] ShapeRoles = { "Blink", "EyeSmile", "Mouth_A", "Mouth_I", "Mouth_U", "Mouth_E", "Mouth_O" };
+        static readonly string[] FaceRoles = ShapeRoles.Concat(new[] {
+            "GazeLeft", "GazeRight", "GazeUp", "GazeDown", "Wink.L", "Wink.R", "MouthSmile",
+            "Ink_A", "Ink_I", "Ink_U", "Ink_E", "Ink_O"
+        }).ToArray();
+
+        public static IEnumerable<string> RequiredShapes(StageMotionProfile profile) =>
+            (profile?.version == 2 ? FaceRoles : ShapeRoles).ToArray();
+
+        public static IEnumerable<string> RequiredBones(StageMotionProfile profile) =>
+            ParentsFor(profile).Keys.ToArray();
+
+        static Dictionary<string, string> ParentsFor(StageMotionProfile profile) =>
+            profile?.version == 2 ? BoneParents(profile) : Parents;
 
         // Logical roles describe the required topology, independent of asset names.
-        static Dictionary<string, string> BoneParents()
+        static Dictionary<string, string> BoneParents(StageMotionProfile profile = null)
         {
             var result = new Dictionary<string, string>();
             void Chain(string parent, params string[] roles)
@@ -30,7 +43,17 @@ namespace RiggingLab.Stage3D.Format
             {
                 Chain("Hips", "UpperLeg" + side);
                 Chain("Chest", "Shoulder" + side, "UpperArm" + side, "LowerArm" + side, "Hand" + side);
-                Chain("Head", "Eye" + side);
+                if (profile == null) Chain("Head", "Eye" + side);
+            }
+            if (profile != null)
+            {
+                foreach (var swing in profile.swings)
+                {
+                    if (result.ContainsKey(swing.role) || swing.role == "TieChest")
+                        throw new InvalidDataException("Duplicate or reserved swing role: " + swing.role);
+                    Chain(swing.parent, swing.role);
+                }
+                return result;
             }
             Chain("Chest", "TieChest");
             Chain("Chest", "TieRoot", "Tie01", "Tie02", "Tie03", "Tie04");
@@ -55,9 +78,9 @@ namespace RiggingLab.Stage3D.Format
 
         public static void Validate(StageModel model)
         {
+            model?.motion?.Validate();
             ValidateMetadata(model);
             if (model.motion == null) throw new InvalidDataException("Missing motion");
-            model.motion.Validate();
         }
 
         static void ValidateMetadata(StageModel model)
@@ -85,18 +108,20 @@ namespace RiggingLab.Stage3D.Format
                 throw new InvalidDataException("Invalid camera.verticalFovDeg");
 
             var paths = new HashSet<string>();
-            ValidatePaths("bones", model.bones, Parents.Keys, paths);
-            ValidatePaths("renderers", model.renderers, RendererRoles, paths);
+            ValidatePaths("bones", model.bones, RequiredBones(model.motion), paths);
+            ValidatePaths("renderers", model.renderers, model.motion?.version == 2 ?
+                new[] { "Portrait", "Garment", "Ink" } : RendererRoles, paths);
 
             var names = new HashSet<string>();
-            CheckRoles("shapes", model.shapes, ShapeRoles, s => s?.role);
+            CheckRoles("shapes", model.shapes, RequiredShapes(model.motion), s => s?.role);
             foreach (var shape in model.shapes)
             {
-                if (shape.renderer != "Portrait")
-                    throw new InvalidDataException($"{shape.role} requires renderer Portrait");
+                var expected = shape.role.StartsWith("Ink_", StringComparison.Ordinal) ? "Ink" : "Portrait";
+                if (shape.renderer != expected)
+                    throw new InvalidDataException($"{shape.role} requires renderer {expected}");
                 if (string.IsNullOrWhiteSpace(shape.name) || shape.name.Any(char.IsControl))
                     throw new InvalidDataException($"Invalid shape name for {shape.role}");
-                if (!names.Add(shape.name))
+                if (!names.Add(shape.renderer + "/" + shape.name))
                     throw new InvalidDataException($"Duplicate shape name for {shape.role}: {shape.name}");
             }
         }
@@ -132,6 +157,7 @@ namespace RiggingLab.Stage3D.Format
             Validate(model);
             if (!root || !root.gameObject.activeSelf) throw new InvalidDataException("Missing or inactive avatar root");
             var bindings = new StageBindings();
+            var parents = ParentsFor(model.motion);
             foreach (var bone in model.bones)
                 bindings.Bones.Add(bone.role, Resolve(root, bone));
             foreach (var pair in bindings.Bones)
@@ -141,7 +167,7 @@ namespace RiggingLab.Stage3D.Format
                 if (!Finite(node.position) || !Finite(node.lossyScale) ||
                     !Finite(q.x) || !Finite(q.y) || !Finite(q.z) || !Finite(q.w))
                     throw new InvalidDataException($"Non-finite transform for {pair.Key}");
-                string parent = Parents[pair.Key];
+                string parent = parents[pair.Key];
                 if (parent == null) continue;
                 if (node.parent != bindings.Bones[parent])
                     throw new InvalidDataException($"Wrong parent for {pair.Key}, expected {parent}");
@@ -164,6 +190,7 @@ namespace RiggingLab.Stage3D.Format
                 if (index < 0 || mesh.GetBlendShapeName(index) != shape.name)
                     throw new InvalidDataException($"Missing {shape.role} on {shape.renderer}: {shape.name}");
                 bindings.Shapes.Add(shape.role, index);
+                bindings.ShapeRenderers.Add(shape.role, bindings.Renderers[shape.renderer]);
             }
             ValidateComponents(root, bindings);
             return bindings;

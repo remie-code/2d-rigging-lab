@@ -10,12 +10,12 @@ namespace RiggingLab.Stage3D.Motion
         readonly StageBindings bindings;
         readonly StageMotionProfile profile;
         readonly (Transform bone, Vector3 position, Quaternion rotation)[] rest;
-        readonly SkinnedMeshRenderer portrait;
-        readonly (int index, float weight)[] shapes;
+        readonly (SkinnedMeshRenderer skin, int index, float weight)[] shapes;
         BodyDriver body;
         FaceDriver face;
         HairDriver hair;
         TieDriver tie;
+        SwingDriver swings;
         long revision;
         bool motionMirror;
         float waited, observationAge;
@@ -37,17 +37,24 @@ namespace RiggingLab.Stage3D.Motion
             int i = 0;
             foreach (var bone in bindings.Bones.Values)
                 rest[i++] = (bone, bone.localPosition, bone.localRotation);
-            portrait = bindings.Renderers["Portrait"];
-            shapes = new (int, float)[bindings.Shapes.Count];
+            shapes = new (SkinnedMeshRenderer, int, float)[bindings.Shapes.Count];
             i = 0;
-            foreach (var index in bindings.Shapes.Values)
-                shapes[i++] = (index, portrait.GetBlendShapeWeight(index));
+            foreach (var shape in bindings.Shapes)
+            {
+                var skin = bindings.ShapeRenderers[shape.Key];
+                shapes[i++] = (skin, shape.Value, skin.GetBlendShapeWeight(shape.Value));
+            }
             // Detect invalid rig geometry before the player can announce readiness.
             InitializeDynamics();
         }
 
         void InitializeDynamics()
         {
+            if (profile.version == 2)
+            {
+                swings = new SwingDriver(bindings, profile.swings);
+                return;
+            }
             hair = new HairDriver(bindings, profile.hair);
             tie = new TieDriver(bindings, profile.tie);
         }
@@ -60,7 +67,7 @@ namespace RiggingLab.Stage3D.Motion
                 joint.bone.localRotation = joint.rotation;
             }
             foreach (var shape in shapes)
-                portrait.SetBlendShapeWeight(shape.index, shape.weight);
+                shape.skin.SetBlendShapeWeight(shape.index, shape.weight);
             body = null;
             face = null;
             InitializeDynamics();
@@ -118,8 +125,19 @@ namespace RiggingLab.Stage3D.Motion
         {
             body.Apply(sample, tracked, dt, carry);
             face.Apply(sample, tracked, dt, carry);
-            hair.Apply(dt);
-            tie.Apply(dt);
+            ApplyDynamics(dt);
+        }
+
+        // Called after body and face. A recorded performance can drive those
+        // joints directly and still use exactly the same secondary motion.
+        internal void ApplyDynamics(float dt)
+        {
+            if (swings != null) swings.Apply(dt);
+            else
+            {
+                hair.Apply(dt);
+                tie.Apply(dt);
+            }
         }
     }
 }

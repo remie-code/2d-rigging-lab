@@ -12,7 +12,9 @@ $model = (Resolve-Path experiments/player-stage-phase3/export/local/model/model.
 & ./apps/player-3d/local/build/Stage3D.exe -stageModel $model -stageFrame 1620,1080,1280
 ```
 
-信頼できる専用 Exporter で書き出した `motion.version=1` を含む `model.stage3d.json` と隣の `avatar.bundle` を使う。SHA-256 は取り違えや破損を検出する。配布時は `local/build/` 内の実行ファイルとデータ、DLL、Mono ランタイム、`Spout2-LICENSE.txt` を同じ配置で扱う。
+信頼できる専用 Exporter で書き出した `model.stage3d.json` と隣の `avatar.bundle` を使う。[モデル形式](../../packages/stage3d-format/README.md)の motion.version 1（長髪とネクタイ）と 2（短い毛束や飾りの個別の支点）を読み込める。SHA-256 は取り違えや破損を検出する。配布時は `local/build/` 内の実行ファイルとデータ、DLL、Mono ランタイム、`Spout2-LICENSE.txt` を同じ配置で扱う。
+
+版2の演技比較には下記の Replay ビルドを使う。新規の出力先に空ファイル `prepared` と、モデルと対になる汎用 AnimationClip を `performance` として収録した `review.bundle` を置く。入力試験を tracking に書き、同じ演技から揺れのキーだけを除いた fixed と、通常版と共通の揺れを適用した live を出力する。この検証用クリップは通常版での起動や配布には不要。
 
 - `-stageModel` は manifest の絶対パス。`-stageModelId` と `-stageSha256` を指定すると選択時の値と照合する。
 - `-stageFrame 論理幅,出力幅,出力高さ` の既定は `1080,1080,1920`。論理高さは常に 1920。出力は論理枠と同じ縦横比にする。

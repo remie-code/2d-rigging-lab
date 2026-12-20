@@ -266,6 +266,42 @@ static class FormatTests
         Fail("Ambiguous path for Hips");
     }
 
+    static void PivotModel()
+    {
+        var model = Read();
+        StageFormat.Parse(StageFormat.Serialize(model));
+        var swing = new StageSwing { role = "Bob", parent = "Head", lengthM = .1f,
+            frequencyHz = 2, damping = .35f, inertia = .8f, gravity = .2f, limitDeg = 7 };
+        var motion = model.motion;
+        motion.hair = null;
+        motion.tie = null;
+        motion.version = 2;
+        motion.swings = new[] { swing };
+        model.bones = StageFormat.RequiredBones(motion).Select(role =>
+            new RolePath { role = role, path = "Rig/" + role }).ToArray();
+        model.renderers = model.renderers.Append(new RolePath { role = "Ink", path = "outline" }).ToArray();
+        model.shapes = StageFormat.RequiredShapes(motion).Select(role => new ShapeBinding {
+            role = role, renderer = role.StartsWith("Ink_") ? "Ink" : "Portrait",
+            name = role.Replace("Ink_", "Mouth_") }).ToArray();
+        string json = StageFormat.Serialize(model);
+        if (StageFormat.Parse(json).bones.Length != 16 || model.shapes.Length != 19)
+            throw new Exception("Pivot topology");
+        var bad = JObject.Parse(json);
+        bad["motion"]["hair"] = null;
+        Reject("version", () => StageFormat.Parse(bad.ToString()));
+        swing.damping = float.NaN;
+        Reject("damping", () => StageFormat.Validate(model));
+        swing.damping = .35f;
+        swing.parent = "Bob";
+        Reject("parent", () => StageFormat.Validate(model));
+        swing.parent = "Head";
+        motion.swings = new[] { swing, swing };
+        Reject("Duplicate", () => StageFormat.Validate(model));
+        motion.swings = new[] { swing };
+        model.shapes.Last().renderer = "Portrait";
+        Reject("requires renderer Ink", () => StageFormat.Validate(model));
+    }
+
     static void Main(string[] args)
     {
         fixture = File.ReadAllText(args[0]);
@@ -273,6 +309,7 @@ static class FormatTests
         ParseMotionAndMigration();
         ValidateManifest();
         BindScene();
-        Console.WriteLine($"PASS: valid model, limits, 85/2/7 bindings and {rejected} rejections.");
+        PivotModel();
+        Console.WriteLine($"PASS: v1 and v2 bindings, limits, serialization and {rejected} rejections.");
     }
 }

@@ -78,6 +78,13 @@ namespace RiggingLab.Stage3D.Motion
             key.type = LightType.Directional;
             key.transform.rotation = Quaternion.Euler(30, 145, 0);
             key.shadows = LightShadows.None;
+            if (avatar.Model.motion.version == 2)
+            {
+                foreach (var step in SwingReplay.Run(root, avatar, motion)) yield return step;
+                using var marker = Output(root, "completed");
+                marker.WriteLine(avatar.Model.sha256);
+                yield break;
+            }
             using var front = new ReplayCamera(false);
             using var rear = new ReplayCamera(true);
             var backs = new HashSet<string>(File.ReadLines(Path.Combine(run, "rear.csv")).Skip(1));

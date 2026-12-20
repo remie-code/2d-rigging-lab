@@ -6,11 +6,19 @@ Unity 2022.3.22f1 用のローカル UPM パッケージ。制作側の [Exporte
 
 - 書き出し時は脱力姿勢を適用したモデルと保存した Prefab、読み込み時はインスタンスを検査する。失敗時は `InvalidDataException` の理由を呼び出し元に返す。失敗前のモデルの参照は使い回さない。
 - 呼び出し側で UTF-8 の不正バイトを拒否し、BOM を取り除かずに各読取関数に渡す。BOM・JSON の構文違反・キーの重複・欠落・追加・型違いを拒否する。キー順と JSON の空白は問わない。依存は `com.unity.nuget.newtonsoft-json` 3.2.1。
-- 新しい出力と Runtime は `StageFormat.Parse(text)` を使う。`schemaVersion` は 1 のまま、身体・顔・髪・ネクタイの調整値を含む `motion`（`version` は 1）が必須。制作側が単独の調整ファイルを読む場合は `StageFormat.ParseMotion(text)` で同じキー・型・値の検査を行う。
+- 新しい出力と Runtime は `StageFormat.Parse(text)` を使う。`schemaVersion` は 1 のまま、`motion.version` で下記の構成を選ぶ。単独の調整ファイルは `StageFormat.ParseMotion(text)` で同じ検査を行う。書き出しは `StageFormat.Serialize(model)` を使い、選択しなかった版のフィールドを省く。JsonUtility は空の配列やオブジェクトを補うことがある。
 - 再出力前に既存モデルを確認する場合だけ `StageFormat.ParseExisting(text)` を使う。旧 Wave 1 の正しい出力は `motion` キーがないため、この場合に限り戻り値の `motion` が null になる。キーが存在し値が null、設定が不完全、版が未対応の場合は拒否する。旧出力はそのまま再生できない。
 - `StageFormat.Validate(model)` は復号済みの `StageModel` の版、ID、表示名、対象環境、固定ファイル名、SHA-256 の表記、カメラ、役割・パスの構成、調整値を検査する。実ファイルのハッシュ、外部ファイルとの対応は呼び出し側で確認する。
-- `StageFormat.Bind(model, root)` は上記検査を含み、Prefab ルートからの相対パスを各階層で一意に解決する。[身体表現の契約](../../experiments/player-stage-phase3/motion/contract.md)の親子関係、各節の長さ、姿勢、メッシュと形状を照合する。`StageBindings.Bones` は85役割の Transform、`Renderers` は Portrait・Garment の SkinnedMeshRenderer、`Shapes` は Portrait 上の7形状のインデックスを役割名で引ける。
+- `StageFormat.Bind(model, root)` は上記検査を含み、Prefab ルートからの相対パスを各階層で一意に解決する。親子関係、各節の長さ、姿勢、メッシュと形状を照合する。`StageBindings.Shapes` のインデックスは同じ役割名の `ShapeRenderers` 上で使う。
 - ルート以下のコンポーネントは Transform、無効かつコントローラーのない Animator、SkinnedMeshRenderer に限定する。役割のない描画対象も含め、メッシュ、骨、材質、シェーダー、主テクスチャーを検査する。TieChest は接触中心として使い、スキニング用の骨参照は要求しない。制作側の永続性・シェーダーコンパイル検査は Exporter が担う。
+
+## モデルごとの構成
+
+どちらも body と face が必須。Player の登録時に版と基本構成を確認し、Unity 側で各項目の値と実体を検査する。
+
+- 版1（Remie）は[従来の身体表現](../../experiments/player-stage-phase3/motion/contract.md)を維持する。hair と tie、85役割の骨、Portrait と Garment、Portrait 上の7形状を使う。
+- 版2（チャッピー）は共通の15役割の骨と `swings` 配列（0～32件）を使う。各要素に固有の role と親（Head、Chest、Hips のいずれか）を指定し、対応する骨を bones に登録する。短い毛束や飾りを個別の支点で揺らす。調整範囲は [StageSwing](Runtime/Motion/StageMotionProfile.cs) を参照。
+- 版2の Portrait は従来の7形状に上下左右の視線、左右のウィンク、MouthSmile を加えた14形状。Garment に加えて Ink を持ち、Ink_A ～ Ink_O の5役割で口の線を母音に同期する。登録された全形状を常に自動駆動するわけではない。
 
 ## CPU 試験
 
