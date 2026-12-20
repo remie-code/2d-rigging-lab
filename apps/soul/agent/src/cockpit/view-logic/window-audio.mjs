@@ -4,8 +4,9 @@
  * @param {boolean | undefined} enabled
  * @param {boolean | null | undefined} supported
  * @param {string | null | undefined} targetTitle
+ * @param {string} [targetNotice]
  */
-export function windowAudioToggleView(enabled, supported, targetTitle) {
+export function windowAudioToggleView(enabled, supported, targetTitle, targetNotice) {
   const checked = enabled === true;
   const preferenceText = typeof enabled === "boolean" ? (checked ? "ON" : "OFF") : "設定を確認中";
   const supportText = supported === true ? "" : supported === false
@@ -16,6 +17,6 @@ export function windowAudioToggleView(enabled, supported, targetTitle) {
     available: typeof enabled === "boolean",
     preferenceText,
     supportText,
-    targetText: targetTitle?.trim() ? "" : "見る窓が未選択です。窓を選ぶまで音は取得されません。"
+    targetText: targetNotice || (targetTitle?.trim() ? "" : "見る窓が未選択です。窓を選ぶまで音は取得されません。")
   };
 }

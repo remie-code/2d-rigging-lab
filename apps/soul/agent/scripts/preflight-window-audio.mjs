@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { createResidentCapture } from "../src/eyes/resident-capture.mjs";
+import { createWindowCaptureSession } from "../src/eyes/window-capture-session.mjs";
 import { captureWindow } from "../src/eyes/window-capture.mjs";
 import { resolveWindowTarget } from "../src/eyes/window-target.mjs";
 import { startProcessLoopback } from "../src/window-audio/process-loopback.mjs";
@@ -78,7 +78,7 @@ const audio = createWindowAudioCapture({
     },
   }),
 });
-const resident = createResidentCapture();
+const camera = createWindowCaptureSession();
 
 async function waitState(predicate) {
   for (let i = 0; i < 200; i += 1) {
@@ -130,11 +130,11 @@ try {
 
   const first = await waitState((state) => state.status === "capturing");
   assert.equal(first.target.key, target.key);
-  const captureOpts = { target: first.target, includeWindowIdentity: true };
+  const captureOpts = { target: first.target };
   assert.equal((await captureWindow(targetTitle, captureOpts)).windowIdentity, target.key);
-  resident.start();
-  await delay(1000);
-  assert.equal((await resident.capture(targetTitle, captureOpts)).windowIdentity, target.key);
+  camera.setSource("preflight", targetTitle, true);
+  camera.setAudioTarget(first.target);
+  assert.equal((await camera.capture(targetTitle, captureOpts)).windowIdentity, target.key);
   writeFileSync(target.flag, "play");
   await measure("target only", [523], [719, 997]);
   writeFileSync(target.flag, "off");
@@ -147,7 +147,7 @@ try {
   writeFileSync(target.flag, "minimize");
   await measure("target minimized", [523, 719], [997]);
   assert.equal((await captureWindow(targetTitle, captureOpts)).error.kind, "minimized");
-  assert.equal((await resident.capture(targetTitle, captureOpts)).error.kind, "minimized");
+  assert.equal((await camera.capture(targetTitle, captureOpts)).error.kind, "minimized");
 
   writeFileSync(target.flag, "close");
   await waitState((state) => state.status === "ended" || state.error?.kind === "notFound");
@@ -160,8 +160,9 @@ try {
   const recovered = await waitState((state) => state.status === "capturing");
   assert.equal(recovered.target.key, replacement.key);
   assert.ok(recovered.generation > first.generation);
-  assert.equal((await resident.capture(targetTitle, captureOpts)).error.kind, "notFound");
-  assert.equal((await resident.capture(targetTitle, { ...captureOpts, target: recovered.target })).windowIdentity, replacement.key);
+  camera.setAudioTarget(recovered.target);
+  assert.equal((await camera.capture(targetTitle, captureOpts)).error.kind, "aborted");
+  assert.equal((await camera.capture(targetTitle, { ...captureOpts, target: recovered.target })).windowIdentity, replacement.key);
 
   const switchAt = performance.now();
   audio.setTarget(otherTitle);
@@ -184,7 +185,7 @@ try {
   console.log(states.map(({ status, generation, error }) => [status, generation, error?.kind]));
 } finally {
   audio.stop();
-  resident.stop();
+  await camera.stop();
   for (const pid of descendants) {
     try { process.kill(pid); } catch (error) { if (error.code !== "ESRCH") throw error; }
   }

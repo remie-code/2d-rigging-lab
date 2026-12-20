@@ -45,37 +45,6 @@ export function formatSttLatencyLine(info) {
 }
 
 /**
- * 画面キャプチャの撮る係（常駐 PowerShell・src/eyes/resident-capture.mjs）の記録 1 行（操縦席の標準出力）。
- * 数字と種類だけ（窓タイトル・画像は書かない）。撮影 1 回ごとの `capture:` 行の ms が撮影の待ち時間
- * （via=resident が撮る係・via=spawn が毎回起動に戻った回。fallback= は戻った理由）。
- * @param {import("../../eyes/resident-capture.mjs").ResidentCaptureEvent} event
- * @returns {string}
- */
-export function formatCaptureEventLine(event) {
-  const ms = (/** @type {unknown} */ value) =>
-    typeof value === "number" && Number.isFinite(value) ? String(Math.round(value)) : "-";
-  switch (event.type) {
-    case "capture": {
-      const result = event.ok ? "ok" : (event.kind ?? "error");
-      const fallback = event.via === "spawn" && event.fallbackReason ? ` fallback=${event.fallbackReason}` : "";
-      return `[cockpit] capture: via=${event.via} ms=${ms(event.elapsedMs)} result=${result}${fallback}\n`;
-    }
-    case "starting":
-      return "[cockpit] capture helper: starting\n";
-    case "ready":
-      return `[cockpit] capture helper: ready ms=${ms(event.startupMs)}\n`;
-    case "exited":
-      return `[cockpit] capture helper: exited code=${event.code ?? "-"} restart=${event.willRestart ? "yes" : "no"} reason=${event.reason}\n`;
-    case "gaveUp":
-      return `[cockpit] capture helper: gave up after ${event.failures} failed starts (captures use one-shot powershell until next ears Start)\n`;
-    case "stopped":
-      return "[cockpit] capture helper: stopped\n";
-    default:
-      return "";
-  }
-}
-
-/**
  * コメント判定のログ 1 行（操縦席の標準出力・コメント反応の合意 §3「遅延・判定結果」。コメント本文は書かない）。
  * 弾く判定（stage:"guard"）: 遅延・ID・通した/弾いた（種類）・4 択の選択・乗っ取りの確率・判定できなかった理由。
  * 反応する判定（stage:"react"）: 遅延・ID・選択・確率・行き先・きっかけ。判定しなかったコメントは行き先だけ。

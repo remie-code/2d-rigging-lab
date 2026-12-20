@@ -129,6 +129,7 @@ import {
   quotaLowWarning,
   WARNING_EVENT_TTL_MS
 } from "./warnings.mjs";
+import { normalizeWindowTitle } from "../eyes/window-title.mjs";
 import { checkDiscordVisionTarget, normalizeDiscordPrep } from "../discord/discord-experience.mjs";
 import { BRAIN_IDS } from "../mind/brains.mjs";
 import { DEFAULT_MODEL_IDENTITY, isRoleId, normalizeModelIdentity } from "../mind/model-identity.mjs";
@@ -652,6 +653,7 @@ const MAX_PORT_REROLLS = 50;
  * @param {import("./venue/neutral-venue.mjs").NeutralOptions} [options.neutral]
  * @param {{ isSupported: () => boolean; maxDurationMs?: number; onSessionRequiredChange?: (required: boolean) => void }} [options.directAudio]
  * @param {ReturnType<typeof import("./venue/window-audio.mjs").createVenueWindowAudio>} [options.windowAudio]
+ * @param {ReturnType<typeof import("./venue/window-capture.mjs").createVenueWindowCapture>} [options.windowCapture]
  *   現在の実効モデルと捕捉の保持時間。会話に必要なセッションの種別が変わったら同期で通知する。
  * @param {object} [options.pipelineOptions]  createEarPipeline へ渡す追加設定（whisper/segmenter/asr 等）。
  * @param {typeof createEarPipeline} [options.pipelineFactory]  テスト注入（既定 createEarPipeline）。
@@ -668,7 +670,7 @@ const MAX_PORT_REROLLS = 50;
  *   **token を平文で含めないこと**（Domain B が redactToken を通した値を返す）。未注入なら channel:null。
  * @param {(title: string | null) => void | Promise<void>} [options.onSetVisionTarget]
  *   視覚発火の対象ウインドウ設定フック（S5「目が開く」・POST /api/channel の写経）。POST /api/vision-target
- *   が受けた title（trim 済み・空はクリア=null）を渡す。**cockpit-server は対象タイトルの永続化実体を
+ *   が受けた title（前後の空白を保持・空白だけならクリア=null）を渡す。**cockpit-server は対象タイトルの永続化実体を
  *   知らない**（責務境界: Channel URL と同型・実体は cockpit.mjs が settings へ橋渡しする）。未注入なら
  *   POST /api/vision-target は 503。
  * @param {() => (object | null)} [options.visionTargetStatus]
@@ -1082,10 +1084,12 @@ export function createCockpitServer(options = {}) {
   const settings = options.settingsStore ?? createInMemorySettingsStore();
   let ocrEnabled = settings.getStreamOcrEnabled?.() !== false;
   let visionHistorySettings = normalizeVisionHistorySettings(settings.getVisionHistory?.());
+  const visionHistory = options.windowCapture?.visionHistory ?? options.visionHistory;
+  const windowAudio = options.windowCapture?.windowAudio ?? options.windowAudio;
   let visionSourceKey = null;
 
   function syncVisionHistory() {
-    if (!options.visionHistory) return;
+    if (!visionHistory) return;
     const discord = venueExperience?.kind === "discord";
     const connection = discord ? venueConnectionStatus() : null;
     const vc = discord ? venueExperience.voiceChannelKey() : null;
@@ -1096,7 +1100,7 @@ export function createCockpitServer(options = {}) {
       ? (discord ? discordVisionTitle() : visionTargetStatusImpl?.()?.title)
       : null;
     if (!title) {
-      if (visionSourceKey) options.visionHistory.stop();
+      if (visionSourceKey) void visionHistory.stop();
       visionSourceKey = null;
       return;
     }
@@ -1107,7 +1111,7 @@ export function createCockpitServer(options = {}) {
     }
     // Disconnected manual Fire already allows a fresh capture. Isolate it
     // from both connections and keep its background sampler off.
-    options.visionHistory.setSource(visionSourceKey, title, singleCapture
+    visionHistory.setSource(visionSourceKey, title, singleCapture
       ? { frameCount: 1, intervalMs: visionHistorySettings.intervalMs }
       : visionHistorySettings, fixed);
   }
@@ -1133,13 +1137,13 @@ export function createCockpitServer(options = {}) {
   }
 
   function syncWindowAudio() {
-    if (!options.windowAudio) return;
+    if (!windowAudio) return;
     const kind = directAudioVenueKind();
     const discord = kind === "discord";
     const active = kind && venueTranscript && venueLifecycle.phase === "open";
     const channel = discord ? venueExperience.voiceChannelKey() : null;
     const connection = discord ? venueConnectionStatus() : null;
-    options.windowAudio.sync(active ? {
+    windowAudio.sync(active ? {
       buffer: venueTranscript,
       title: discord ? discordVisionTitle() : visionTargetStatusImpl?.()?.title ?? null,
       live: !discord || (connection === "joined" && channel !== null),
@@ -1179,7 +1183,7 @@ export function createCockpitServer(options = {}) {
   function getWindowAudioInput(buffer) {
     syncWindowAudio();
     const kind = directAudioVenueKind();
-    return options.windowAudio?.getInput(buffer, !kind || !windowAudioPreferences[kind] ? "disabled" :
+    return windowAudio?.getInput(buffer, !kind || !windowAudioPreferences[kind] ? "disabled" :
       !directAudio.isSupported() ? "unsupported-model" : null, syncWindowAudio);
   }
 
@@ -1190,7 +1194,10 @@ export function createCockpitServer(options = {}) {
   const enumerateDevicesImpl = options.enumerateDevicesImpl ?? enumerateDevices;
   const nowImpl = options.nowImpl ?? Date.now;
   const gameDialogueOcr = options.gameDialogueOcr
-    ? createGameDialogueOcrScheduler({ nowImpl, ...options.gameDialogueOcr })
+    ? createGameDialogueOcrScheduler({
+        nowImpl, ...options.gameDialogueOcr,
+        ...(options.windowCapture ? { captureImpl: options.windowCapture.captureForOcr } : {})
+      })
     : null;
 
   function syncGameDialogueOcr() {
@@ -1202,8 +1209,8 @@ export function createCockpitServer(options = {}) {
   }
   function syncVisualSources() {
     syncWindowAudio();
-    syncGameDialogueOcr();
     syncVisionHistory();
+    syncGameDialogueOcr();
   }
 
   const onSetChannelUrl = options.onSetChannelUrl;
@@ -1291,7 +1298,6 @@ export function createCockpitServer(options = {}) {
    * @type {{ engine: string | null; status: "unknown" | "connecting" | "up" | "reconnecting" | "down"; reason: string | null }}
    */
   const voice = { engine: null, status: "unknown", reason: null };
-  // 画面キャプチャの撮る係の寿命を耳の Start / Stop に合わせる口（vision-capture-latency §4 の 2）。
   // Discord モード Domain B: 目の寿命は場の共通の段（startVenueEyes / stopVenueEyes）。旧名（onEarsStarted / onEarsStopped）と
   // 新しい名（onEyesStart / onEyesStop）を同じ時に呼ぶ。
   const onEarsStarted = typeof options.onEarsStarted === "function" ? options.onEarsStarted : null;
@@ -1307,7 +1313,7 @@ export function createCockpitServer(options = {}) {
     try {
       hook();
     } catch {
-      // 撮る係の起動/停止の失敗で耳の操作を止めない（撮影は毎回起動に戻るだけ）。
+      // 互換フックの失敗で場の操作を止めない。
     }
   };
   // speak-now（話し始めの判定・discussion/ai-cohost/decisions/speak-now/integration.md）: 方式の現在値・
@@ -1706,6 +1712,35 @@ export function createCockpitServer(options = {}) {
 
   // ── 状態スナップショット ───────────────────────────────────────────
 
+  // Closed venues, disconnected VC and selections awaiting their first picture
+  // are waiting. The capture status never exposes the other venue's title.
+  let windowCaptureRevision = Date.now();
+  let previousCapture;
+  function windowCaptureSnapshot() {
+    const visionTarget = visionTargetStatusImpl?.() ?? null;
+    const streamTitle = visionTarget?.title ?? null;
+    let discordTitle = null;
+    try { discordTitle = discordVisionTitle(); } catch { /* unavailable settings */ }
+    const active = !closed && venueLifecycle.phase === "open" && visionSourceKey &&
+      visionSourceKey.connection !== "disconnected" ? venueExperience?.kind : null;
+    function state(kind, title) {
+      if (!normalizeWindowTitle(title)) return { state: "unset" };
+      const status = active === kind ? options.windowCapture?.status().state : null;
+      return { state: status && status !== "unset" ? status : "waiting" };
+    }
+    const windowCapture = { stream: state("stream", streamTitle), discord: state("discord", discordTitle) };
+    // POST, GET and SSE may reach a client in a different order. Track only the
+    // capture fields, including a title change that leaves the state unchanged.
+    if (previousCapture && (previousCapture.streamTitle !== streamTitle ||
+        previousCapture.discordTitle !== discordTitle ||
+        previousCapture.stream !== windowCapture.stream.state ||
+        previousCapture.discord !== windowCapture.discord.state)) {
+      windowCaptureRevision = Math.max(Date.now(), windowCaptureRevision + 1);
+    }
+    previousCapture = { streamTitle, discordTitle, stream: windowCapture.stream.state, discord: windowCapture.discord.state };
+    return { visionTarget, windowCapture, windowCaptureRevision };
+  }
+
   function snapshot() {
     syncDirectAudio();
     const bufStats = venueTranscript ? venueTranscript.stats() : { appended: 0, discarded: 0 };
@@ -1771,7 +1806,7 @@ export function createCockpitServer(options = {}) {
       neutral: neutral?.snapshot() ?? null,
       // S5「目が開く」: 視覚発火の対象ウインドウの現況（未注入なら null）。
       visionHistory: visionHistorySettings,
-      visionTarget: typeof visionTargetStatusImpl === "function" ? (visionTargetStatusImpl() ?? null) : null,
+      ...windowCaptureSnapshot(),
       // S6「会話が続く」: 自発発火の現況（scheduler 未生成 = orchestrator 未注入なら null）。
       selfFire: fireScheduler ? { enabled: effectiveSelfFire() } : null,
       // 「朗読と合いの手」: barge-in トグルの現況（gate 未生成 = orchestrator.interrupt 未対応なら null・
@@ -1913,10 +1948,22 @@ export function createCockpitServer(options = {}) {
 
 
   /** 現在状態を丸ごと push（ヘッダ/フッタの権威スナップショット）。状態で決まる警告もここで決め直す。 */
+  let lastCaptureState;
   function broadcastState() {
     refreshStateWarnings();
-    broadcast("state", snapshot());
+    const value = snapshot();
+    lastCaptureState = value.windowCapture;
+    broadcast("state", value);
   }
+
+  function broadcastCaptureChange() {
+    if (closed) return;
+    const next = windowCaptureSnapshot().windowCapture;
+    if (lastCaptureState?.stream.state !== next.stream.state ||
+        lastCaptureState?.discord.state !== next.discord.state) broadcastState();
+  }
+  // Let synchronous venue/setting changes finish before publishing the new state.
+  options.windowCapture?.onChange(() => queueMicrotask(broadcastCaptureChange));
 
   // ── 死活の反映 ─────────────────────────────────────────────────────
 
@@ -3429,9 +3476,8 @@ export function createCockpitServer(options = {}) {
    * `{ visionTarget: { title } }`・形が違えば 400 `{ error }`。
    * 配信の見る窓（POST /api/vision-target・snapshot の visionTarget）とは別に持つ。Discord の入口が無ければ 503。
    * Discord モード Domain K（設計 §13.4 の 3）: Discord の場の間も選び直せる（G の 409 を外した）。発火が撮る窓は発火のたびに
-   * 読む（cockpit.mjs の createVenueVisionTarget）ので、選び直したら次の発火から新しい窓を撮る。常駐の撮る係は撮るたびに窓の題を
-   * 受け取る（開いたときの窓を持たない）が、窓を選ばずに開いた場では起きていないので、開いている Discord の場で窓を選んだら目を
-   * 起こし（syncDiscordVenueEyes・起こす口は冪等）、「使わない」にしたら止める。
+   * 読む（cockpit.mjs の createVenueVisionTarget）ので、選び直したら次の発火から新しい窓を撮る。窓の変更時に前の取得セッションと履歴を破棄する。
+   * 開いている Discord の場で窓を選んだら目を起こし（syncDiscordVenueEyes）、「使わない」にしたら止める。
    * @param {import("node:http").IncomingMessage} req @param {import("node:http").ServerResponse} res @param {string} method
    */
   async function handleDiscordVisionTarget(req, res, method) {
@@ -3475,6 +3521,7 @@ export function createCockpitServer(options = {}) {
     }
     syncDiscordVenueEyes();
     syncVisualSources();
+    broadcastCaptureChange();
     sendJson(res, 200, { visionTarget: { title: typeof result.title === "string" ? result.title : null } });
   }
 
@@ -3924,8 +3971,8 @@ export function createCockpitServer(options = {}) {
       return;
     }
     const body = await readJsonBody(req);
-    const raw = typeof body.title === "string" ? body.title.trim() : "";
-    const title = raw.length > 0 ? raw : null; // 空 = クリア（対象未設定へ）。
+    // 窓の検索は完全一致。空白だけなら解除し、実タイトルの前後の空白は保持する。
+    const title = normalizeWindowTitle(body.title);
     // タイトル自体はここに保持/ログしない。フックへ橋渡しし、state は visionTargetStatus() だけを載せる
     // （責務境界: cockpit-server は永続化実体を知らない・Channel URL と同型）。
     await onSetVisionTarget(title);
@@ -4508,7 +4555,7 @@ export function createCockpitServer(options = {}) {
       getBuffer: () => venueTranscript,
       canRequestRecall: (buffer) => venueLifecycle.phase === "open" && buffer === venueTranscript,
       getDirectAudioInput,
-      ...(options.windowAudio ? { getWindowAudioInput } : {}),
+      ...(windowAudio ? { getWindowAudioInput } : {}),
       getChatMaterials: (buffer) => buffer === venueTranscript && venueLifecycle.phase === "open" && venueExperience?.kind === "discord"
         ? venueExperience.getChatMaterials?.() ?? null
         : null,
@@ -5291,9 +5338,11 @@ export function createCockpitServer(options = {}) {
     async close() {
       if (closed) return;
       closed = true;
+      options.windowCapture?.onChange(null);
       neutral?.close();
       syncDirectAudio();
       syncVisualSources();
+      await options.windowCapture?.visionHistory.stop();
       // CLI shutdown uses endStream before server teardown. If HTTP close is already
       // writing, let it finish before tearing down anything it may still use.
       if (venueLifecycle.phase === "closing") await endStreamForShutdown();

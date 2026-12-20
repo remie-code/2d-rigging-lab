@@ -2,7 +2,7 @@
 /**
  * PowerShell 1 プロセス完結実行の共通層（S5 Domain A・目の器官の土台）— apps/soul/agent。
  *
- * `window-capture.mjs`（PrintWindow キャプチャ）と `window-list.mjs`（ウインドウ列挙）は、どちらも
+ * `window-target.mjs`（対象窓の識別）と `window-list.mjs`（ウインドウ列挙）は、どちらも
  * 「powershell.exe をタイムアウト付きで 1 回起動し、stdout/stderr を集めて終了を待つ」という同じ骨格を
  * 必要とする。ここではその骨格だけを純部品として切り出し、スクリプト文字列の組み立て・stdout の解釈は
  * 呼び出し側（各器官）の責務として残す（ffmpeg-capture.mjs の spawnImpl 注入パターンと同型）。
@@ -41,7 +41,7 @@ export function buildPowerShellInvocationArgs(scriptText) {
  * Windows PowerShell 5.1 は既定でコンソールのコードページ（日本語環境では通常 cp932 等・環境依存）を
  * 使ってリダイレクト先 stdout をエンコードするため、Node 側で `utf8` decode すると日本語（ウインドウ
  * タイトル等）が文字化けする（実機 preflight で実際に踏んだ地雷・`eyes-preflight-....txt - ??????` の
- * ように壊れて listWindows/captureWindow のタイトル完全一致が壊滅する）。全スクリプトの先頭に必ず
+ * ように壊れて listWindows/resolveWindowTarget のタイトル完全一致が壊滅する）。全スクリプトの先頭に必ず
  * 差し込んで stdout を決定的な UTF-8 にする。
  */
 const UTF8_OUTPUT_PRELUDE = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)";

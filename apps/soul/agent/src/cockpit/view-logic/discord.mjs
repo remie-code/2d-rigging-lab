@@ -1,4 +1,5 @@
 // @ts-check
+import { withSavedWindow } from "./settings.mjs";
 /**
  * view-logic: Discord の場の画面の表示導出（Discord モード Domain G・discord-mode.md §9・§4.1・§4.5。preact 非依存の純関数）。
  *
@@ -218,8 +219,7 @@ export function discordVisionOptions(windowOptions, saved) {
   for (const o of Array.isArray(windowOptions) ? windowOptions : []) {
     if (o && typeof o.value === "string" && o.value !== "") options.push({ value: o.value, label: o.label });
   }
-  if (saved && !options.some((o) => o.value === saved)) options.push({ value: saved, label: saved + "（今は見当たらない）" });
-  return options;
+  return withSavedWindow(options, saved);
 }
 
 /**

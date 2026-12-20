@@ -428,7 +428,7 @@ export function CockpitSettingsModal({
         </div>
       ` : null}
       <${StreamTab} ...${prepProps} preparation=${preparation} chatDisplay=${chatDisplay} />
-      <${DiscordTab} ...${prepProps} preparation=${preparation} discordAvailable=${discordAvailable} />
+      <${DiscordTab} open=${open} ...${prepProps} preparation=${preparation} discordAvailable=${discordAvailable} />
       <${RoleTab} ...${tabProps} speakStartFixed=${speakStartFixed}
         currentRole=${currentRole} editorRoleId=${editorRoleId} conversationEditor=${conversationEditor}
         conversationEditorOpen=${conversationEditorOpen} setConversationEditorOpen=${setConversationEditorOpen}

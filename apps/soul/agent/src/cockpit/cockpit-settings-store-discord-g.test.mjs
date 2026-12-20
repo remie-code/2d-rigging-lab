@@ -17,19 +17,23 @@ test("getDiscordVisionTarget / setDiscordVisionTarget: 未記憶は null・記�
     const path = join(dir, "cockpit-settings.local.json");
     const store = createFileSettingsStore({ path });
     assert.equal(store.getDiscordVisionTarget(), null);
-    store.setVisionTarget("配信の窓");
+    store.setVisionTarget(" 配信の窓  ");
     store.setDiscordPrep({ guildId: "guild-fake-s", channelId: "channel-fake-s", sttEngine: "parakeet" });
-    store.setDiscordVisionTarget("Discord の窓");
+    store.setDiscordVisionTarget(" Discord の窓  ");
     const again = createFileSettingsStore({ path });
-    assert.equal(again.getDiscordVisionTarget(), "Discord の窓");
-    assert.equal(again.getVisionTarget(), "配信の窓");
+    assert.equal(again.getDiscordVisionTarget(), " Discord の窓  ");
+    assert.equal(again.getVisionTarget(), " 配信の窓  ");
     assert.deepEqual(again.getDiscordPrep(), { guildId: "guild-fake-s", channelId: "channel-fake-s", sttEngine: "parakeet" }, "準備の形は D のまま");
-    assert.equal(JSON.parse(readFileSync(path, "utf8")).discordVisionTarget, "Discord の窓");
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).discordVisionTarget, " Discord の窓  ");
+    again.setDiscordVisionTarget(" 　");
+    assert.equal(createFileSettingsStore({ path }).getDiscordVisionTarget(), null);
     again.setDiscordVisionTarget(null);
     assert.equal(createFileSettingsStore({ path }).getDiscordVisionTarget(), null);
     again.setDiscordVisionTarget("");
     assert.equal(createFileSettingsStore({ path }).getDiscordVisionTarget(), null);
-    assert.equal(createFileSettingsStore({ path }).getVisionTarget(), "配信の窓");
+    assert.equal(createFileSettingsStore({ path }).getVisionTarget(), " 配信の窓  ");
+    again.setVisionTarget(" \t ");
+    assert.equal(createFileSettingsStore({ path }).getVisionTarget(), null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

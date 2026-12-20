@@ -35,13 +35,15 @@ async function withDir(fn) {
 }
 
 test("見る窓の形: 空白・文字列でない・長すぎる値は選んでいない扱い（normalize）・書き換えは断る（check）", () => {
-  assert.equal(normalizeDiscordVisionTarget("  窓  "), "窓");
+  assert.equal(normalizeDiscordVisionTarget("  窓  "), "  窓  ");
   for (const v of [null, undefined, "", "   ", 3, {}, "a".repeat(DISCORD_VISION_TARGET_MAX_CHARS + 1)]) {
     assert.equal(normalizeDiscordVisionTarget(v), null, String(v));
   }
   assert.deepEqual(checkDiscordVisionTarget(null), { ok: true, title: null });
   assert.deepEqual(checkDiscordVisionTarget(""), { ok: true, title: null });
-  assert.deepEqual(checkDiscordVisionTarget(" 窓 "), { ok: true, title: "窓" });
+  assert.deepEqual(checkDiscordVisionTarget(" 窓 "), { ok: true, title: " 窓 " });
+  assert.deepEqual(checkDiscordVisionTarget(" 　\t"), { ok: true, title: null });
+  assert.equal(checkDiscordVisionTarget("a".repeat(DISCORD_VISION_TARGET_MAX_CHARS) + " ").ok, false);
   assert.deepEqual(checkDiscordVisionTarget(1), { ok: false, reason: DISCORD_VISION_TARGET_REFUSALS.shape });
   assert.deepEqual(checkDiscordVisionTarget("a".repeat(DISCORD_VISION_TARGET_MAX_CHARS + 1)), {
     ok: false,

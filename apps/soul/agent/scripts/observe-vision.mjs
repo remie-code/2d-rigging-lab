@@ -2,18 +2,18 @@
 /**
  * S5 視覚発火 観測「observe-vision」（Domain C 後半）— apps/soul/agent。**実 SDK を最小回数だけ叩く**。
  *
- * **自分で起動したメモ帳窓**を
- * Domain A の実 `captureWindow`（実 PowerShell・PrintWindow）で 1 枚撮り、Domain B が組み立てる形と
+ * **専用の合成窓**を
+ * Domain A の実 `captureWindow`（Windows Graphics Capture）で 1 枚撮り、Domain B が組み立てる形と
  * 同じ content 配列 `[image(先行), text]` で Domain B の実 `createLlmSession`（サブスク OAuth・
  * claude-opus-4-8）に実射する。観測項目:
- *   (a) 返事が画面内容（メモ帳に書いた特徴的なマーカーテキスト）に言及するか＝視覚が実際に効いているか。
+ *   (a) 返事が画面内容（合成窓に描いた特徴的なマーカーテキスト）に言及するか＝視覚が実際に効いているか。
  *   (b) レイテンシ内訳: キャプチャ elapsedMs / base64 サイズ / TTFT / ask 往復 elapsedMs。
  *   (c) 画像を注入した同一常駐セッションで以後のテキストのみ ask を重ねたときの
  *       input_tokens 推移（単調増加するか＝履歴として画像が再送され続けるか）+ usage の
  *       cache 系フィールド（cache_read_input_tokens 等）の有無。
  *
  * ── 何が実物で何が fake か ──────────────────────────────────────────────
- *  実物: listWindows / captureWindow（Domain A・実 PowerShell 起動・実 PrintWindow キャプチャ）・
+ *  実物: fixture / captureWindow（Domain A・PowerShell で試験窓を用意・WGC で取得）・
  *        createLlmSession（Agent SDK・サブスク OAuth）・FIRE_SYSTEM_PROMPT・formatFireInjection
  *        （すべて S5 Domain A/B の成果物をそのまま import。一切改修していない）。
  *  fake: 発火経路そのもの（fire-orchestrator/cockpit-server/channel/player/speak は使わない・
@@ -22,7 +22,7 @@
  *        改修して export を増やすのは鉄の規律 3 に抵触するため・§質問で申し送り）。
  *
  * ── キャプチャ対象（鉄の規律 8）───────────────────────────────────────────
- *  **自分で起動したメモ帳窓のみ**（実ゲーム窓は使わない＝人間ゲートの領分）。メモ帳の本文に
+ *  **専用の合成窓のみ**（実ゲーム窓は使わない＝人間ゲートの領分）。合成窓に
  *  特徴的なマーカーテキストを書き込み、返事にその内容への言及があるかで「視覚が効いたか」を判定する。
  *  キャプチャ直後に窓を閉じる（後始末を SDK 実射より先に済ませ、残留プロセスを残さない）。
  *
@@ -40,24 +40,18 @@
  * 実行（サブスク枠を消費するので不用意に走らせない）:
  *   node apps/soul/agent/scripts/observe-vision.mjs
  * 前提: /login 済み・ガード対象環境変数が未設定。AivisSpeech・器・マイク・実ゲームは不要
- * （発話しない・キャプチャ対象は自分で起動したメモ帳のみ）。
+ * （発話しない・キャプチャ対象は専用の合成窓のみ）。
  * 実ゲーム窓での視認・最小化/被覆時の実挙動・DPI>100% は人間ゲート/followup の領分
  * （discussion/ai-cohost/implementation/waves/s5/human-gate-procedure.md /
  *  discussion/ai-cohost/implementation/waves/s5/s5-followup.md）。
  */
-
-import { spawn, execFile } from "node:child_process";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
 import { assertSubscriptionAuthEnv } from "../src/mind/env-guard.mjs";
 import { createLlmSession } from "../src/mind/llm-session.mjs";
 import { FIRE_SYSTEM_PROMPT } from "../src/mind/fire-orchestrator.mjs";
 import { formatFireInjection } from "../src/mind/fire-injection.mjs";
 import { createTranscriptBuffer } from "../src/ears/transcript-buffer.mjs";
-import { captureWindow } from "../src/eyes/window-capture.mjs";
-import { listWindows } from "../src/eyes/window-list.mjs";
+import { fixture } from "./wgc/fixture.mjs";
 
 /** 実 ask のハード上限（鉄の規律・wave 計画 §4-4）。リトライも 1 ask としてカウントする。 */
 const MAX_ASKS = 5;
@@ -72,7 +66,7 @@ const MAX_RETRIES = 3;
  */
 const VISION_INSTRUCTION_TEXT = "今の画面を見て、直近の会話と合わせて自然に反応してください。";
 
-/** メモ帳に書き込む特徴的なマーカー本文（視覚言及の判定材料）。 */
+/** 合成窓に描く特徴的なマーカー本文（視覚言及の判定材料）。 */
 const VISION_MARKER_BODY =
   "S5視覚テスト: 紫色のタコが自転車に乗って虹をくぐっている。空はオレンジ色で、右上に緑の星が3つ浮かんでいる。";
 
@@ -96,11 +90,6 @@ function log(line) {
 function round1(v) {
   return v == null ? null : Number(Number(v).toFixed(1));
 }
-/** @param {number} ms */
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 /** usage オブジェクトから cache 系フィールドのキーだけを抽出する（観測用・形状の加工はしない）。 */
 function cacheFieldsOf(usage) {
   if (usage == null || typeof usage !== "object") return {};
@@ -121,80 +110,14 @@ function askWithTimeout(session, content, timeoutMs) {
   ]);
 }
 
-/**
- * 自分で起動したメモ帳窓にマーカー本文を書かせ、listWindows() で発見し、captureWindow() で
- * 実撮影する。撮影後は即座に窓を閉じる（SDK 実射より前に後始末を済ませる）。
- * @returns {Promise<{ capture: any; title: string }>}
- */
+/** 撮影前に専用の合成窓の所有者を確かめ、SDK 呼び出し前に確実に閉じる。 */
 async function captureMarkerWindow() {
-  const marker = `vision-observe-${Date.now()}`;
-  const tmpFile = path.join(os.tmpdir(), `${marker}.txt`);
-  fs.writeFileSync(tmpFile, VISION_MARKER_BODY, "utf8");
-
-  /** @type {import("node:child_process").ChildProcess | null} */
-  let notepad = null;
-  /** @type {number | null} */
-  let windowOwnerPid = null;
-  let title = "";
-  /** @type {any} */
-  let capture = null;
-
+  const window = await fixture({ marker: VISION_MARKER_BODY });
   try {
-    log(`[observe-vision] notepad.exe 起動（マーカー本文込み）: ${tmpFile}`);
-    notepad = spawn("notepad.exe", [tmpFile], { stdio: "ignore" });
-    if (typeof notepad.unref === "function") notepad.unref();
-
-    const expectedTitleFragment = `${marker}.txt`;
-    const deadline = Date.now() + 15000;
-    /** @type {{ pid: number; processName: string; title: string } | null} */
-    let found = null;
-    while (Date.now() < deadline) {
-      const listed = await listWindows();
-      if ("error" in listed) {
-        throw new Error(`listWindows failed while polling for notepad: ${JSON.stringify(listed.error)}`);
-      }
-      found = listed.windows.find((w) => w.title.includes(expectedTitleFragment)) ?? null;
-      if (found) break;
-      await sleep(300);
-    }
-    if (!found) {
-      throw new Error(`notepad window not found in listWindows() within timeout (looked for "${expectedTitleFragment}")`);
-    }
-    title = found.title;
-    windowOwnerPid = found.pid;
-    log(`[observe-vision] listWindows() にメモ帳窓を確認: pid=${found.pid} title="${found.title}"`);
-
-    capture = await captureWindow(title);
-    if ("error" in capture) {
-      log(`[observe-vision] captureWindow FAILED: ${JSON.stringify(capture.error)}`);
-    } else {
-      const approxBytes = Math.floor((capture.jpegBase64.length * 3) / 4);
-      log(
-        `[observe-vision] captureWindow OK: width=${capture.width} height=${capture.height} ` +
-          `elapsedMs=${capture.elapsedMs} base64Len=${capture.jpegBase64.length} (~${approxBytes} bytes)`
-      );
-    }
+    return { capture: await window.capture(), title: window.initial.title };
   } finally {
-    const pidsToKill = new Set(
-      [windowOwnerPid, notepad?.pid].filter((pid) => typeof pid === "number" && pid > 0)
-    );
-    for (const pid of pidsToKill) {
-      await new Promise((resolve) => {
-        execFile("taskkill", ["/PID", String(pid), "/F", "/T"], () => resolve(undefined));
-      });
-      log(`[observe-vision] notepad (pid=${pid}) を後始末（taskkill）`);
-    }
-    if (pidsToKill.size === 0) {
-      log("[observe-vision] WARN: 後始末対象の pid が無い（notepad が起動していなかった可能性）");
-    }
-    try {
-      fs.unlinkSync(tmpFile);
-    } catch {
-      // best-effort
-    }
+    await window.stop();
   }
-
-  return { capture, title };
 }
 
 async function main() {
@@ -204,11 +127,11 @@ async function main() {
   }
   log(
     `[observe-vision] ${new Date().toISOString()} node ${process.version} ${process.platform} — ` +
-      `実 ask は最大 ${MAX_ASKS} 回。自分で起動したメモ帳窓を実 captureWindow で撮り、` +
+      `実 ask は最大 ${MAX_ASKS} 回。専用の合成窓を実 captureWindow で撮り、` +
       `実 createLlmSession へ画像込みで実射する。`
   );
 
-  // ── 1. 実キャプチャ（自分で起動したメモ帳のみ）。SDK 実射より前に窓を閉じる ──────────
+  // ── 1. 実キャプチャ（専用の合成窓のみ）。SDK 実射より前に窓を閉じる ──────────
   const { capture, title } = await captureMarkerWindow();
   if (capture == null || "error" in capture) {
     throw new Error(

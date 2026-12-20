@@ -4,8 +4,6 @@ import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { setImmediate as turn, setTimeout as delay } from "node:timers/promises";
 import { performance } from "node:perf_hooks";
-import { buildCaptureScriptText, captureWindow, parseCaptureStdout } from "../eyes/window-capture.mjs";
-import { buildResidentCaptureRequestLine, buildResidentCaptureScriptText } from "../eyes/resident-capture.mjs";
 import { parseWindowTargetStdout } from "../eyes/window-target.mjs";
 import { createWindowAudioCapture } from "./window-audio-capture.mjs";
 import { startProcessLoopback } from "./process-loopback.mjs";
@@ -21,10 +19,6 @@ test("target resolution preserves FILETIME precision and declares ambiguous titl
   assert.equal(parseWindowTargetStdout("TARGET_AMBIGUOUS", "Window").error.kind, "ambiguous");
   assert.equal(parseWindowTargetStdout("TARGET_MISSING", "Window").error.kind, "notFound");
   assert.equal(parseWindowTargetStdout("TARGET_OK\n12:0:12", "Window").error.kind, "failed");
-  assert.equal(buildResidentCaptureRequestLine(1, "Window", expected),
-    "CAPTURE 1 V2luZG93 12 456 134415618999250830\n");
-  assert.equal(parseCaptureStdout(`CAPTURE_OK\n2\n2\n${"A".repeat(100)}\n${expected.key}\n`).windowIdentity, expected.key);
-  assert.throws(() => buildResidentCaptureRequestLine(1, "Window", { ...expected, hwnd: "42; exit" }), TypeError);
 });
 
 test("new selection aborts unresolved and ignores stale start, packet and exit callbacks", async () => {
@@ -199,30 +193,4 @@ test("startup timeout kills the process and late READY cannot revive it", async 
   assert.equal(error.kind, "timeout");
   assert.ok(child.killed);
   child.stdout.write("READY\n");
-});
-
-test("pinned capture rejects an unsafe identity before PowerShell is invoked", async () => {
-  const sameTitle = "Window";
-  await assert.rejects(captureWindow(sameTitle, {
-    target: { ...target(sameTitle), processStartedAt: "0; exit" },
-    spawnImpl: () => assert.fail("invalid target should not be passed to PowerShell"),
-  }), TypeError);
-});
-
-test("fixed-window capture checks identity before drawing and again before publishing pixels", () => {
-  const wanted = target("Window");
-  const identityArgs = "12 456 134415618999250830";
-  const scripts = [
-    [buildCaptureScriptText("Window", { target: wanted }), identityArgs],
-    [buildResidentCaptureScriptText(), "$ownerId $windowHandle $startedAt"],
-  ];
-  for (const [script, args] of scripts) {
-    const draw = script.indexOf("$printed = [EyesNative]::PrintWindow");
-    const verifyBefore = script.indexOf(`$proc = Confirm-EyesWindow ${args}`);
-    const verifyAfter = script.indexOf(`-not (Confirm-EyesWindow ${args})`);
-    const success = script.indexOf("'CAPTURE_OK'", draw);
-    assert.ok(verifyBefore > 0 && verifyBefore < draw);
-    assert.ok(verifyAfter > draw && verifyAfter < success);
-    assert.match(script.slice(verifyAfter, success), /selected window closed during capture/);
-  }
 });

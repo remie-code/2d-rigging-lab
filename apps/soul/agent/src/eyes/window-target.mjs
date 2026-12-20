@@ -1,25 +1,8 @@
 import { runPowerShellScript } from "./powershell-exec.mjs";
 
-export const WINDOW_IDENTITY_PINVOKES = [
+const WINDOW_IDENTITY_PINVOKES = [
   '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);',
   '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
-];
-
-// Legacy title-only photography keeps its main-window first-match behavior.
-export const FIND_WINDOW_BY_TITLE = "$matchesByTitle = @(Get-Process | Where-Object { $_.MainWindowTitle -eq $title })";
-
-export const PINNED_WINDOW_FUNCTION = [
-  "function Confirm-EyesWindow([int]$ownerId, [long]$windowHandle, [long]$startedAt) {",
-  "  $selected = Get-Process -Id $ownerId -ErrorAction SilentlyContinue",
-  "  if (-not $selected) { return }",
-  "  try {",
-  "    if ($selected.StartTime.ToFileTimeUtc() -ne $startedAt) { return }",
-  "    if (-not [EyesNative]::IsWindowVisible([IntPtr]$windowHandle)) { return }",
-  "    [uint32]$actualOwner = 0",
-  "    [void][EyesNative]::GetWindowThreadProcessId([IntPtr]$windowHandle, [ref]$actualOwner)",
-  "    if ($actualOwner -eq $ownerId) { return $selected }",
-  "  } catch { }",
-  "}",
 ];
 
 export function isWindowTarget(target) {

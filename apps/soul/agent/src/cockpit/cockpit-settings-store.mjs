@@ -86,7 +86,7 @@
  *   setDiscordPrep(patch): 操縦席の Discord の準備で選んだときに記憶（渡したキーだけ書く・null で消す）。
  *   getDiscordVisionTarget(): Discord の場の見る窓（目）のタイトル（Discord モード Domain G・discord-mode.md §4.3 の 7・§9）。
  *     キー `discordVisionTarget`。配信の見る窓（visionTarget）とは別に持つ。未記憶は null（Discord の場で目を起こさない）。
- *     形の確かめ（空白・長さ）は呼び出し側（src/discord/discord-experience.mjs）に委ねる（asStringOrNull）。
+ *     空白だけなら解除。長さの確認は呼び出し側（src/discord/discord-experience.mjs）に委ねる。
  *   setDiscordVisionTarget(title): 操縦席の Discord の準備で選んだときに記憶（null で消す）。
  *   getLocalStt(): ローカルの文字起こし（Parakeet / Zipformer・local-stt-wave-plan.md §1 の 5）の設定
  *     （`{ threads, preRollMs, silencePadMs, hotwords }`・既定 2 / 200ms / 300ms / ["チャッピー", "コーディ"]）。
@@ -122,6 +122,7 @@ import {
   CONVERSATION_INSTRUCTION_BRAIN_IDS,
   resolveConversationInstructionProfile
 } from "../mind/fire-orchestrator.mjs";
+import { normalizeWindowTitle } from "../eyes/window-title.mjs";
 import { normalizeVisionHistorySettings } from "../eyes/vision-history.mjs";
 import { normalizeCompactThresholdTokens } from "../mind/context-compactor.mjs";
 import { normalizeLocalSttSettings } from "../ears/local-stt/local-stt-engines.mjs";
@@ -324,11 +325,11 @@ export function createFileSettingsStore(options = {}) {
     },
 
     getVisionTarget() {
-      return asStringOrNull(readAll().visionTarget);
+      return normalizeWindowTitle(readAll().visionTarget);
     },
     /** @param {string | null} title */
     setVisionTarget(title) {
-      writeMerged({ visionTarget: title ?? null });
+      writeMerged({ visionTarget: normalizeWindowTitle(title) });
     },
     getAudioDevice() {
       return asStringOrNull(readAll().audioDevice);
@@ -502,11 +503,11 @@ export function createFileSettingsStore(options = {}) {
     },
     // Discord モード Domain G: Discord の場の見る窓（目）。配信の見る窓（visionTarget）とは別のキー。
     getDiscordVisionTarget() {
-      return asStringOrNull(readAll().discordVisionTarget);
+      return normalizeWindowTitle(readAll().discordVisionTarget);
     },
     /** @param {string | null} title */
     setDiscordVisionTarget(title) {
-      writeMerged({ discordVisionTarget: typeof title === "string" && title.length > 0 ? title : null });
+      writeMerged({ discordVisionTarget: normalizeWindowTitle(title) });
     },
     getDiscordChatChannel() {
       const channel = readAll().discordChatChannel;

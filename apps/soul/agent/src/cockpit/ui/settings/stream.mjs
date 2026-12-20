@@ -25,7 +25,7 @@ import { DISCORD_CHAT_HIDDEN_NOTE, DISCORD_OPEN_NOTE_IN_STREAM_PREP } from "../.
 import { CommentBusySelect } from "../control-bar.mjs";
 import { SettingsSelect } from "./select.mjs";
 import { DrawerStatus } from "./shared.mjs";
-import { DirectAudioToggle, PREPARATION_CSS, readPreparationResponse } from "./preparation.mjs";
+import { DirectAudioToggle, WindowCaptureStatus, PREPARATION_CSS, readPreparationResponse } from "./preparation.mjs";
 
 /** @param {import("./shared.mjs").PreparationProps & { preparation: ReturnType<typeof import("./preparation.mjs").usePreparation>, chatDisplay: any }} props */
 export function StreamTab({
@@ -93,8 +93,7 @@ export function StreamTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 保存した値を選んだ状態で出す（配信の組み直し Domain E・stream-restructure.md §6）: 一覧か保存した値（snapshot の
-  // visionTarget.title / audioDevice.name）が届くたびに、選び直していなければ保存した値（一覧に無ければ先頭）へ合わせる。
+  // 声の出力先は選び直していなければ保存した値（一覧に無ければ先頭）へ合わせる。
   const savedAudioDevice = settings && settings.audioDevice ? settings.audioDevice.name ?? null : null;
   useEffect(() => {
     setAudioSelected((/** @type {string} */ current) => savedDeviceSelection(audioOptions, savedAudioDevice, current, audioEditedRef.current));
@@ -390,7 +389,10 @@ export function StreamTab({
         <button class="btn-vision-target-set" type="button" aria-disabled=${pending.has("visionTarget")} onClick=${onVisionSet}>適用</button>
       </div>
       <div class="drawer-note">
-        <span class="vision-target-status">${savedWindow ? "設定中の窓　" + savedWindow : "窓は未設定です"}</span>
+        <span class="vision-target-status" title=${savedWindow}>
+          <${WindowCaptureStatus} state=${settings?.windowCapture?.stream?.state} title=${savedWindow} />
+          ${savedWindow}
+        </span>
       </div>
       <${VisionHistorySettings} settings=${settings?.visionHistory} fetchImpl=${fetchImpl} report=${report} experience="stream" />
       <div class="drawer-row">

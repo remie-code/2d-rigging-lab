@@ -23,19 +23,15 @@
  *   node apps/soul/agent/scripts/spike-codex-terra.mjs sessions       # 枠消費0（~/.codex/sessions 件数）
  *   node apps/soul/agent/scripts/spike-codex-terra.mjs main [turns]   # S-1/S-2: 1 thread × N 往復(既定10) effort=none(Terra最速)
  *   node apps/soul/agent/scripts/spike-codex-terra.mjs effort         # S-1 effort比較: low×2 + medium×2（新スレッド）
- *   node apps/soul/agent/scripts/spike-codex-terra.mjs image [title]  # S-4: 1 枚キャプチャ→local_image→即削除
+ *   node apps/soul/agent/scripts/spike-codex-terra.mjs image <title>  # S-4: 1 枚キャプチャ→local_image→即削除
  */
 
 import { Codex } from "@openai/codex-sdk";
 import { performance } from "node:perf_hooks";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { readdirSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /** GPT-5.6 Terra のモデル ID（brain-swap.md §3: codex で -m gpt-5.6-terra 選択可）。 */
 const MODEL = "gpt-5.6-terra";
@@ -301,36 +297,12 @@ async function phaseEffort() {
   emitSummary({ phase: "effort", model: MODEL, timelines, rows });
 }
 
-/** MainWindowTitle が空でないウインドウのタイトル一覧を得る（列挙のみ・枠消費なし）。 */
-function listWindowTitles() {
-  try {
-    const ps =
-      "Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | Select-Object -ExpandProperty MainWindowTitle";
-    const out = execFileSync("powershell.exe", ["-NoProfile", "-Command", ps], { encoding: "utf8" });
-    return out
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-  } catch {
-    return [];
-  }
-}
-
-async function phaseImage(/** @type string|undefined */ titleArg) {
-  const modUrl = pathToFileURL(path.join(__dirname, "..", "src", "eyes", "window-capture.mjs")).href;
-  const { captureWindow } = await import(modUrl);
-
-  let title = titleArg;
-  if (!title) {
-    const titles = listWindowTitles();
-    console.log(`検出ウインドウ ${titles.length} 件: ${JSON.stringify(titles.slice(0, 12))}`);
-    title = titles[0];
-  }
-  if (!title) {
-    emitSummary({ phase: "image", status: "未実施", reason: "キャプチャ可能なウインドウが見つからない" });
+async function phaseImage(/** @type string|undefined */ title) {
+  if (!title?.trim()) {
+    emitSummary({ phase: "image", status: "未実施", reason: "撮影する窓のタイトルを指定してください" });
     return;
   }
-  console.log(`キャプチャ対象: ${JSON.stringify(title)}`);
+  const { captureWindow } = await import("../src/eyes/window-capture.mjs");
   const cap = await captureWindow(title);
   if ("error" in cap) {
     emitSummary({ phase: "image", status: "未実施", reason: `capture失敗: ${cap.error.kind} ${cap.error.message}` });
@@ -340,12 +312,12 @@ async function phaseImage(/** @type string|undefined */ titleArg) {
 
   const scratch = await mkdtemp(path.join(os.tmpdir(), "spike-codex-terra-img-"));
   const imgPath = path.join(scratch, "capture.jpg");
-  await writeFile(imgPath, Buffer.from(cap.jpegBase64, "base64"));
-  const codex = makeCodex();
-  const thread = codex.startThread(threadOptions(scratch, "none"));
   /** @type any */
   let s = null;
   try {
+    await writeFile(imgPath, Buffer.from(cap.jpegBase64, "base64"));
+    const codex = makeCodex();
+    const thread = codex.startThread(threadOptions(scratch, "none"));
     const r = await runTurn(
       thread,
       [
@@ -405,7 +377,7 @@ async function main() {
       phaseSessions();
       break;
     default:
-      console.log("usage: node scripts/spike-codex-terra.mjs <sessions|main [turns]|effort|image [title]>");
+      console.log("usage: node scripts/spike-codex-terra.mjs <sessions|main [turns]|effort|image <title>>");
       process.exit(1);
   }
 }

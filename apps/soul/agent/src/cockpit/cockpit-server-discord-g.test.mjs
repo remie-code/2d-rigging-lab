@@ -278,10 +278,11 @@ test("Domain G 見る窓: GET / POST /api/discord/vision-target は配信の見�
   const h = await startServer();
   try {
     assert.deepEqual((await get(h.url, "/api/discord/vision-target")).json, { visionTarget: { title: null } });
-    const set = await post(h.url, "/api/discord/vision-target", { title: `  ${WINDOW}  ` });
+    const padded = `  ${WINDOW}  `;
+    const set = await post(h.url, "/api/discord/vision-target", { title: padded });
     assert.equal(set.status, 200);
-    assert.deepEqual(set.json, { visionTarget: { title: WINDOW } }, "前後の空白は落とす");
-    assert.equal(createFileSettingsStore({ path: h.settingsPath }).getDiscordVisionTarget(), WINDOW, "設定ファイルに保存");
+    assert.deepEqual(set.json, { visionTarget: { title: padded } }, "前後の空白を保持する");
+    assert.equal(createFileSettingsStore({ path: h.settingsPath }).getDiscordVisionTarget(), padded, "設定ファイルに保存");
     assert.equal(createFileSettingsStore({ path: h.settingsPath }).getVisionTarget(), STREAM_WINDOW, "配信の見る窓は変わらない");
     const snap = await get(h.url, "/api/state");
     assert.deepEqual(snap.json.visionTarget, { title: STREAM_WINDOW }, "snapshot の visionTarget は配信の見る窓のまま");
@@ -289,10 +290,11 @@ test("Domain G 見る窓: GET / POST /api/discord/vision-target は配信の見�
     assert.equal((await post(h.url, "/api/discord/vision-target", { title: 12 })).status, 400);
     const long = await post(h.url, "/api/discord/vision-target", { title: "窓".repeat(DISCORD_VISION_TARGET_MAX_CHARS + 1) });
     assert.equal(long.status, 400);
-    assert.equal(createFileSettingsStore({ path: h.settingsPath }).getDiscordVisionTarget(), WINDOW);
+    assert.equal(createFileSettingsStore({ path: h.settingsPath }).getDiscordVisionTarget(), padded);
     // Discord モード Domain K（設計 §13.4 の 3）: Discord の場の間も選び直せる（G の 409 を外した・仕様変更）。
     assert.equal((await post(h.url, "/api/stream/start", { experience: "discord" })).status, 200);
-    const during = await post(h.url, "/api/discord/vision-target", { title: null });
+    assert.equal((await get(h.url, "/api/discord/vision-target")).json.visionTarget.title, padded);
+    const during = await post(h.url, "/api/discord/vision-target", { title: "   " });
     assert.equal(during.status, 200);
     assert.deepEqual(during.json, { visionTarget: { title: null } });
     assert.equal(createFileSettingsStore({ path: h.settingsPath }).getDiscordVisionTarget(), null, "場の間に選び直した値を保存");

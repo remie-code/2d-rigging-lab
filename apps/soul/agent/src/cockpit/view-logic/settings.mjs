@@ -92,6 +92,23 @@ export function micDeviceListView(j) {
   return { options: j.devices.map((d) => ({ value: d.name, label: d.name })), errorText };
 }
 
+/** @param {string} title */
+function windowOptionTitle(title) {
+  const leading = title.length - title.trimStart().length;
+  const trailing = title.length - title.trimEnd().length;
+  const spaces = [leading && "先頭空白" + leading, trailing && "末尾空白" + trailing].filter(Boolean);
+  return spaces.length ? title.trim() + "（" + spaces.join("・") + "）" : title;
+}
+
+/**
+ * @param {Array<{value: string; label: string}>} options
+ * @param {string | null | undefined} saved
+ */
+export function withSavedWindow(options, saved) {
+  if (!saved || options.some(o => o.value === saved)) return options;
+  return [...options, { value: saved, label: windowOptionTitle(saved) + "（今は見当たらない）" }];
+}
+
 /**
  * ウインドウ一覧（GET /api/windows 応答）→ select の option 列 + エラー欄文言（loadWindows :592-613）。
  * option は value=title・label="title (processName)"（:604-605）。空一覧は
@@ -106,7 +123,7 @@ export function windowListView(j) {
     return { options: [{ value: "", label: error ? "(window enumeration failed)" : "(no windows)" }], errorText };
   }
   return {
-    options: j.windows.map((w) => ({ value: w.title, label: w.title + " (" + w.processName + ")" })),
+    options: j.windows.map((w) => ({ value: w.title, label: windowOptionTitle(w.title) + " (" + w.processName + ")" })),
     errorText
   };
 }

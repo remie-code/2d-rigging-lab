@@ -35,7 +35,6 @@ import {
   controlUsageRecord
 } from "../../mind/session-usage-log.mjs";
 import { createQuotaMonitor, fetchElevenLabsSubscription } from "../quota.mjs";
-import { createResidentCapture } from "../../eyes/resident-capture.mjs";
 import { resolveStreamGameOcrInterval } from "../../eyes/game-dialogue-ocr-scheduler.mjs";
 import { FIRE_WINDOW_MS, FIRE_MAX_CHARS } from "../../mind/fire-injection.mjs";
 import { redactToken } from "../../channel/channel-client.mjs";
@@ -57,9 +56,7 @@ import {
 } from "../../mind/conversation-instructions.mjs";
 import { createSessionProxy } from "../../mind/conversation-session-proxy.mjs";
 import { createLazyChannel, resolveFireChannel } from "../../channel/cockpit-channel.mjs";
-import { createVisionHistory } from "../../eyes/vision-history.mjs";
-import { captureWindow } from "../../eyes/window-capture.mjs";
-import { createVenueWindowAudio } from "../venue/window-audio.mjs";
+import { createVenueWindowCapture } from "../venue/window-capture.mjs";
 import { createVisionTargetHooks, createVenueVisionTarget } from "../../eyes/cockpit-vision-target.mjs";
 import {
   createSelfFireHooks,
@@ -91,7 +88,6 @@ import {
   isMcpConfigReadFailureWarning,
   formatRecallEventLine,
   formatSttLatencyLine,
-  formatCaptureEventLine,
   formatCommentJudgmentLine,
   formatSpeakNowLine,
   createCodexQuotaReader,
@@ -343,15 +339,8 @@ export async function runCockpit(args, remoteVenueId) {
     readCodex: createCodexQuotaReader({ getBrain: effectiveBrain, getSession: () => session }),
     readElevenLabs: () => fetchElevenLabsSubscription()
   });
-  // 画面キャプチャの撮る係（常駐 PowerShell）。場を開くとき（場の共通の段・耳の後）に立ち上げ、場を閉じるとき・操縦席の終了で止める
-  // （discussion/ai-cohost/research/vision-capture-latency-2026-10.md §4）。使えない間の撮影は今の
-  // captureWindow（毎回起動）に戻る。記録は標準出力へ 1 行（数字と種類だけ）。
-  const residentCapture = createResidentCapture({
-    onEvent: (event) => process.stdout.write(formatCaptureEventLine(event))
-  });
   const directAudioMaxDurationMs = resolveDirectAudioMaxSeconds(process.env.CHAPPY_DIRECT_AUDIO_MAX_SECONDS) * 1000;
-  const windowAudio = createVenueWindowAudio({ maxDurationMs: directAudioMaxDurationMs });
-  const visionHistory = createVisionHistory({ captureImpl: windowAudio.guardCapture(residentCapture.capture) });
+  const windowCapture = createVenueWindowCapture({ audioOptions: { maxDurationMs: directAudioMaxDurationMs } });
   const lazyChannel = createLazyChannel(initialUrl, {
     onTrace: (event, fields) => fireDiagnostics.record(event, fields)
   });
@@ -955,11 +944,10 @@ export async function runCockpit(args, remoteVenueId) {
       player: /** @type {any} */ (playerProxy),
       progressivePlayback: true,
       acquireFireResources: acquireAcceptedFireResources,
-      // S5「目が開く」: 対象ウインドウの解決関数（settings 経由）。撮影は常駐の撮る係に頼む
-      // （vision-capture-latency §4・使えない間は captureWindow＝毎回起動に戻る）。
+      // 視覚発話、履歴、配信の OCR は同じ窓の WGC セッションを使う。
       // Discord モード Domain G: Discord の場では Discord の準備の見る窓（§createVenueVisionTarget）。
       getVisionTarget: venueVisionTarget,
-      captureImpl: visionHistory.capture,
+      captureImpl: windowCapture.visionHistory.capture,
       speakDeps: productionSpeakDeps(),
       ...(windowMs != null ? { windowMs } : {}),
       ...(maxChars != null ? { maxChars } : {})
@@ -1041,7 +1029,7 @@ export async function runCockpit(args, remoteVenueId) {
       maxDurationMs: directAudioMaxDurationMs,
       onSessionRequiredChange: conversationAudioMode.onSessionRequiredChange
     },
-    windowAudio,
+    windowCapture,
     // Discord モード Domain B: 場に入るロールの一覧（最初の的では今のロールの束 1 つ・§createVenueRoleBundle）。名前（whisper・
     // 呼びかけの照合・判定・snapshot）・場の口・声の engine と再生器・④はこの束から引く。束の口は呼んだ時点の今のロールを読む
     // （ロールの切り替えで耳や予定を作り直さない）。
@@ -1071,10 +1059,8 @@ export async function runCockpit(args, remoteVenueId) {
     // をそのまま使う・差し替え不要）。
     onSetVisionTarget: visionTargetHooks.onSetVisionTarget,
     visionTargetStatus: visionTargetHooks.visionTargetStatus,
-    visionHistory,
     gameDialogueOcr: {
       intervalMs: resolveStreamGameOcrInterval(process.env.STREAM_GAME_OCR_INTERVAL_MS),
-      captureImpl: windowAudio.guardCapture(captureWindow),
       getTarget: visionTargetHooks.getVisionTarget
     },
     // S6「会話が続く」: 出力デバイス設定の口（GET /api/audio-devices は既定 listAudioDevicesImpl=
@@ -1133,10 +1119,6 @@ export async function runCockpit(args, remoteVenueId) {
     // できなければ Start は理由つきで失敗する）と再生器はロールの束（venueRole.voice）が持つ。
     ttsEngineInitial: desiredTtsEngine,
     onSetTtsEngine: ttsEngineHooks.onSetTtsEngine,
-    // 画面キャプチャの撮る係（目）の寿命を場に合わせる（vision-capture-latency §4 の 2・Discord モード Domain B: 場の共通の段）。
-    // close() でも止まる。
-    onEyesStart: () => residentCapture.start(),
-    onEyesStop: () => residentCapture.stop(),
     // speak-now（話し始めの判定）: 方式は settings から復元（初回既定 speak-now）・切替ごとに記憶・判定ごとに
     // 標準出力へ 1 行（遅延・選択・確率のみ）。Decisions API のキーは cockpit-server の既定
     // （.env.decisions.local をコード内で直接読む）に任せる。
@@ -1231,9 +1213,8 @@ export async function runCockpit(args, remoteVenueId) {
     },
     forceExit: () => process.exit(130),
     finalize: async () => {
-      // 撮る係は close() の onEyesStop で止まっているはずだが、途中で throw しても取り残さない（冪等）。
-      visionHistory.stop();
-      residentCapture.stop();
+      // close() の途中で失敗しても、取得プロセスを取り残さない。
+      await windowCapture.visionHistory.stop();
       quotaMonitor.stop();
       // 記録の書き残しを少しだけ待つ（固まらないよう上限つき）。
       await Promise.race([sessionUsageLog.flush(), new Promise((resolve) => setTimeout(resolve, 1000))]);

@@ -1,6 +1,6 @@
 // @ts-check
-import { html, useState, useEffect, useRef } from "../../vendor/htm.preact.standalone.mjs";
-import { windowListView, savedDeviceSelection, directAudioToggleView } from "../../view-logic/settings.mjs";
+import { html, useState, useEffect, useLayoutEffect, useMemo, useRef } from "../../vendor/htm.preact.standalone.mjs";
+import { windowListView, withSavedWindow, savedDeviceSelection, directAudioToggleView } from "../../view-logic/settings.mjs";
 import { isDiscordVenue } from "../../view-logic/discord.mjs";
 
 /**
@@ -34,6 +34,17 @@ export function DirectAudioToggle({ experience, enabled, supported, saving, erro
   `;
 }
 
+const captureLabels = new Map([
+  ["unset", "未設定"], ["waiting", "待機中"], ["capturing", "取得中"],
+  ["minimized", "最小化中"], ["notFound", "対象なし"], ["failed", "取得失敗"]
+]);
+
+/** @param {{ state?: string; title?: string | null }} props */
+export function WindowCaptureStatus({ state, title }) {
+  const label = captureLabels.get(state ?? "") ?? (title?.trim() ? "待機中" : "未設定");
+  return html`<span class="capture-status" data-state=${state}>${label}</span>`;
+}
+
 /** @param {import("./shared.mjs").PreparationProps} props */
 export function usePreparation({ settings, doFetch, postJson, saveStreamPrep, notifications }) {
   /** @param {string} operation @param {any} [failure] */
@@ -59,7 +70,7 @@ export function usePreparation({ settings, doFetch, postJson, saveStreamPrep, no
     }
   };
   // ── 配信の準備: ゲームの窓（保存した窓を選んだ状態で出す・選び直したら上書きしない）──
-  const [winOptions, setWinOptions] = useState(/** @type {Array<{value:string;label:string}>} */ ([]));
+  const [listedWindows, setWinOptions] = useState(/** @type {Array<{value:string;label:string}>} */ ([]));
   const [winSelected, setWinSelected] = useState("");
   const winEditedRef = useRef(false);
 
@@ -78,7 +89,8 @@ export function usePreparation({ settings, doFetch, postJson, saveStreamPrep, no
       .catch((/** @type {unknown} */ e) => report("windows", e)));
 
   const savedWindow = settings && settings.visionTarget ? settings.visionTarget.title ?? null : null;
-  useEffect(() => {
+  const winOptions = useMemo(() => withSavedWindow(listedWindows, savedWindow), [listedWindows, savedWindow]);
+  useLayoutEffect(() => {
     setWinSelected((/** @type {string} */ current) => savedDeviceSelection(winOptions, savedWindow, current, winEditedRef.current));
   }, [winOptions, savedWindow]);
   const streamPrep = settings?.streamPrep;
@@ -99,7 +111,7 @@ export function usePreparation({ settings, doFetch, postJson, saveStreamPrep, no
   const discordVenue = isDiscordVenue(settings && settings.stream);
   useEffect(() => { loadWindows(); }, []);
   return {
-    pending, runOnce, winOptions, winSelected, setWinSelected, winEditedRef, report,
+    pending, runOnce, listedWindows, winOptions, winSelected, setWinSelected, winEditedRef, report,
     loadWindows, savedWindow, streamPrep, discordVenue, saveDirectAudio, saveWindowAudio
   };
 }
@@ -126,7 +138,11 @@ export const PREPARATION_CSS = `
 .prep-panel :is(.drawer-status,.vision-target-status,.audio-device-status) {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
 }
-.prep-panel .vision-target-status::before { content: "●"; color: var(--teal); margin-right: 8px; }
+.prep-panel .capture-status {
+  display: inline-block; width: 5em; white-space: nowrap; font-weight: 600; color: var(--muted);
+}
+.prep-panel .capture-status[data-state=capturing] { color: var(--teal); }
+.prep-panel .capture-status:is([data-state=minimized],[data-state=notFound],[data-state=failed]) { color: var(--amber); }
 .prep-panel .prep-toggle-state { color: var(--muted); font-size: 12px; font-weight: 600; }
 .prep-panel input:checked + .prep-toggle-state { color: var(--teal); }
 .prep-panel .prepare-more { margin: 12px 0 0; border-top: 1px solid var(--border); padding: 0; }

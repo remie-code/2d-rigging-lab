@@ -50,8 +50,8 @@ function selectHistory(history, { frameCount, intervalMs }, requestedAtMs, curre
 /**
  * A venue gets a new key each time it opens. Set the source on every venue,
  * window, or settings change, and stop it when there is no active source.
- * Use the resident capture adapter so background requests skip a busy/unready
- * worker while foreground requests can use the existing fallback immediately.
+ * Foreground and background requests share a WGC session. An image from an
+ * earlier window generation must never enter the current history.
  */
 export function createVisionHistory({
   captureImpl,
@@ -77,7 +77,7 @@ export function createVisionHistory({
 
   async function take(title, background, signal) {
     try {
-      return await captureImpl(title, { background, includeWindowIdentity: true, includeCaptureTimestamp: true, signal });
+      return await captureImpl(title, { background, signal });
     } catch (error) {
       return captureFailed("failed", error instanceof Error ? error.message : String(error));
     }

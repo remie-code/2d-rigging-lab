@@ -61,7 +61,7 @@ test("default sampling selects distinct frames around the request time and alway
   const { signal, ...options } = h.requests.at(-1);
   assert.equal(signal.aborted, false);
   assert.deepEqual(options, {
-    title: "Game", background: false, includeWindowIdentity: true, includeCaptureTimestamp: true
+    title: "Game", background: false
   });
 });
 

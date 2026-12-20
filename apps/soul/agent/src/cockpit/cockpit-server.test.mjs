@@ -2056,9 +2056,9 @@ test("cockpit POST /api/vision-target: title をフックへ橋渡しし・state
 
     const r = await postJson(`${url}/api/vision-target`, { title: "  Sample Game — Main Window  " });
     assert.equal(r.status, 200);
-    // フックは trim 済みのタイトルを受ける。
-    assert.equal(received, "Sample Game — Main Window");
-    assert.equal(r.json.visionTarget.title, "Sample Game — Main Window");
+    // 前後の空白も実際のウィンドウ名の一部。
+    assert.equal(received, "  Sample Game — Main Window  ");
+    assert.equal(r.json.visionTarget.title, "  Sample Game — Main Window  ");
 
     // 空文字はクリア（null をフックへ）。
     const rc = await postJson(`${url}/api/vision-target`, { title: "   " });

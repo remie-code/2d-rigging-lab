@@ -190,7 +190,7 @@ test("束を cockpit-server に渡す: 配信を始める・終えるの並び�
 
 // ── main() の結線（ソースの並び）────────────────────────────────────────────
 
-test("場の結線（main）: ロールの束を 1 つ作って roles で渡し、目は onEyesStart / onEyesStop・個別のロールの口は渡さない", () => {
+test("場の結線（main）: ロールの束を 1 つ作って roles で渡し、目は場の共通取得セッション・個別のロールの口は渡さない", () => {
   const source = readFileSync(new URL("../src/cockpit/startup/run-cockpit.mjs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const main = source;
   assert.match(main, /const venueRole = createVenueRoleBundle\(\{\n\s+currentId: effectiveRoleId,\n\s+identity: getCurrentRoleIdentity,\n\s+streamHooks: streamVenue\.hooks,/);
@@ -199,8 +199,9 @@ test("場の結線（main）: ロールの束を 1 つ作って roles で渡し�
   const call = main.slice(main.indexOf("server = createCockpitServer({"), main.indexOf("const url = await server.listen();"));
   assert.ok(call.length > 0);
   assert.match(call, /roles: \[venueRole\],/);
-  assert.match(call, /onEyesStart: \(\) => residentCapture\.start\(\),/);
-  assert.match(call, /onEyesStop: \(\) => residentCapture\.stop\(\),/);
+  assert.match(call, /\n\s+windowCapture,/);
+  assert.match(main, /captureImpl: windowCapture\.visionHistory\.capture,/);
+  assert.doesNotMatch(main, /createResidentCapture|captureWindow\b/);
   for (const old of [/currentRoleIdentity:/, /streamHooks:/, /onPrepareVoiceEngine:/, /onEarsStarted:/, /onEarsStopped:/, /\brecallRunner,/]) {
     assert.doesNotMatch(call, old, `ロールの口は束から（${old}）`);
   }

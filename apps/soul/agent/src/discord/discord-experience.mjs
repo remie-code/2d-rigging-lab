@@ -59,6 +59,7 @@
  *  名前・Discord の id を出さない）。声は保存しない。
  */
 
+import { normalizeWindowTitle } from "../eyes/window-title.mjs";
 import { STT_ENGINES } from "../ears/ear-pipeline.mjs";
 import { createDirectAudioHistory } from "../ears/direct-audio-history.mjs";
 import { loadDiscordBotToken, DEFAULT_DISCORD_BOT_KEY_FILE } from "./discord-token.mjs";
@@ -168,9 +169,8 @@ export const DISCORD_VISION_TARGET_REFUSALS = Object.freeze({
  * @returns {string | null}
  */
 export function normalizeDiscordVisionTarget(raw) {
-  if (typeof raw !== "string") return null;
-  const title = raw.trim();
-  return title.length > 0 && [...title].length <= DISCORD_VISION_TARGET_MAX_CHARS ? title : null;
+  const title = normalizeWindowTitle(raw);
+  return title && [...title].length <= DISCORD_VISION_TARGET_MAX_CHARS ? title : null;
 }
 
 /**
@@ -181,8 +181,8 @@ export function normalizeDiscordVisionTarget(raw) {
 export function checkDiscordVisionTarget(value) {
   if (value === null || value === undefined) return { ok: true, title: null };
   if (typeof value !== "string") return { ok: false, reason: DISCORD_VISION_TARGET_REFUSALS.shape };
-  const title = value.trim();
-  if (title.length === 0) return { ok: true, title: null };
+  const title = normalizeWindowTitle(value);
+  if (title === null) return { ok: true, title: null };
   if ([...title].length > DISCORD_VISION_TARGET_MAX_CHARS) return { ok: false, reason: DISCORD_VISION_TARGET_REFUSALS.length };
   return { ok: true, title };
 }

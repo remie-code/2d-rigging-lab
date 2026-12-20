@@ -24,7 +24,9 @@ window.calls = [];
 window.hold = "";
 window.fail = "";
 const long = "同じ名前の候補".repeat(30) + "a".repeat(100);
-const windows = ["アークナイツ", long + "甲", long + "乙"].map(title => ({ title, processName: "Arknights" }));
+const windows = ["アークナイツ", long + "甲", long + "乙", " アークナイツ  "].map(title => ({ title, processName: "Arknights" }));
+window.renameGame = title => { windows[0] = { ...windows[0], title }; };
+window.discordTarget = windows[0];
 let prep = { guildId: "g", channelId: "c", sttEngine: "whisper" };
 const settings = {
   visionTarget: windows[0], visionHistory: { frameCount: 4, intervalMs: 2000 },
@@ -37,6 +39,7 @@ const fetchImpl = async (path, init) => {
   const body = JSON.parse(init?.body || "{}");
   if (init?.method === "POST") posts.push({ path, body });
   calls.push(path);
+  const previousTarget = window.discordTarget;
   if (window.hold === path) await new Promise(resolve => { window.release = resolve; });
   if (fail === path) return Response.json({ error: "secret-123" }, { status: 409 });
   switch (path) {
@@ -48,7 +51,9 @@ const fetchImpl = async (path, init) => {
     case "/api/discord/catalog": return Response.json({ guilds: [
       { id: "g", name: "Church in the Forest", channels: [{ id: "c", name: "一般" }] },
       { id: "h", name: long + "乙", channels: [{ id: "d", name: long + "丙" }] }] });
-    case "/api/discord/vision-target": return Response.json({ visionTarget: init ? body : windows[0] });
+    case "/api/discord/vision-target":
+      if (init?.method === "POST") window.discordTarget = body;
+      return Response.json({ visionTarget: init?.method === "POST" ? body : previousTarget });
     case "/api/discord/prep":
       if ("guildId" in body) prep.channelId = null;
       prep = { ...prep, ...body };
@@ -63,7 +68,7 @@ function Harness() {
     const res = await request();
     if (!res.ok) throw res;
   };
-  return h(CockpitSettingsModal, { open: true, settings: state, notifications, fetchImpl, saveStreamPrep,
+  return h(CockpitSettingsModal, { open: state.open ?? true, settings: state, notifications, fetchImpl, saveStreamPrep,
     discordAvailable: true, chatDisplay: state.chatDisplay, applySnapshot: window.update });
 }
 render(h(Harness), document.querySelector("#root"));
@@ -155,13 +160,75 @@ async function verify(browser, width, height) {
     await expect(find(button)).toHaveAttribute("aria-disabled", "false");
     await expect(select).toHaveValue(result);
   }
+  async function checkCapture(experience, select) {
+    const stream = experience === "stream";
+    const status = find((stream ? ".vision-target-status" : ".discord-vision-status") + " .capture-status");
+    await expect(status).toHaveText("待機中");
+    await select.focus();
+    const geometry = async () => [
+      await select.boundingBox(), await status.boundingBox(), await find("#" + experience + "-frame-count").boundingBox()
+    ];
+    const before = await geometry();
+    const records = await page.evaluate(() => log().length);
+    for (const [state, label] of [
+      ["unset", "未設定"], ["waiting", "待機中"], ["capturing", "取得中"], ["minimized", "最小化中"],
+      ["notFound", "対象なし"], ["failed", "取得失敗"], ["waiting", "待機中"], ["failed", "取得失敗"]
+    ]) {
+      await page.evaluate(({ experience, state }) => update({
+        windowCapture: { [experience]: { state } },
+        ...(experience === "stream" ? { visionTarget: { title: state === "unset" ? null : "X".repeat(300) } } : {})
+      }), { experience, state });
+      await expect(status).toHaveText(label);
+      const green = await status.evaluate(node => {
+        const probe = document.createElement("span");
+        probe.style.color = "var(--teal)";
+        node.append(probe);
+        const matches = getComputedStyle(node).color === getComputedStyle(probe).color;
+        probe.remove();
+        return matches;
+      });
+      assert.equal(green, state === "capturing");
+      assert.deepEqual(await geometry(), before);
+      await expect(select).toBeFocused();
+    }
+    assert.equal(await page.evaluate(() => log().length), records);
+    await page.evaluate(() => update({ windowCapture: null, visionTarget: { title: "アークナイツ" } }));
+    // 保存済みの旧タイトルから、末尾の空白がある実際の候補を選び直す。
+    const refresh = find(stream ? ".btn-vision-refresh" : ".btn-discord-vision-refresh");
+    await page.evaluate(() => renameGame("アークナイツ  "));
+    await refresh.click();
+    for (const exact of ["アークナイツ  ", " アークナイツ  "]) {
+      await select.selectOption({ value: exact });
+      if (stream) await find(".btn-vision-target-set").click();
+      await expect.poll(() => page.evaluate(() => posts.at(-1).body.title)).toBe(exact);
+      await expect(select).toHaveValue(exact);
+    }
+    await page.evaluate(() => renameGame("アークナイツ"));
+    await refresh.click();
+    await stable();
+  }
   const win = find("#vision-target-select");
+  // 未編集のまま先頭が別の窓に変わっても、保存したタイトルのまま適用する。
+  await page.evaluate(() => renameGame("別の窓"));
+  await find(".btn-vision-refresh").click();
+  await expect(win.locator("option:checked")).toHaveText("アークナイツ（今は見当たらない）");
+  await expect(win).toHaveValue("アークナイツ");
+  await find(".btn-vision-target-set").click();
+  await expect.poll(() => page.evaluate(() => posts.at(-1))).toEqual({
+    path: "/api/vision-target", body: { title: "アークナイツ" }
+  });
+  await expect(find(".btn-vision-target-set")).toHaveAttribute("aria-disabled", "false");
+  await page.evaluate(() => renameGame("アークナイツ"));
+  await find(".btn-vision-refresh").click();
+  await expect(win.locator("option:checked")).toHaveText("アークナイツ (Arknights)");
   await win.selectOption({ index: 2 });
-  assert.equal(await page.evaluate(() => posts.length), 0);
+  assert.equal(await page.evaluate(() => posts.length), 1);
   await page.evaluate(() => update({ visionTarget: { title: "X".repeat(300) } }));
   await expect(win).toHaveValue(/乙$/);
   await stable();
   await shot("stream-long");
+  await checkCapture("stream", win);
+  await win.selectOption({ index: 2 });
   await failure("/api/vision-target", "visionTarget", ".btn-vision-target-set");
   await expect(win).toHaveValue(/乙$/);
   await checkReselection("/api/vision-target", "#vision-target-select", ".btn-vision-target-set", 1, 2, /乙$/);
@@ -206,6 +273,7 @@ async function verify(browser, width, height) {
   await page.evaluate(() => { clearToast(); });
   await stable();
   await shot("discord");
+  await checkCapture("discord", find("#discord-vision-select"));
   await find("#discord-guild-select").selectOption("h");
   await expect(find("#discord-channel-select")).toHaveValue("");
   await find("#discord-channel-select").selectOption("d");
@@ -221,6 +289,63 @@ async function verify(browser, width, height) {
   await failure("/api/stream/start", "discordJoin", ".btn-discord-join", "#discord-guild-select");
   await page.evaluate(() => update({ stream: { phase: "open", experience: "discord" }, channel: { body: false }, directAudioSupported: false }));
   await expect(find("#discord-guild-select")).toBeDisabled();
+  // 通話中はサイドバーで対象を変更する。閉じてもタブのコンポーネントは残る。
+  const target = find("#discord-vision-select");
+  const audio = find("#discord-window-audio-enabled-status");
+  const status = find(".discord-vision-status .capture-status");
+  const reopen = async (title, state) => {
+    await page.evaluate(() => update({ open: false }));
+    await expect(find("[role=dialog]")).toBeHidden();
+    await page.evaluate(({ title, state }) => {
+      window.discordTarget = { title };
+      update({ open: true, windowCapture: { discord: { state } } });
+    }, { title, state });
+    await expect(find("[role=dialog]")).toBeVisible();
+  };
+  await reopen("通話中の窓  ", "capturing");
+  await expect(target).toHaveValue("通話中の窓  ");
+  await expect(status).toHaveText("取得中");
+  await expect(audio).not.toContainText("見る窓が未選択");
+  await tab("prepare");
+  await page.evaluate(() => { window.release = null; window.hold = "/api/discord/vision-target"; });
+  await tab("discord");
+  await page.waitForFunction(() => !!window.release);
+  async function assertUnknownTarget(label) {
+    await expect(target).toBeDisabled();
+    await expect(target.locator("option")).toHaveCount(1);
+    await expect(target.locator("option:checked")).toHaveText(label);
+    await expect(audio).toContainText(label);
+    await expect(audio).not.toContainText("見る窓が未選択");
+    await expect(audio).not.toContainText("音は取得されません");
+    await expect(status).toHaveText("取得中");
+  }
+  await assertUnknownTarget("見る窓を確認中");
+  await page.evaluate(() => { window.fail = "/api/discord/vision-target"; });
+  await releaseRequest();
+  await assertUnknownTarget("見る窓を取得できません");
+  await page.evaluate(() => {
+    window.fail = "";
+    window.discordTarget = { title: "変更後の窓" };
+    clearToast();
+  });
+  await find(".btn-discord-vision-refresh").click();
+  await expect(target).toHaveValue("変更後の窓");
+  await expect(audio).not.toContainText("見る窓");
+  await expect(status).toHaveText("取得中");
+  await page.evaluate(() => { window.release = null; window.hold = "/api/discord/vision-target"; });
+  await reopen("変更後の窓", "capturing");
+  await page.waitForFunction(() => !!window.release);
+  await assertUnknownTarget("見る窓を確認中");
+  await page.evaluate(() => { window.hold = ""; });
+  await reopen(null, "unset");
+  await expect(status).toHaveText("未設定");
+  await expect(target).toHaveValue("");
+  await expect(target.locator("option:checked")).toContainText("使わない");
+  await expect(audio).toContainText("見る窓が未選択です。窓を選ぶまで音は取得されません。");
+  await releaseRequest();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(target).toHaveValue("");
+  await expect(audio).toContainText("見る窓が未選択");
   await expect(find(".btn-discord-join")).toHaveCount(0);
   await tab("prepare");
   await expect(find("#device-select")).toBeDisabled();

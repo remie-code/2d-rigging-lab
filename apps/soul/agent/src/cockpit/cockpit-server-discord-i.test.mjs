@@ -29,6 +29,8 @@ import { normalizeRole, roleIdentity, writeRole } from "../roles/role-store.mjs"
 import { MODEL_IDENTITIES } from "../mind/model-identity.mjs";
 import { createVisionTargetHooks, createVenueVisionTarget } from "../eyes/cockpit-vision-target.mjs";
 import { createVisionHistory } from "../eyes/vision-history.mjs";
+import { createVenueWindowCapture } from "./venue/window-capture.mjs";
+import { omitStaleScreen } from "../mind/vision-input.mjs";
 import { createFireOrchestrator } from "../mind/fire-orchestrator.mjs";
 import { runLocalTask } from "../mind/local-task.mjs";
 import { makeLocalTaskPdf } from "../test-support/local-task-pdf.mjs";
@@ -296,6 +298,7 @@ function companionGateway(fake, { intent = true, denyOnLogin = false, commands =
  * @param {{ discord?: boolean; graceMs?: number; companion?: { intent?: boolean; denyOnLogin?: boolean; commands?: any[]; openSession?: Promise<any> };
  *   remote?: { failBody?: boolean };
  *   visionHistory?: ReturnType<typeof createVisionHistory>;
+ *   windowCapture?: ReturnType<typeof createVenueWindowCapture>; ocr?: any;
  *   localTasks?: { ask: (content: any, callbacks: any) => Promise<any>; spoken: string[]; run: NonNullable<Parameters<typeof createCockpitServer>[0]["localTaskRunner"]> } }} [p]
  */
 async function startServer(p = {}) {
@@ -395,20 +398,29 @@ async function startServer(p = {}) {
     experience: () => server.venueContext()?.experience ?? null
   });
   const visionAsks = [];
+  const history = p.windowCapture?.visionHistory ?? p.visionHistory;
+  let activeFire;
   server = createCockpitServer({
     ...visionHooks,
     visionHistory: p.visionHistory,
+    windowCapture: p.windowCapture,
+    gameDialogueOcr: p.ocr ? { ...p.ocr, getTarget: visionHooks.getVisionTarget } : undefined,
+    directAudio: p.windowCapture ? { isSupported: () => true } : undefined,
     pipelineFactory: /** @type {any} */ (ears.factory),
-    fireOrchestratorFactory: local || p.visionHistory ? (hooks) => {
+    fireOrchestratorFactory: local || history ? (hooks) => {
       orchestrator.record.hooks = hooks;
-      return createFireOrchestrator({
+      return activeFire = createFireOrchestrator({
         ...hooks,
         nowImpl: () => now,
-        session: { ask: local?.ask ?? (async (content) => {
-          visionAsks.push(content);
+        session: { ask: local?.ask ?? (async (content, options) => {
+          // Exercise the same final delivery guard as the real local provider.
+          const guard = options?.visionInput;
+          const include = guard?.isCurrent() !== false;
+          visionAsks.push(guard && !include ? omitStaleScreen(content, guard) : content);
+          guard?.onDispatch(include);
           return { replyText: "見えたよ" };
         }) },
-        ...(p.visionHistory ? { getVisionTarget: visionTarget, captureImpl: p.visionHistory.capture } : {}),
+        ...(history ? { getVisionTarget: visionTarget, captureImpl: history.capture } : {}),
         speakImpl: async (text) => {
           local?.spoken.push(text);
           return { timeline: [], rttMs: 0, wavDurationSec: 0, wavPath: "fake.wav" };
@@ -453,6 +465,7 @@ async function startServer(p = {}) {
     ears,
     orchestrator,
     visionAsks,
+    preferred: () => activeFire.fire({ vision: "preferred" }),
     refused,
     controls,
     judgeRequests,
@@ -561,12 +574,12 @@ test("出先の明示指定が会話・小タスク・最終保存に届く", as
   } });
   try {
     const opened = await post(h.url, "/api/stream/start", { experience: "discord", discordVenue: {
-      guildId: GUILD, channelId: CHAT_VOICE, chatChannelId: CHAT_TEXT, selfFire: false, visionTarget: "試験の窓", model: "codex-62-astra"
+      guildId: GUILD, channelId: CHAT_VOICE, chatChannelId: CHAT_TEXT, selfFire: false, visionTarget: "  試験の窓  ", model: "codex-62-astra"
     } });
     assert.equal(opened.status, 200, opened.json.error);
     assert.equal(opened.json.brain.identity.id, "chappy");
     assert.equal(opened.json.selfFire.enabled, false);
-    assert.equal(h.server.discordVisionTitle(), "試験の窓");
+    assert.equal(h.server.discordVisionTitle(), "  試験の窓  ");
     assert.equal(h.events.includes("eyes.start"), true);
     h.gateway.message({ content: "明示されたチャット" });
     await speakLine(h, "読んで");
@@ -1404,3 +1417,287 @@ test("配信・Discord VC の画面履歴を分離し、切断中の単発と再
     await h.cleanup();
   }
 });
+
+function windowHarness() {
+  const timers = new Map();
+  const cameras = [], pictures = [], ocrFrames = [], pinChanges = [], lookups = [];
+  const h = { now: 1000, error: null, blocked: null };
+  const timerOptions = {
+    nowImpl: () => h.now,
+    setIntervalImpl(run, interval) { timers.set(interval, run); return interval; },
+    clearIntervalImpl(interval) { timers.delete(interval); }
+  };
+  const pin = (title, pid) => ({ title, pid, hwnd: "44", processStartedAt: "55", key: pid + ":44:55" });
+  const windowCapture = createVenueWindowCapture({
+    historyOptions: timerOptions,
+    audioOptions: { captureFactory({ onState }) {
+      let state = { status: "idle", generation: 0, target: null };
+      const publish = target => {
+        state = { status: target ? "capturing" : "idle", generation: state.generation + 1, target };
+        pinChanges.push(target);
+        onState(state);
+      };
+      return {
+        getState: () => state,
+        setTarget: title => publish(pin(title, 91)),
+        stop: () => publish(null)
+      };
+    } },
+    cameraOptions: {
+      now: () => h.now,
+      resolveTarget(title) { lookups.push(title); return { target: pin(title, 42) }; },
+      createCamera(target, { onEvent }) {
+        const closed = Promise.withResolvers();
+        const camera = {
+          target, stopped: false, event: onEvent, closed: closed.promise,
+          stop() { camera.stopped = true; closed.resolve(); return closed.promise; },
+          async capture({ maxSide, secondarySide }) {
+            const capturedAtMs = h.now;
+            pictures.push({ maxSide, secondarySide, capturedAtMs, target });
+            if (h.blocked) await h.blocked.promise;
+            if (h.error) return { error: { kind: h.error, message: h.error } };
+            const image = width => ({
+              width, height: 50, capturedAtMs, elapsedMs: 12, windowIdentity: target.key,
+              jpegBase64: [target.title, target.pid, capturedAtMs, width].join("/")
+            });
+            return { ...image(maxSide), ...(secondarySide ? { secondary: image(secondarySide) } : {}) };
+          }
+        };
+        cameras.push(camera);
+        return camera;
+      }
+    }
+  });
+  const ocr = {
+    ...timerOptions, intervalMs: 1300,
+    recognizeImpl(frame) { ocrFrames.push(frame); return { error: { kind: "blank" } }; }
+  };
+  return { h, windowCapture, ocr, timers, cameras, pictures, ocrFrames, pinChanges, lookups };
+}
+
+function visualFire(h) {
+  h.orchestrator.record.hooks.getBuffer().append({ startMs: 0, endMs: 900, text: "今の見た？" });
+  return post(h.url, "/api/vision-fire");
+}
+
+const sentImages = content => Array.isArray(content)
+  ? content.filter(item => item.type === "image").map(item => item.source.data) : [];
+
+test("WGC 配信で履歴・OCR・発話を共有し、状態遷移と実際の送信画像だけを通知する", async () => {
+  const probe = windowHarness();
+  const { h: clock, timers, pictures, cameras, ocrFrames } = probe;
+  const h = await startServer(probe);
+  const sse = openEvents(h.url);
+  const state = async () => (await get(h.url, "/api/state")).json.windowCapture;
+  const states = () => sse.events.filter(e => e.event === "state").map(e => e.data.windowCapture.stream.state);
+  const log = () => sse.events.filter(e => e.event === "visionCaptured");
+  try {
+    await waitUntil(() => states().length > 0);
+    assert.deepEqual(await state(), { stream: { state: "unset" }, discord: { state: "waiting" } });
+    const title = "  Game  ";
+    const selection = await post(h.url, "/api/vision-target", { title: "Other" });
+    const waiting = await post(h.url, "/api/vision-target", { title });
+    assert.ok(Number.isSafeInteger(selection.json.windowCaptureRevision));
+    assert.ok(waiting.json.windowCaptureRevision > selection.json.windowCaptureRevision);
+    assert.equal(waiting.json.visionTarget.title, title);
+    assert.equal((await state()).stream.state, "waiting");
+    assert.equal((await get(h.url, "/api/state")).json.windowCaptureRevision, waiting.json.windowCaptureRevision);
+    assert.equal((await post(h.url, "/api/stream/start", { device: "Mic" })).status, 200);
+    await waitUntil(() => ocrFrames.length === 1 && states().includes("capturing"));
+    const captured = sse.events.find(e => e.event === "state" && e.data.windowCapture.stream.state === "capturing").data;
+    assert.ok(captured.windowCaptureRevision > waiting.json.windowCaptureRevision);
+    assert.equal((await get(h.url, "/api/state")).json.windowCaptureRevision, captured.windowCaptureRevision);
+    assert.deepEqual([...timers.keys()], [500, 1300]);
+    assert.deepEqual(ocrFrames[0], { capturedAtMs: 1000, jpegBase64: title + "/42/1000/1474" });
+    assert.deepEqual([pictures[0].maxSide, pictures[0].secondarySide], [1024, 1474]);
+    assert.equal(pictures.length, 1);
+    clock.now += 500;
+    timers.get(500)();
+    await waitUntil(() => pictures.length === 2);
+    clock.now += 500;
+    assert.equal((await visualFire(h)).status, 202);
+    assert.deepEqual(sentImages(h.visionAsks[0]), [1000, 1500, 2000].map(time => title + "/42/" + time + "/1024"));
+    await waitUntil(() => log().length === 1);
+    assert.deepEqual(log()[0].data.frames.map(frame => frame.jpegBase64), sentImages(h.visionAsks[0]));
+    assert.deepEqual(log()[0].data.frames.map(frame => frame.offsetMs), [-1000, -500, 0]);
+    clock.now += 300;
+    await timers.get(1300)();
+    assert.equal(ocrFrames.at(-1).capturedAtMs, 2300);
+    assert.equal(cameras.length, 1);
+    await post(h.url, "/api/stream/ocr-enabled", { enabled: false });
+    await post(h.url, "/api/vision-history", { frameCount: 1, intervalMs: 500 });
+    assert.equal(timers.size, 0);
+    clock.now += 500;
+    assert.equal((await visualFire(h)).status, 202);
+    assert.deepEqual(sentImages(h.visionAsks[1]), [title + "/42/2800/1024"]);
+    assert.equal((await state()).stream.state, "capturing");
+
+    clock.error = "minimized";
+    cameras[0].event("paused");
+    await waitUntil(() => states().at(-1) === "minimized");
+    const before = states().length;
+    cameras[0].event("paused");
+    await tick(15);
+    assert.equal(states().length, before);
+    const paused = (await get(h.url, "/api/state")).json.windowCaptureRevision;
+    assert.ok(paused > captured.windowCaptureRevision);
+    assert.equal((await visualFire(h)).json.reason, "vision-capture-failed");
+    assert.equal(h.visionAsks.length, 2);
+    assert.equal((await h.preferred()).fired, true);
+    assert.equal(h.visionAsks.length, 3);
+    assert.deepEqual(sentImages(h.visionAsks[2]), []);
+    assert.equal(log().length, 2);
+    cameras[0].event("resumed");
+    assert.equal((await state()).stream.state, "waiting");
+    clock.error = "failed";
+    assert.equal((await visualFire(h)).json.reason, "vision-capture-failed");
+    await waitUntil(() => states().includes("failed"));
+    clock.error = null;
+    assert.equal((await visualFire(h)).status, 202);
+    cameras.at(-1).event("lost");
+    await waitUntil(() => states().at(-1) === "notFound");
+    assert.equal((await state()).stream.state, "notFound");
+    await post(h.url, "/api/vision-target", { title: "   " });
+    assert.equal((await state()).stream.state, "unset");
+    assert.equal(cameras.every(c => c.stopped), true);
+    assert.deepEqual(new Set(states()), new Set(["unset", "waiting", "capturing", "minimized", "failed", "notFound"]));
+    await post(h.url, "/api/stream/stop");
+  } finally {
+    sse.close();
+    await h.cleanup();
+  }
+});
+
+test("WGC Discord 音声の固定先、窓変更、VC切断中の単発、移動、退出、再入室を分離する", async () => {
+  const probe = windowHarness();
+  const { h: clock, timers, cameras, pictures, ocrFrames, pinChanges, lookups } = probe;
+  const h = await startServer({ ...probe, graceMs: 60000 });
+  const status = async () => (await get(h.url, "/api/state")).json.windowCapture.discord.state;
+  try {
+    assert.equal((await post(h.url, "/api/window-audio", { experience: "discord", enabled: true })).status, 200);
+    await openDiscord(h);
+    await waitUntil(() => cameras.length === 1);
+    assert.equal(cameras[0].target.pid, 91);
+    assert.equal(await status(), "capturing");
+    assert.equal(lookups.length, 0);
+    assert.deepEqual([...timers.keys()], [500]);
+    clock.now += 500;
+    clock.blocked = Promise.withResolvers();
+    const late = visualFire(h);
+    await waitUntil(() => pictures.length === 2);
+    await post(h.url, "/api/discord/vision-target", { title: "  Moved  " });
+    assert.equal((await late).json.reason, "vision-capture-failed");
+    assert.equal(h.visionAsks.length, 0);
+    assert.equal(cameras[0].stopped, true);
+    clock.blocked.resolve();
+    clock.blocked = null;
+    await waitUntil(() => cameras.length === 2);
+    assert.equal(cameras[1].target.title, "  Moved  ");
+    clock.now += 500;
+    assert.equal((await visualFire(h)).status, 202);
+    assert.deepEqual(sentImages(h.visionAsks[0]), ["  Moved  /91/1500/1024", "  Moved  /91/2000/1024"]);
+    h.fake.setConnectionStatus("disconnected");
+    assert.equal(cameras[1].stopped, true);
+    assert.equal(timers.size, 0);
+    assert.equal(await status(), "waiting");
+    const count = pinChanges.length;
+    clock.now += 500;
+    assert.equal((await visualFire(h)).status, 202);
+    assert.deepEqual(sentImages(h.visionAsks[1]), ["  Moved  /42/2500/1024"]);
+    assert.equal(cameras[2].stopped, true);
+    assert.equal(pinChanges.length, count);
+    assert.equal(await status(), "waiting");
+    h.fake.setConnectionStatus("ready");
+    await waitUntil(() => cameras.length === 4);
+    assert.equal(cameras[3].target.pid, 91);
+    assert.deepEqual(lookups, ["  Moved  "]);
+    h.fake.moveBot(CHANNEL_2);
+    await waitUntil(() => cameras.length === 5);
+    assert.equal(cameras[3].stopped, true);
+    assert.equal((await post(h.url, "/api/discord/vc", { action: "leave" })).status, 200);
+    assert.equal(cameras[4].stopped, true);
+    assert.equal(await status(), "waiting");
+    assert.equal((await visualFire(h)).json.reason, "not-in-vc");
+    assert.equal((await post(h.url, "/api/discord/vc", { action: "join", channelId: CHANNEL_2 })).status, 200);
+    await waitUntil(() => cameras.length === 6);
+    assert.equal(ocrFrames.length, 0);
+    assert.equal((await post(h.url, "/api/stream/stop")).status, 200);
+    assert.equal(cameras.every(c => c.stopped), true);
+    assert.equal(timers.size, 0);
+    assert.equal(await status(), "waiting");
+  } finally {
+    clock.blocked?.resolve();
+    await h.cleanup();
+  }
+});
+
+if (process.env.SOUL_WGC_FIXTURE === "1") {
+  test("WGC 実機の合成窓だけを隔離した配信と偽Discordから見て、送信ログと色を検査する", async () => {
+    const { fixture } = await import("../../scripts/wgc/fixture.mjs");
+    const { createWgcCapture } = await import("../eyes/wgc-capture.mjs");
+    const f = await fixture();
+    const cameras = [];
+    const ocrFrames = [];
+    const windowCapture = createVenueWindowCapture({ cameraOptions: {
+      createCamera(target, options) {
+        assert.equal(target.key, f.initial.key);
+        const camera = createWgcCapture(target, options);
+        cameras.push(camera);
+        return camera;
+      }
+    } });
+    const h = await startServer({ windowCapture, ocr: {
+      intervalMs: 1300,
+      recognizeImpl(image) { ocrFrames.push(image); return { error: { kind: "blank" } }; }
+    } });
+    const sse = openEvents(h.url);
+    const log = () => sse.events.filter(e => e.event === "visionCaptured");
+    const states = kind => sse.events.filter(e => e.event === "state").map(e => e.data.windowCapture[kind].state);
+    async function check(index, color) {
+      assert.equal((await visualFire(h)).status, 202);
+      await waitUntil(() => log().length === index + 1);
+      const images = sentImages(h.visionAsks[index]);
+      const frames = log()[index].data.frames;
+      assert.ok(images.length === 1 && frames.length === 1);
+      assert.ok(images[0] === frames[0].jpegBase64);
+      const values = (await f.send("inspect " + images[0])).split(" ").map(Number);
+      assert.deepEqual(values.slice(0, 2), [1024, 576]);
+      assert.ok(color.every((value, i) => Math.abs(value - values[i + 2]) < 10), String(values));
+      console.log("sent", index, values.join(" "));
+    }
+    try {
+      await f.send("large");
+      await post(h.url, "/api/vision-history", { frameCount: 1, intervalMs: 500 });
+      await post(h.url, "/api/vision-target", { title: f.initial.title });
+      await post(h.url, "/api/discord/vision-target", { title: f.initial.title });
+      assert.equal((await post(h.url, "/api/stream/start", { device: "Mic" })).status, 200);
+      await waitUntil(() => ocrFrames.length && states("stream").at(-1) === "capturing", 8000);
+      const ocrSize = (await f.send("inspect " + ocrFrames[0].jpegBase64)).split(" ").slice(0, 2).map(Number);
+      assert.deepEqual(ocrSize, [1280, 720]);
+      await check(0, [255, 0, 0]);
+      await f.send("minimize");
+      await waitUntil(() => states("stream").at(-1) === "minimized");
+      assert.equal((await visualFire(h)).json.reason, "vision-capture-failed");
+      await f.send("green");
+      await f.send("restore");
+      await waitUntil(() => states("stream").at(-1) !== "minimized");
+      await check(1, [0, 255, 0]);
+      assert.equal(cameras.length, 1);
+      await post(h.url, "/api/stream/stop");
+      assert.equal((await cameras[0].closed).code, 0);
+      const before = ocrFrames.length;
+      await openDiscord(h);
+      assert.equal(cameras.length, 1);
+      await check(2, [0, 255, 0]);
+      assert.equal(cameras.length, 2);
+      await post(h.url, "/api/discord/vc", { action: "leave" });
+      assert.equal((await cameras[1].closed).code, 0);
+      assert.equal(ocrFrames.length, before);
+      await post(h.url, "/api/stream/stop");
+    } finally {
+      sse.close();
+      await h.cleanup();
+      await f.stop();
+    }
+  });
+}

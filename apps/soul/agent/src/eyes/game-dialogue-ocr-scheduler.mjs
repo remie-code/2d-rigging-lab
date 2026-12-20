@@ -39,7 +39,7 @@ export function createGameDialogueOcrScheduler({
     const { signal } = controller;
     const capturedAtMs = nowImpl();
     try {
-      const capture = await captureImpl(title, { signal, maxSide: OCR_CAPTURE_MAX_SIDE, includeWindowIdentity: true });
+      const capture = await captureImpl(title, { signal, maxSide: OCR_CAPTURE_MAX_SIDE });
       if (signal.aborted) return;
       if (capture.error) {
         if (capture.error.kind === "notFound" || capture.error.kind === "minimized" || capture.error.kind === "aborted") {
@@ -54,7 +54,9 @@ export function createGameDialogueOcrScheduler({
         tracker.clearPending();
       }
       isWindowCurrent = capture.isCurrent ?? null;
-      const frame = await recognizeImpl({ jpegBase64: capture.jpegBase64, capturedAtMs }, { signal });
+      const frame = await recognizeImpl({
+        jpegBase64: capture.jpegBase64, capturedAtMs: capture.capturedAtMs ?? capturedAtMs
+      }, { signal });
       if (signal.aborted || frame.error || capture.isCurrent?.() === false) return;
       for (const block of tracker.update(frame)) {
         if (signal.aborted) break;

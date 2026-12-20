@@ -4,13 +4,13 @@ import { html, useState } from "../vendor/htm.preact.standalone.mjs";
 import { windowAudioToggleView } from "../view-logic/window-audio.mjs";
 
 /** @typedef {{ experience: "stream" | "discord"; enabled?: boolean; supported?: boolean | null;
- * targetTitle?: string | null; saving?: boolean }} WindowAudioSettingsProps */
+ * targetTitle?: string | null; targetNotice?: string; saving?: boolean }} WindowAudioSettingsProps */
 
 /** @param {WindowAudioSettingsProps & { error?: string; onSave: (enabled: boolean) => void }} props */
-export function WindowAudioToggle({ experience, enabled, supported, targetTitle, saving, error, onSave }) {
+export function WindowAudioToggle({ experience, enabled, supported, targetTitle, targetNotice, saving, error, onSave }) {
   const id = `${experience}-window-audio-enabled`;
   const statusId = `${id}-status`;
-  const view = windowAudioToggleView(enabled, supported, targetTitle);
+  const view = windowAudioToggleView(enabled, supported, targetTitle, targetNotice);
   return html`
     <div class="drawer-row">
       <label for=${id}>見ている窓の音を聞く</label>

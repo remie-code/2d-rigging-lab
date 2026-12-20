@@ -30,6 +30,7 @@
 ## 現在の構造
 
 - **操縦席を起動・操作する**。Windows では [start-cockpit.cmd](../../start-cockpit.cmd)、端末では `agent/` で `npm run cockpit`。どちらも [Cockpit CLI](agent/scripts/cockpit.mjs) から [本番の組み立て](agent/src/cockpit/startup/run-cockpit.mjs) へ進む。Discord のリモート操作は [discord-venue CLI](agent/scripts/discord-venue.mjs) が入口。ブラウザー操作を追加する場合は [HTTP ルート](agent/src/cockpit/http/cockpit-http-server.mjs) から [操作と器官を結ぶサーバー](agent/src/cockpit/cockpit-server.mjs) へ辿る。
+- **見る窓を使う**。Windows では [WGC ヘルパーのビルド・配置と単独試験](agent/native/wgc/README.md)を済ませておく。実行ファイルは Git に含まれない。設定と復旧の方法は下記「S5: 目が開く（視覚発火）」を参照。
 - **画面・状態・診断を変える**。[UI](agent/src/cockpit/ui/) と [表示ロジック](agent/src/cockpit/view-logic/) が [SSE 配信](agent/src/cockpit/http/cockpit-sse.mjs) を受け取る。会話の公開項目は [転写の整形](agent/src/cockpit/cockpit-public-transcript.mjs)、警告の規則は [warnings](agent/src/cockpit/warnings.mjs)、端末ログの文面は [診断の整形](agent/src/cockpit/startup/cockpit-diagnostics.mjs) を読む。
 - **配信中に発話と重なる YouTube コメントの扱いを変える**。speak-now で「忙しい」のは、相方が発話の要求を受け付けてから応答を終えるまで。「あとで拾う／見逃す」は [コメント反応](agent/src/mind/comment-react.mjs)、classic の自発発話は [発話スケジューラ](agent/src/mind/fire-scheduler.mjs) を読む。配信の接続と取り込みは [YouTube コメント](agent/src/chat/youtube-comments.mjs)。Discord のテキストや画像は [Discord のチャットと資料](agent/src/discord/discord-chat-materials.mjs) から入り、この YouTube 経路を通らない。
 - **Discord の VC を抜けて戻る**。[Discord 体験](agent/src/discord/discord-experience.mjs) が音声の入口と出口を畳み、再参加時に結び直す。場の会話や資料、頭のセッションは同じ場に残る。「場を閉じる」操作は [共通の開閉手順](agent/src/cockpit/venue/lifecycle.mjs) または [リモート閉場](agent/src/cockpit/venue/remote-close.mjs) へ進む。
@@ -271,13 +272,28 @@ GPT-6.3 Astra を選び、「配信の準備」または「Discord の準備」�
 
 #### S5: 目が開く（視覚発火）
 
+「配信の準備」と「Discord の準備」で、それぞれの「見る窓」を一覧から選ぶ。前後の空白も窓名の一部として保存する。以前の設定で空白が消えていた場合は、窓を開いて一覧を更新し、選び直す。「使わない」または空白だけの指定で解除できる。
+
+[Windows Graphics Capture（WGC）用の実行ファイル](agent/native/wgc/README.md)を使い、背面でも選んだ窓だけを取得する。窓の音を使うときは、その音の対象と画像の対象を合わせる。最小化中は画像を止め、窓を戻すと再開する。別窓やデスクトップへの切り替えは行わない。Windows の撮影枠が見えることがあるので、本番前に配信側のプレビューでも確認する。
+
+| 準備画面の表示 | 意味と確認方法 |
+| --- | --- |
+| 未設定 | 見る窓を選んでいない。 |
+| 待機中 | 設定済みで、開場・VC 接続・次の画像要求を待っている。復帰・サイズ変更直後も次に取得するまでこの表示になる。 |
+| 取得中 | 選択窓の画像を取得できた。実際に発話に添えた画像は「ログ」で確認する。 |
+| 最小化中 | 対象窓を元に戻す。 |
+| 対象なし | 対象がなくなったか同名窓が複数ある。目的の窓を開き、同名窓を整理してから必要なら選び直す。 |
+| 取得失敗 | 実行ファイルの配置と版を確認し、通常の Windows デスクトップで合成窓の試験を行う。 |
+
+画像を取れない間も通常の会話は画像なしで続く。画面を見るように明示した要求は失敗を知らせて止める。窓を変更したときや閉場・VC 退出時は、前の窓の画像履歴を破棄する。
+
 「準備・設定」で見る窓を選ぶ欄の近くにある「渡す枚数」と「取得間隔（ms）」を変更して「保存」を押す。
 既定は **3枚・500 ms**。枚数は1〜6、間隔は250〜5,000 msの整数。設定を変更するとその時点から履歴を取り直し、
 次の視覚付き発話から新しい設定を使う。保存した設定は次回の Cockpit 起動でも引き継がれる。
-以前と同じ1枚で使うには、「渡す枚数」を **1** にして保存する。発話用の新しい撮影だけになり、視覚履歴用の定期撮影は止まる。
+以前と同じ1枚で使うには、「渡す枚数」を **1** にして保存する。視覚履歴の定期撮影を止め、発話時に画像を要求する。配信の文字起こしを有効にしている場合は、別の周期で画像を要求する。
 画面では入力範囲を外れた値は保存できない。設定ファイルの読み込みや設定 API では、無効または欠けている項目をそれぞれ既定値で補う。
 
-配信・Discord VC で従来画像を添えていた発話では、発話時に新しく撮り、その直前の画像と合わせて古い順に渡す。
+配信・Discord VC で従来画像を添えていた発話では、発話時に最新の画像を要求し、その直前の画像と合わせて古い順に渡す。静止中は同じフレームを元の撮影時刻で使い、履歴で同一フレームを重複させない。
 画像が揃っていないときは、その時点で使える画像で続ける。「準備・設定」→「ログ」で、その回の画像と実際の撮影時刻の差を確認できる。
 ログに画像を保持する上限は24枚と Base64 12 Mi文字で、上限に達すると古い回の画像から取り除く。撮影時刻は引き続き確認できる。
 
@@ -298,15 +314,7 @@ Windows の日本語 OCR を使用する。対象窓が見つからない間は�
 対象ウインドウを 1 枚キャプチャし、直近の会話と合わせて画像込みで LLM に注入する。v0 は**単発・
 その ask 限り**（画像を蓄積する機能は作らない・見比べは会話ログの言語痕跡で成立するという裁定）。
 
-- **目の器官**（`src/eyes/`・Domain A）: `captureWindow(title)` が PowerShell（`System.Drawing`・
-  .NET 内蔵・新規依存ゼロ）を 1 プロセス起動し、**PrintWindow(PW_RENDERFULLCONTENT)** で対象窓の
-  composited 描画を取得 → 長辺 1024 に縮小 → JPEG(quality 75) → base64 を stdout で受け取る
-  （**画像はディスクに一切書かない**）。`listWindows()` が起動中ウインドウ一覧（`{pid, processName,
-  title}`）を返す（操縦席の「対象ウインドウ選択」の一覧取得ボタン用途）。対象未発見/最小化/
-  キャプチャ失敗/タイムアウトは構造化エラー（`{error:{kind,message}}`）で正直に返す（成功を捏造
-  しない）。gdigrab（ffmpeg）は DirectComposition 系描画が真っ白になる地雷があるため不採用
-  （PrintWindow が唯一 composited 内容を撮れた経路・実測は
-  `discussion/ai-cohost/implementation/waves/s5/domain-a.md` §6）。
+- 初期の撮影実装の記録は [S5 Domain A](../../discussion/ai-cohost/implementation/waves/s5/domain-a.md) に残している。現在の取得処理は [WGC ヘルパー](agent/native/wgc/README.md) と [場ごとの接続](agent/src/cockpit/venue/window-capture.mjs) を参照。
 - **視覚発火の結線**（`src/mind/fire-orchestrator.mjs`・Domain B）: `fire({ vision: true })` で起動
   する第二発火種別。対象未設定/キャプチャ失敗は **`session.ask` を呼ばずに中止**（「見て」と言われて
   盲目のまま答えるのは嘘になる、という裁定）。成功時は `[image(先行), text]` の content 配列を
@@ -326,16 +334,12 @@ Windows の日本語 OCR を使用する。対象窓が見つからない間は�
 - **AHK 第二ホットキー**: `scripts/fire-hotkey.ahk` に `Ctrl+Alt+G`（`FireVision()`）を追加
   （既存 `Ctrl+Alt+F` は不変）。
 - **ツマミなし**: 縮小長辺（1024）・JPEG 品質（75）は固定値（v0 は操縦席に調整 UI を置かない）。
-- **実 SDK 観測**（最大 5 ask）: `scripts/observe-vision.mjs`——自分で起動したメモ帳窓（特徴的な
-  マーカー本文入り）を実キャプチャし、実 `createLlmSession` へ画像込みで実射。返事が画面内容に
+- **実 SDK 観測**（最大 5 ask）: `scripts/observe-vision.mjs` の当初の試験では、マーカー本文を表示したメモ帳窓を撮り、実 `createLlmSession` へ画像込みで実射。返事が画面内容に
   言及するか・レイテンシ内訳・**画像を含む履歴が以後の ask でどう再送されるか（input_tokens 推移 +
   cache 系フィールドの有無）**を観測した。結果は
   `discussion/ai-cohost/experiments/s5-vision.md`（**prompt caching が効いており、履歴再送分は
   cache-read として計上されることを実測で確認**）。
-- **実ゲーム窓は使っていない**: 上記いずれのスクリプトも対象は自分で起動したウインドウ（メモ帳）
-  のみ（鉄の規律「実キャプチャ対象は自分で起動した窓のみ」）。実ゲーム窓での composited 撮影の
-  成否・最小化/被覆時の実挙動・DPI>100% は未検証のまま
-  `discussion/ai-cohost/implementation/waves/s5/s5-followup.md` へ持ち越されている。
+- 現在の `observe-vision.mjs` と `observe-conversation.mjs` は、試験用の文章を描いた専用の合成窓だけを撮る。両方とも実際の SDK に画像を渡す。ローカルで撮影だけを確認する場合は `node apps/soul/agent/scripts/preflight-eyes.mjs` をリポジトリのルートから実行する。
 - **全器官起動（人間ゲート・ゲーム起動込み）の手順**:
   `discussion/ai-cohost/implementation/waves/s5/human-gate-procedure.md`。
 

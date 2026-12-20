@@ -31,8 +31,8 @@ test("diagnosticGhostLabel: 表示する型のラベル（cockpit.html:831-849�
     "(vision fire: vision-no-target)"
   );
   assert.equal(
-    diagnosticGhostLabel({ type: "fireVisionError", kind: "vision-capture-failed", message: "PrintWindow" }),
-    "(vision fire: vision-capture-failed — PrintWindow)"
+    diagnosticGhostLabel({ type: "fireVisionError", kind: "vision-capture-failed", message: "WGC" }),
+    "(vision fire: vision-capture-failed — WGC)"
   );
   assert.equal(diagnosticGhostLabel({ type: "fireVisionError" }), "(vision fire: ?)");
   // barge-in の付随的失敗系。

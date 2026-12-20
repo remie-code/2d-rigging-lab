@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import {
   visionTargetLabel,
   micDeviceListView,
-  windowListView,
+  windowListView, withSavedWindow, savedDeviceSelection,
   audioDeviceListView,
   initialDeviceSelection,
   visionTargetPostErrorText,
@@ -70,6 +70,19 @@ test("micDeviceListView: 一覧 → option 列・エラー欄（loadDevices :704
   });
   // 一覧あり + error あり → 一覧は出しつつエラー欄も出す（:722 は無条件）。
   assert.deepEqual(micDeviceListView({ devices: [{ name: "A" }], error: "partial" }).errorText, "devices: partial");
+});
+
+test("選択窓の前後空白を区別し、保存先が一覧から消えても別の窓に切り替えない", () => {
+  const titles = ["別の窓", "Game  ", " Game  "];
+  const { options } = windowListView({ windows: titles.map(title => ({ title, processName: "game" })) });
+  assert.deepEqual(options.map(o => o.value), titles);
+  assert.deepEqual(options.map(o => o.label), ["別の窓 (game)", "Game（末尾空白2） (game)", "Game（先頭空白1・末尾空白2） (game)"]);
+  const restored = withSavedWindow(options, "Game");
+  assert.deepEqual(restored.at(-1), { value: "Game", label: "Game（今は見当たらない）" });
+  assert.equal(savedDeviceSelection(restored, "Game", "", false), "Game");
+  assert.equal(savedDeviceSelection(restored, "Game", "Game  ", true), "Game  ");
+  assert.equal(withSavedWindow(options, "Game  "), options);
+  assert.equal(withSavedWindow(options, null), options);
 });
 
 test("windowListView: value=title・label='title (processName)'（loadWindows :592-613）", () => {

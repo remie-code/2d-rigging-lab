@@ -10,7 +10,7 @@
  * ── 何が実物で何が fake か ──────────────────────────────────────────────
  *  実物: createFireOrchestrator / createFireScheduler / createTranscriptBuffer（S6 Domain A/B/C の
  *        成果物をそのまま import・一切改修していない）・createLlmSession（Agent SDK・サブスク OAuth）・
- *        FIRE_SYSTEM_PROMPT・listWindows/captureWindow（沈黙発火=視覚発火の実キャプチャに使う）。
+ *        FIRE_SYSTEM_PROMPT・fixture/captureWindow（沈黙発火=視覚発火の実キャプチャに使う）。
  *  fake: player（play/stop を記録するだけ・実 WinRT MediaPlayer は起動しない）・channel（sendSet/
  *        sendEnvelope を記録し accepted を返すだけ・実 Control Channel には繋がない）・speakImpl
  *        （実 AivisSpeech TTS は叩かず、母音タイムラインと wavDurationSec を合成して返すだけ）。
@@ -25,7 +25,7 @@
  *      fireOrchestrator.fire() が実際に実 SDK ask を撃つ）。
  *  (c) 区切り応答（turn-end）発火の実測（ask #4: fake clock を turnEndSilenceMs 分進める）。
  *  (d) 沈黙（silence）発火の実測（ask #5: fake clock を silenceBaseMs+silenceRefractoryMs 分進める・
- *      視覚発火なので自分で起動したメモ帳窓を実 captureWindow で撮る）。
+ *      視覚発火なので専用の合成窓を実 captureWindow で撮る）。
  *  (e) usage 推移（S5 usage 計器と同型・ask ごとに記録）。
  *
  * ── 撃たない項目（正直な線引き・鉄の規律）───────────────────────────────────
@@ -42,21 +42,15 @@
  * 実行（サブスク枠を消費するので不用意に走らせない）:
  *   node apps/soul/agent/scripts/observe-conversation.mjs
  * 前提: /login 済み・ガード対象環境変数が未設定。AivisSpeech・器・マイク・実ゲームは不要
- * （fake player/channel/speak で発話経路を代替・沈黙発火のキャプチャ対象は自分で起動したメモ帳のみ）。
+ * （fake player/channel/speak で発話経路を代替・沈黙発火のキャプチャ対象は専用の合成窓のみ）。
  */
-
-import { spawn, execFile } from "node:child_process";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
 import { assertSubscriptionAuthEnv } from "../src/mind/env-guard.mjs";
 import { createLlmSession } from "../src/mind/llm-session.mjs";
 import { createFireOrchestrator, FIRE_SYSTEM_PROMPT } from "../src/mind/fire-orchestrator.mjs";
 import { createFireScheduler } from "../src/mind/fire-scheduler.mjs";
 import { createTranscriptBuffer } from "../src/ears/transcript-buffer.mjs";
-import { captureWindow } from "../src/eyes/window-capture.mjs";
-import { listWindows } from "../src/eyes/window-list.mjs";
+import { fixture } from "./wgc/fixture.mjs";
 
 /** 実 ask のハード上限（鉄の規律・wave 計画 §4-4）。リトライも 1 ask としてカウントする。 */
 const MAX_ASKS = 5;
@@ -67,7 +61,7 @@ const MAX_RETRIES = 3;
 /** barge-in で「発話の途中」まで待つ実時間（fake speak の wavDurationSec より短くする）。 */
 const INTERRUPT_AFTER_MS = 1200;
 
-/** メモ帳に書き込む特徴的なマーカー本文（沈黙=視覚発火の言及判定材料。observe-vision.mjs の写経）。 */
+/** 合成窓に描く特徴的なマーカー本文（沈黙=視覚発火の言及判定材料。observe-vision.mjs の写経）。 */
 const VISION_MARKER_BODY =
   "S6会話観測: 青いペンギンが虹色のスケボーで宇宙を飛んでいる。背景には黄色い月が3つ並んでいる。";
 const MARKER_KEYWORDS = ["ペンギン", "スケボー", "青", "黄色", "虹", "月", "宇宙"];
@@ -141,67 +135,6 @@ function askWithTimeout(session, content, timeoutMs) {
       setTimeout(() => reject(new Error(`ask timed out after ${timeoutMs}ms`)), timeoutMs).unref?.()
     )
   ]);
-}
-
-/**
- * 自分で起動したメモ帳窓にマーカー本文を書かせ、listWindows() で発見する（撮影は fireOrchestrator の
- * fireVision 内部が captureWindow で行うので、ここではタイトル解決と後始末だけを担う）。
- * observe-vision.mjs の captureMarkerWindow の写経（撮影自体を呼ばない点のみ異なる）。
- * @returns {Promise<{ title: string; cleanup: () => Promise<void> }>}
- */
-async function openMarkerNotepad() {
-  const marker = `conversation-observe-${Date.now()}`;
-  const tmpFile = path.join(os.tmpdir(), `${marker}.txt`);
-  fs.writeFileSync(tmpFile, VISION_MARKER_BODY, "utf8");
-
-  /** @type {import("node:child_process").ChildProcess | null} */
-  let notepad = null;
-  /** @type {number | null} */
-  let windowOwnerPid = null;
-  let title = "";
-
-  log(`[observe-conversation] notepad.exe 起動（マーカー本文込み）: ${tmpFile}`);
-  notepad = spawn("notepad.exe", [tmpFile], { stdio: "ignore" });
-  if (typeof notepad.unref === "function") notepad.unref();
-
-  const expectedTitleFragment = `${marker}.txt`;
-  const deadline = Date.now() + 15000;
-  /** @type {{ pid: number; processName: string; title: string } | null} */
-  let found = null;
-  while (Date.now() < deadline) {
-    const listed = await listWindows();
-    if ("error" in listed) {
-      throw new Error(`listWindows failed while polling for notepad: ${JSON.stringify(listed.error)}`);
-    }
-    found = listed.windows.find((w) => w.title.includes(expectedTitleFragment)) ?? null;
-    if (found) break;
-    await sleep(300);
-  }
-  if (!found) {
-    throw new Error(`notepad window not found in listWindows() within timeout (looked for "${expectedTitleFragment}")`);
-  }
-  title = found.title;
-  windowOwnerPid = found.pid;
-  log(`[observe-conversation] listWindows() にメモ帳窓を確認: pid=${found.pid} title="${found.title}"`);
-
-  const cleanup = async () => {
-    const pidsToKill = new Set(
-      [windowOwnerPid, notepad?.pid].filter((pid) => typeof pid === "number" && pid > 0)
-    );
-    for (const pid of pidsToKill) {
-      await new Promise((resolve) => {
-        execFile("taskkill", ["/PID", String(pid), "/F", "/T"], () => resolve(undefined));
-      });
-      log(`[observe-conversation] notepad (pid=${pid}) を後始末（taskkill）`);
-    }
-    try {
-      fs.unlinkSync(tmpFile);
-    } catch {
-      // best-effort
-    }
-  };
-
-  return { title, cleanup };
 }
 
 /** fake player（実 WinRT MediaPlayer は起動しない・play/stop を記録するだけ）。 */
@@ -339,8 +272,8 @@ async function main() {
     resolveSpeaking = resolve;
   });
 
-  /** @type {string | null} */
-  let visionTargetTitle = null;
+  /** @type {Awaited<ReturnType<typeof fixture>> | null} */
+  let markerWindow = null;
 
   const orchestrator = createFireOrchestrator({
     getBuffer: () => buffer,
@@ -348,7 +281,11 @@ async function main() {
     speakImpl: fakeSpeakImpl,
     channel: fakeChannel,
     player: fakePlayer,
-    getVisionTarget: () => visionTargetTitle,
+    getVisionTarget: () => markerWindow?.initial.title ?? null,
+    captureImpl: async () => {
+      if (!markerWindow) throw new Error("No test window");
+      return markerWindow.capture();
+    },
     onState: (s) => {
       if (s === "speaking" && !sawSpeaking) {
         sawSpeaking = true;
@@ -399,7 +336,6 @@ async function main() {
     scenarios: {}
   };
 
-  let notepadHandle = null;
   try {
     // ══════════════════════════════════════════════════════════════════
     // シナリオ 1（ask #1・#2）: barge-in 中断 → 次発火で「遮られた事実」への反応を観測
@@ -499,8 +435,7 @@ async function main() {
     // ══════════════════════════════════════════════════════════════════
     log("");
     log("=== シナリオ4: 沈黙（silence）発火（fake clock 前進・視覚発火・実キャプチャ）===");
-    notepadHandle = await openMarkerNotepad();
-    visionTargetTitle = notepadHandle.title;
+    markerWindow = await fixture({ marker: VISION_MARKER_BODY });
     lastRequestKind = null;
     capturedFirePromise = null;
     // 長い不応期（silenceRefractoryMs=90000ms）を跨ぐ量だけ進める。進行中に silence タイマが不成立
@@ -538,9 +473,7 @@ async function main() {
     log("=== JSON SUMMARY (experiments/s6-conversation.md 記録用) ===");
     log(JSON.stringify(summary, null, 2));
   } finally {
-    if (notepadHandle) {
-      await notepadHandle.cleanup();
-    }
+    await markerWindow?.stop();
     scheduler.dispose();
     orchestrator.dispose();
     await session.dispose();

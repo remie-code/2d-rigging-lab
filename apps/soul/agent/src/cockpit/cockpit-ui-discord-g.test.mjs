@@ -206,7 +206,7 @@ test("Discord の準備のタブ: サーバー（読み込む）→ ボイスチ
   // 選択肢は view-logic（名前で出す・id は value だけ）。表示に id を直書きしない。
   assert.match(panel, /options=\$\{discordGuildOptions\(discordCatalog, discordPrep\.guildId\)\}/);
   assert.match(panel, /options=\$\{discordChannelOptions\(discordCatalog, discordPrep\.guildId, discordPrep\.channelId\)\}/);
-  assert.match(panel, /options=\$\{discordVisionOptions\(winOptions, discordVision\)\}/);
+  assert.match(panel, /options=\$\{visionNotice \? \[\{ value: "", label: visionNotice \}\] : discordVisionOptions\(winOptions, discordVision\)\}/);
   assert.match(panel, /options=\$\{STT_ENGINE_OPTIONS\}/);
   assert.doesNotMatch(panel, /\$\{discordPrep\.(guildId|channelId)\}<\/|>\$\{discordPrep\./, "id を文字として描かない");
   // Discord の場の間は替えられない（サーバも 409）・入口が無ければ案内だけ。

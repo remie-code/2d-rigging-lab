@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 const COCKPIT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.join(COCKPIT_DIR, "ui");
 
-import { SSE_EVENT_NAMES, App, mount, initialHealth, settingsFromSnapshot, mergeStreamPrepSnapshot, StartupNotices } from "./ui/app.mjs";
+import { SSE_EVENT_NAMES, App, mount, initialHealth, settingsFromSnapshot, mergeStreamPrepSnapshot, mergeSettingsSnapshot, StartupNotices } from "./ui/app.mjs";
 import { TopBar, HealthLine, HealthStat, identityDisplayName, cockpitDocumentTitle, NEUTRAL_COCKPIT_TITLE } from "./ui/header.mjs";
 import { Feed, FeedRow, isStuckToBottom, STICK_THRESHOLD_PX } from "./ui/feed.mjs";
 import { fireAudioDiagnostic } from "./view-logic/fire-audio-log.mjs";
@@ -397,7 +397,7 @@ test("isStuckToBottom: 末尾近傍のみ true（閾値 STICK_THRESHOLD_PX）", 
 
 test("settingsFromSnapshot: 設定系現況の取り出し（欠落は null・applyState :279-283 の入力）", () => {
   assert.deepEqual(settingsFromSnapshot(null), {
-    channel: null, visionTarget: null, visionHistory: null, selfFire: null, verbosity: null, audioDevice: null, chat: null,
+    channel: null, visionTarget: null, windowCapture: null, windowCaptureRevision: null, visionHistory: null, selfFire: null, verbosity: null, audioDevice: null, chat: null,
     bargeIn: null, // 「朗読と合いの手」: gate 未生成なら null（selfFire と同型）。
     speakStart: null, // speak-now 合意 §5: scheduler 未生成なら null（verbosity と同型）。
     commentBusy: null, // コメント反応の合意 §2: scheduler 未生成なら null（speakStart と同型）。
@@ -416,6 +416,8 @@ test("settingsFromSnapshot: 設定系現況の取り出し（欠落は null・ap
   const s = {
     channel: { configured: true, url: "ws://x — redacted" },
     visionTarget: { title: "FooGame" },
+    windowCapture: { stream: { state: "capturing" }, discord: { state: "notFound" } },
+    windowCaptureRevision: 42,
     visionHistory: { frameCount: 3, intervalMs: 500 },
     selfFire: { enabled: true },
     verbosity: "chatty",
@@ -437,6 +439,24 @@ test("settingsFromSnapshot: 設定系現況の取り出し（欠落は null・ap
     stream: { phase: "open", error: null, openedAtMs: 1721234560000 }
   };
   assert.deepEqual(settingsFromSnapshot(s), s);
+});
+
+test("遅れた POST が SSE の両撮影状態と配信タイトルを巻き戻さない。旧版同士では到着順", () => {
+  const older = settingsFromSnapshot({
+    visionTarget: { title: "A" }, windowCaptureRevision: 1,
+    windowCapture: { stream: { state: "waiting" }, discord: { state: "capturing" } },
+    streamPrep: { ocrEnabled: true }, streamPrepRevision: 5
+  });
+  const latest = settingsFromSnapshot({
+    visionTarget: { title: "B  " }, windowCaptureRevision: 2,
+    windowCapture: { stream: { state: "capturing" }, discord: { state: "unset" } }
+  });
+  const expected = { ...latest, streamPrep: older.streamPrep, streamPrepRevision: 5 };
+  assert.deepEqual(mergeSettingsSnapshot(latest, older), expected);
+  assert.deepEqual(mergeSettingsSnapshot(older, latest), expected);
+  const legacy = settingsFromSnapshot({ visionTarget: { title: "旧版" } });
+  assert.deepEqual(mergeSettingsSnapshot(latest, legacy), latest);
+  assert.deepEqual(mergeSettingsSnapshot(settingsFromSnapshot(null), legacy), legacy);
 });
 
 test("遅れた STT 保存応答は SSE 後の設定や場を巻き戻さない", async () => {

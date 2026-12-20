@@ -61,7 +61,6 @@ export {
   isMcpConfigReadFailureWarning,
   formatRecallEventLine,
   formatSttLatencyLine,
-  formatCaptureEventLine,
   formatCommentJudgmentLine,
   formatSpeakNowLine,
   createCodexQuotaReader,

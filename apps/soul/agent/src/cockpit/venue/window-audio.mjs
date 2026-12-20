@@ -5,7 +5,7 @@ import { WINDOW_AUDIO_CHANNELS, WINDOW_AUDIO_SAMPLE_RATE } from "../../window-au
 
 const captureError = (kind, message) => ({ error: { kind, message } });
 
-export function createVenueWindowAudio({ maxDurationMs, captureFactory = createWindowAudioCapture, resolveTarget = resolveWindowTarget } = {}) {
+export function createVenueWindowAudio({ maxDurationMs, captureFactory = createWindowAudioCapture, resolveTarget = resolveWindowTarget, onImageTarget = () => {} } = {}) {
   const history = createWindowAudioHistory({ sampleRate: WINDOW_AUDIO_SAMPLE_RATE, channels: WINDOW_AUDIO_CHANNELS });
   let scope = null;
   let generation = 0;
@@ -21,6 +21,7 @@ export function createVenueWindowAudio({ maxDurationMs, captureFactory = createW
         const key = state.target?.key ?? null;
         if (key !== imageTargetKey) imageRevision++;
         imageTargetKey = key;
+        if (state.status !== "idle" && state.status !== "resolving") onImageTarget(state.target);
       }
     },
     onPcm(packet) {
@@ -83,10 +84,11 @@ export function createVenueWindowAudio({ maxDurationMs, captureFactory = createW
         if (!target) return captureError("notFound", "watching window could not be identified");
       }
       const result = await captureImpl(title, target ? { ...options, target } : options);
-      if (!isCurrent()) return stale();
-      return result.error ? result : { ...result, isCurrent };
+      if (!isCurrent() || result.isCurrent?.() === false) return stale();
+      return result.error ? result : { ...result, isCurrent: () => isCurrent() && result.isCurrent?.() !== false };
     };
   }
 
-  return { sync, getInput, guardCapture };
+  const imageTarget = () => scope?.fixed && scope.live ? capture.getState().target : null;
+  return { sync, getInput, guardCapture, imageTarget };
 }

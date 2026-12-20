@@ -103,6 +103,8 @@ export function settingsFromSnapshot(s) {
   return {
     channel: (s && s.channel) ?? null,
     visionTarget: (s && s.visionTarget) ?? null,
+    windowCapture: s?.windowCapture ?? null,
+    windowCaptureRevision: s?.windowCaptureRevision ?? null,
     visionHistory: (s && s.visionHistory) ?? null,
     selfFire: (s && s.selfFire) ?? null,
     verbosity: (s && s.verbosity) ?? null,
@@ -158,6 +160,24 @@ export function mergeStreamPrepSnapshot(current, incoming) {
     streamPrepRevision: incoming.streamPrepRevision ?? null,
     directAudioSupported: typeof incoming.directAudioSupported === "boolean" ? incoming.directAudioSupported : null
   };
+}
+
+/**
+ * 専用の版がある項目は POST と SSE の到着順に関係なく最新の組を使う。
+ * @param {ReturnType<typeof settingsFromSnapshot>} previous
+ * @param {ReturnType<typeof settingsFromSnapshot>} next
+ */
+export function mergeSettingsSnapshot(previous, next) {
+  const capture = (next.windowCaptureRevision ?? -1) < (previous.windowCaptureRevision ?? -1) ? previous : next;
+  return mergeStreamPrepSnapshot({
+    ...next,
+    visionTarget: capture.visionTarget,
+    windowCapture: capture.windowCapture,
+    windowCaptureRevision: capture.windowCaptureRevision,
+    streamPrep: previous.streamPrep,
+    streamPrepRevision: previous.streamPrepRevision,
+    directAudioSupported: previous.directAudioSupported
+  }, next);
 }
 
 /**
@@ -268,12 +288,7 @@ export function App(props) {
     setNowTick(now()); //                                        :278 renderUptime 即時反映
     setChatDisplay(chatDisplayState(s.chat)); //                 applyChat :307-315 の表示部
     const nextSettings = settingsFromSnapshot(s);
-    setSettings((previous) => mergeStreamPrepSnapshot({
-      ...nextSettings,
-      streamPrep: previous.streamPrep,
-      streamPrepRevision: previous.streamPrepRevision,
-      directAudioSupported: previous.directAudioSupported
-    }, nextSettings));
+    setSettings((previous) => mergeSettingsSnapshot(previous, nextSettings));
     setExtras(venueExtrasFromSnapshot(s)); //                    Discord の入口の有無・話し始めの固定（Discord モード Domain G）
     // 操縦席の作り直し 1 回目のキー（無い古いサーバでは前値のまま）。
     if ("quota" in s) setQuota(s.quota ?? null);
