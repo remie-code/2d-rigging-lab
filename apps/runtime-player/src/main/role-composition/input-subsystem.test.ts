@@ -277,6 +277,44 @@ async function openSwitchingHost(userDataPath: string) {
 }
 
 describe("Runtime Player input subsystem composition", () => {
+  it("sends each selected profile's raw blink ranges independently of the 3D forward pose", async () => {
+    const root = await mkdtemp(join(tmpdir(), "blink-profile-"));
+    const store = new InputProfileStore({ userDataPath: root });
+    const base = createTemporaryDefaultInputProfile();
+    const save = (profileId: string, left: number, right: number) => store.saveProfile({
+      ...base, profileId, calibration: {
+        ...base.calibration, eyes: {
+          ...base.calibration.eyes, blinkLeftMin: .02, blinkLeftMax: left,
+          blinkRightMin: .04, blinkRightMax: right
+        }
+      }
+    });
+    await save("partial", .02, .75);
+    await save("both", .95, .88);
+    const h = await openSwitchingHost(root);
+    const both = { leftMin: .02, leftMax: .95, rightMin: .04, rightMax: .88 };
+    const partial = { leftMin: 0, leftMax: 1, rightMin: .04, rightMax: .75 };
+    try {
+      await h.select3D();
+      await h.turn(3);
+      expect(h.sent.at(-1)).toMatchObject({ blinkCalibration: both, calibration: { valid: false } });
+      await h.invoke(inputProfileBridgeChannels.setActiveProfile, { profileId: "partial" });
+      await h.turn(4);
+      expect(h.sent.at(-1)?.blinkCalibration).toEqual(partial);
+      await h.select2D();
+      await h.invoke(inputProfileBridgeChannels.setActiveProfile, { profileId: "both" });
+      await h.select3D();
+      await h.turn(5);
+      expect(h.sent.at(-1)?.blinkCalibration).toEqual(both);
+      await h.invoke(inputProfileBridgeChannels.useTemporaryDefaults);
+      await h.turn(6);
+      expect(h.sent.at(-1)?.blinkCalibration).toEqual({ leftMin: 0, leftMax: 1, rightMin: 0, rightMax: 1 });
+    } finally {
+      await h.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("republishes 2D and 3D from the same observation without restarting a stopped receiver", async () => {
     const root = await mkdtemp(join(tmpdir(), "motion-mirror-"));
     const h = await openSwitchingHost(root);

@@ -43,10 +43,11 @@ namespace RiggingLab.Stage3D.Input
         public Vector3 RightEyeDeg { get; }
         public IReadOnlyDictionary<string, float> Weights { get; }
         public StageInputCalibration Calibration { get; }
+        public StageBlinkCalibration BlinkCalibration { get; }
 
         public StageInputSample(long sampleSeq, double observedMs, bool tracked, Vector3 headDeg,
             Vector3 positionM, Vector3 leftEyeDeg, Vector3 rightEyeDeg, IReadOnlyDictionary<string, float> weights,
-            StageInputCalibration calibration, bool motionMirror = false)
+            StageInputCalibration calibration, bool motionMirror = false, StageBlinkCalibration blinkCalibration = null)
         {
             SampleSeq = sampleSeq;
             ObservedMs = observedMs;
@@ -60,6 +61,27 @@ namespace RiggingLab.Stage3D.Input
             foreach (var pair in weights) snapshot.Add(pair.Key, pair.Value);
             Weights = new ReadOnlyDictionary<string, float>(snapshot);
             Calibration = calibration;
+            BlinkCalibration = blinkCalibration ?? StageBlinkCalibration.Default;
+        }
+    }
+
+    public sealed class StageBlinkCalibration
+    {
+        public static readonly StageBlinkCalibration Default = new StageBlinkCalibration(0, 1, 0, 1);
+        public float LeftMin { get; }
+        public float LeftMax { get; }
+        public float RightMin { get; }
+        public float RightMax { get; }
+
+        public StageBlinkCalibration(double leftMin, double leftMax, double rightMin, double rightMax)
+        {
+            if (!(leftMin >= 0 && leftMax <= 1 && leftMax - leftMin >= .0001 &&
+                  rightMin >= 0 && rightMax <= 1 && rightMax - rightMin >= .0001))
+                throw new ArgumentOutOfRangeException(nameof(StageBlinkCalibration));
+            LeftMin = (float)leftMin;
+            LeftMax = (float)leftMax;
+            RightMin = (float)rightMin;
+            RightMax = (float)rightMax;
         }
     }
 

@@ -72,6 +72,8 @@ namespace RiggingLab.Stage3D.Format
             if (!type.IsArray && type != typeof(string) && !type.IsPrimitive && value is JObject obj)
             {
                 var fields = type.GetFields(BindingFlags.Public | BindingFlags.Instance);
+                if (type == typeof(StageFaceProfile) && !obj.ContainsKey(nameof(StageFaceProfile.blinkSensitivity)))
+                    fields = fields.Where(f => f.Name != nameof(StageFaceProfile.blinkSensitivity)).ToArray();
                 if (type == typeof(StageMotionProfile))
                 {
                     bool singlePivots = obj["version"]?.Type == JTokenType.Integer && (int)obj["version"] == 2;

@@ -1,5 +1,7 @@
 # Runtime Player Implementation Map
 
+2026-12-21　[表情の実装計画](orchestration/facial-response-plan.md)・[進捗とレビュー](reviews/facial-response/_map.md)
+
 > Runtime Player / Capture Host app の実装wave、orchestration plan、実装報告、review記録の入口地図。
 
 ## 1. Scope

@@ -10,7 +10,7 @@ import type {
 import type { InputProfile } from "../../../controllers/tracking/input-profiles/input-profile-document";
 import type { RuntimePlayerLiveParameterBridgeRegistration } from "../../../live-parameter-bridge-handlers";
 import type { RuntimePlayerBodyFollowState } from "./body-follow-state";
-import type { RuntimePlayerVowelLipsyncState } from "../../../controllers/tracking/vowel-lipsync-estimator";
+import { RuntimePlayerVowelLipsyncState } from "../../../controllers/tracking/vowel-lipsync-estimator";
 import { RuntimePlayerLiveMappingState } from "./live-mapping-state";
 import { createRuntimeParameterFrame } from "./runtime-parameter-frame";
 import { createAutoMappingSlots } from "./runtime-export-auto-mapping";
@@ -57,6 +57,7 @@ export function registerModelMappingBridgeHandlers(
   input: RegisterModelMappingBridgeHandlersInput
 ): RuntimePlayerModelMappingBridgeRegistration {
   const nowMs = input.nowMs ?? Date.now;
+  const vowelLipsyncState = input.vowelLipsyncState ?? new RuntimePlayerVowelLipsyncState();
   let liveFrameSequence = 0;
   let frameRequest = 0;
   let modelRequest = 0;
@@ -103,6 +104,7 @@ export function registerModelMappingBridgeHandlers(
 
     if (request !== modelRequest) return input.mappingState.getStatus();
     previous = undefined;
+    vowelLipsyncState.reset();
     ++frameRequest;
     automaticallyCleared = false;
     return input.mappingState.setRuntimeExportPayload(
@@ -113,6 +115,7 @@ export function registerModelMappingBridgeHandlers(
 
   function clearRuntimeExport(): RuntimePlayerMappingStatus {
     previous = undefined;
+    vowelLipsyncState.reset();
     ++modelRequest;
     ++frameRequest;
     automaticallyCleared = false;
@@ -129,6 +132,7 @@ export function registerModelMappingBridgeHandlers(
   function clearMissingFrame(): void {
     previous = undefined;
     if (automaticallyCleared) return;
+    vowelLipsyncState.reset();
     input.liveParameters.clear();
     automaticallyCleared = true;
   }
@@ -170,9 +174,7 @@ export function registerModelMappingBridgeHandlers(
       ...(input.bodyFollowState === undefined
         ? {}
         : { bodyFollowState: input.bodyFollowState }),
-      ...(input.vowelLipsyncState === undefined
-        ? {}
-        : { vowelLipsyncState: input.vowelLipsyncState })
+      vowelLipsyncState
     });
 
     automaticallyCleared = false;
@@ -182,6 +184,7 @@ export function registerModelMappingBridgeHandlers(
 
   function clearLiveParameterFrame(): void {
     previous = undefined;
+    vowelLipsyncState.reset();
     ++frameRequest;
     automaticallyCleared = false;
     input.liveParameters.clear();
@@ -310,7 +313,7 @@ export function registerModelMappingBridgeHandlers(
         }
 
         input.mappingState.setVowelLipsyncEnabled(command.enabled);
-        input.vowelLipsyncState?.reset();
+        vowelLipsyncState.reset();
         profileSaveController?.scheduleSave();
       } catch (error) {
         return publishActionResult("validation-error", toErrorMessage(error));

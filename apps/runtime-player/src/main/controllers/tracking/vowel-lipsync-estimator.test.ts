@@ -1,18 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import type { TrackingFrame } from "../../../preload/input-tracking-frame-contract";
 import {
-  computeVowelBlend,
-  computeVowelBlendTemperature,
-  defaultVowelReferenceVectors,
+  defaultVowelReferenceVectors as references,
   extractVowelFeatureVector,
   RuntimePlayerVowelLipsyncState,
-  vowelBlendTemperatureFactor,
   vowelLabels,
-  type VowelEstimate,
-  type VowelFeatureVector,
-  type VowelLabel,
-  type VowelReferenceVectors
+  type VowelFeatureVector
 } from "./vowel-lipsync-estimator";
 // Primary capture (2026-07-06). resolveJsonModule is enabled in tsconfig; the
 // per-label blendshape means are the fixtures for the capture-replay test.
@@ -41,274 +34,118 @@ function meanBlendshapes(label: string): Readonly<Record<string, number>> {
   return blendshapes;
 }
 
-function frameFromBlendshapes(
-  blendshapes: Readonly<Record<string, number>>
-): TrackingFrame {
-  return {
-    source: "ifacialmocap",
-    timestampMs: 0,
-    transport: "udp",
-    blendshapes,
-    head: {}
-  };
-}
+const firstMs = 1000 / 60;
+const rise = (ms: number) => 1 - Math.exp(-ms / 33);
+const rest = { a: 0, i: 0, u: 0, e: 0, o: 0 };
 
-function estimateVowel(
-  blendshapes: Readonly<Record<string, number>>,
-  strengthByVowel?: Readonly<Record<VowelLabel, number>>
-): VowelEstimate {
+function stream() {
   const state = new RuntimePlayerVowelLipsyncState();
-  return state.estimate({
-    features: extractVowelFeatureVector(frameFromBlendshapes(blendshapes)),
-    references: defaultVowelReferenceVectors,
-    ...(strengthByVowel === undefined ? {} : { strengthByVowel })
-  });
+  const read = (timestampMs: number, features: VowelFeatureVector, tracked = true) =>
+    state.estimate({ features, references, timestampMs, tracked });
+  return { state, read };
 }
 
-/** Argmax of the normalized blend, or null when gated (s = 0). */
-function dominantVowel(estimate: VowelEstimate): VowelLabel | null {
-  if (estimate.s === 0) {
-    return null;
-  }
-
-  let best: VowelLabel = "a";
-  let bestWeight = Number.NEGATIVE_INFINITY;
-  for (const label of vowelLabels) {
-    if (estimate.weightByVowel[label] > bestWeight) {
-      bestWeight = estimate.weightByVowel[label];
-      best = label;
-    }
-  }
-
-  return best;
-}
-
-function sumWeights(estimate: VowelEstimate): number {
-  return vowelLabels.reduce(
-    (total, label) => total + estimate.weightByVowel[label],
-    0
-  );
-}
-
-/** Component-wise average of two reference vowels → a midpoint feature vector. */
-function midpointFeatures(
-  references: VowelReferenceVectors,
-  v1: VowelLabel,
-  v2: VowelLabel
-): VowelFeatureVector {
-  const a = references[v1];
-  const b = references[v2];
-  return {
-    jawOpen: (a.jawOpen + b.jawOpen) / 2,
-    mouthFunnel: (a.mouthFunnel + b.mouthFunnel) / 2,
-    mouthPucker: (a.mouthPucker + b.mouthPucker) / 2,
-    mouthClose: (a.mouthClose + b.mouthClose) / 2,
-    mouthSmile: (a.mouthSmile + b.mouthSmile) / 2,
-    mouthStretch: (a.mouthStretch + b.mouthStretch) / 2,
-    mouthLowerDown: (a.mouthLowerDown + b.mouthLowerDown) / 2,
-    mouthUpperUp: (a.mouthUpperUp + b.mouthUpperUp) / 2
-  };
-}
-
-describe("vowel lipsync estimator (shape blend)", () => {
-  it("makes each captured vowel mean its own dominant weight and gates neutral", () => {
-    expect(dominantVowel(estimateVowel(meanBlendshapes("neutral")))).toBeNull();
+describe("tracking vowel response", () => {
+  it("keeps the captured neutral closed and resolves every captured vowel", () => {
+    const features = (label: string) =>
+      extractVowelFeatureVector({ blendshapes: meanBlendshapes(label) });
+    expect(stream().read(0, features("neutral"))).toEqual({ mouthOpen: 0, vowels: rest });
     for (const label of vowelLabels) {
-      expect(dominantVowel(estimateVowel(meanBlendshapes(label)))).toBe(label);
+      const { read } = stream();
+      for (let t = 0; t < 200; t += 20) read(t, features(label));
+      const { mouthOpen, vowels } = read(200, features(label));
+      expect(mouthOpen).toBeGreaterThan(0.99);
+      expect(vowels[label]).toBeGreaterThan(0.5);
+      expect(Object.values(vowels).reduce((a, b) => a + b)).toBeCloseTo(mouthOpen, 12);
     }
   });
 
-  it("normalizes the blend to sum ~1 with a dominant self-weight at each vowel", () => {
-    for (const label of vowelLabels) {
-      const estimate = estimateVowel(meanBlendshapes(label));
-      expect(sumWeights(estimate)).toBeCloseTo(1, 6);
-      // Self vowel is clearly dominant at its own reference point.
-      expect(estimate.weightByVowel[label]).toBeGreaterThan(0.5);
-      for (const other of vowelLabels) {
-        if (other !== label) {
-          expect(estimate.weightByVowel[label]).toBeGreaterThan(
-            estimate.weightByVowel[other]
-          );
-        }
-      }
-      // s ≈ 1 at a reference point (winnerDistance ≈ 0).
-      expect(estimate.s).toBeGreaterThan(0.9);
-    }
-  });
-
-  it("distributes a midpoint input across 2-3 vowels summing to ~1 (え混入許容)", () => {
-    const state = new RuntimePlayerVowelLipsyncState();
-    const estimate = state.estimate({
-      features: midpointFeatures(defaultVowelReferenceVectors, "a", "i"),
-      references: defaultVowelReferenceVectors
+  it("preserves vowel ratios when calibration spacing scales uniformly", () => {
+    const scaled = Object.fromEntries(Object.entries(references).map(([label, pose]) =>
+      [label, Object.fromEntries(Object.entries(pose).map(([key, value]) => [key, value * 2]))]
+    )) as unknown as typeof references;
+    const original = stream().read(0, references.u);
+    const result = stream().state.estimate({
+      timestampMs: 0, tracked: true, features: scaled.u, references: scaled
     });
-
-    expect(sumWeights(estimate)).toBeCloseTo(1, 6);
-    // Both endpoints carry meaningful mass at their midpoint.
-    expect(estimate.weightByVowel.a).toBeGreaterThan(0.1);
-    expect(estimate.weightByVowel.i).toBeGreaterThan(0.1);
-    // A benign spread concentrated on 2-3 vowels (design §6: at the a↔i midpoint
-    // "え" carries the most mass with "お" a small benign tail ≈ 0.11; the
-    // meaningful (> 0.15) share is 2-3 vowels).
-    const active = vowelLabels.filter(
-      (label) => estimate.weightByVowel[label] > 0.15
-    );
-    expect(active.length).toBeGreaterThanOrEqual(2);
-    expect(active.length).toBeLessThanOrEqual(3);
-    // The box stays open through the transition (s does not collapse).
-    expect(estimate.s).toBeGreaterThan(0.5);
+    expect(result.vowels.u).toBeCloseTo(original.vowels.u, 12);
   });
 
-  it("gates all vowels to zero (s = 0) at the neutral rest pose", () => {
-    const estimate = estimateVowel(meanBlendshapes("neutral"));
-    expect(estimate.s).toBe(0);
-    for (const label of vowelLabels) {
-      expect(estimate.weightByVowel[label]).toBe(0);
+  it("smooths the old hard threshold across 0.09 to 0.21", () => {
+    for (const [activity, gate] of [[0.09, 0], [0.12, 0.15625], [0.15, 0.5], [0.21, 1]] as const) {
+      const features = { ...references.neutral, jawOpen: references.neutral.jawOpen + activity };
+      const { mouthOpen } = stream().state.estimate({
+        timestampMs: 0, tracked: true, features, references: { ...references, i: features }
+      });
+      expect(mouthOpen).toBeCloseTo(rise(firstMs) * gate, 12);
     }
   });
 
-  it("applies per-vowel strength as a pre-normalization bias (once, sum ~1)", () => {
-    const baseline = estimateVowel(meanBlendshapes("a"));
-    // Raising "i" strength lifts its relative share while the blend stays normalized.
-    const iBoosted = estimateVowel(meanBlendshapes("a"), {
-      a: 1,
-      i: 4,
-      u: 1,
-      e: 1,
-      o: 1
-    });
-    expect(iBoosted.weightByVowel.i).toBeGreaterThan(baseline.weightByVowel.i);
-    expect(sumWeights(iBoosted)).toBeCloseTo(1, 6);
-    // s is strength-independent (uses raw argmax distance, not the biased blend).
-    expect(iBoosted.s).toBeCloseTo(baseline.s, 6);
+  it("keeps a pure vowel distinct when the other four references coincide", () => {
+    const { a, neutral } = references;
+    const input = { timestampMs: 0, tracked: true, features: a,
+      references: { neutral, a, i: neutral, u: neutral, e: neutral, o: neutral } };
+    const result = stream().state.estimate(input);
+    expect(result.vowels).toEqual({ ...rest, a: rise(firstMs) });
   });
 
-  it("drops a vowel from the blend when its strength is 0 (sum stays ~1)", () => {
-    const estimate = estimateVowel(meanBlendshapes("i"), {
-      a: 1,
-      i: 1,
-      u: 1,
-      e: 0,
-      o: 1
-    });
-    expect(estimate.weightByVowel.e).toBe(0);
-    expect(sumWeights(estimate)).toBeCloseTo(1, 6);
+  it("filters biased poses once per observation and preserves opening at zero gains", () => {
+    const input = { timestampMs: 5, tracked: true, references, features: references.a };
+    const baseline = stream().state.estimate(input);
+    const state = stream().state;
+    const boosted = state.estimate({ ...input, strengthByVowel: { ...rest, a: 2, i: 1 } });
+    expect(boosted.vowels.a / boosted.vowels.i).toBeCloseTo(2 * baseline.vowels.a / baseline.vowels.i, 12);
+    expect(state.estimate(input)).toEqual(boosted);
+    expect(stream().state.estimate({ ...input, strengthByVowel: rest }))
+      .toEqual({ mouthOpen: baseline.mouthOpen, vowels: rest });
   });
 
-  it("collapses to a single winner as τ → 0 (Wave22 backward compat)", () => {
-    const distances: Record<VowelLabel, number> = {
-      a: 0.0,
-      i: 0.3,
-      u: 0.5,
-      e: 0.2,
-      o: 0.4
-    };
-    const uniform: Record<VowelLabel, number> = {
-      a: 1,
-      i: 1,
-      u: 1,
-      e: 1,
-      o: 1
-    };
-    const blend = computeVowelBlend(distances, uniform, 1e-4);
-    expect(blend.a).toBeCloseTo(1, 6);
-    for (const label of ["i", "u", "e", "o"] as const) {
-      expect(blend[label]).toBeCloseTo(0, 6);
+  it("integrates elapsed observation time and ignores duplicate or older observations", () => {
+    const { read } = stream();
+    const first = read(100, references.a);
+    expect(first.mouthOpen).toBeCloseTo(rise(firstMs), 12);
+    expect(read(100, references.i)).toEqual(first);
+    expect(read(90, references.i)).toEqual(first);
+    for (const t of [100.5, 116, 144, 149, 181]) {
+      expect(read(t, references.a).mouthOpen).toBeCloseTo(rise(firstMs + t - 100), 12);
     }
+    const closing = read(214, references.neutral);
+    expect(closing.mouthOpen).toBeCloseTo(rise(firstMs + 81) / Math.E, 12);
   });
 
-  it("derives τ = k × median inter-vowel distance from the references", () => {
-    const deltas = vowelLabels.map((label) => ({
-      jawOpen:
-        defaultVowelReferenceVectors[label].jawOpen -
-        defaultVowelReferenceVectors.neutral.jawOpen,
-      mouthFunnel:
-        defaultVowelReferenceVectors[label].mouthFunnel -
-        defaultVowelReferenceVectors.neutral.mouthFunnel,
-      mouthPucker:
-        defaultVowelReferenceVectors[label].mouthPucker -
-        defaultVowelReferenceVectors.neutral.mouthPucker,
-      mouthClose:
-        defaultVowelReferenceVectors[label].mouthClose -
-        defaultVowelReferenceVectors.neutral.mouthClose,
-      mouthSmile:
-        defaultVowelReferenceVectors[label].mouthSmile -
-        defaultVowelReferenceVectors.neutral.mouthSmile,
-      mouthStretch:
-        defaultVowelReferenceVectors[label].mouthStretch -
-        defaultVowelReferenceVectors.neutral.mouthStretch,
-      mouthLowerDown:
-        defaultVowelReferenceVectors[label].mouthLowerDown -
-        defaultVowelReferenceVectors.neutral.mouthLowerDown,
-      mouthUpperUp:
-        defaultVowelReferenceVectors[label].mouthUpperUp -
-        defaultVowelReferenceVectors.neutral.mouthUpperUp
-    }));
-    const featureKeys: readonly (keyof VowelFeatureVector)[] = [
-      "jawOpen",
-      "mouthFunnel",
-      "mouthPucker",
-      "mouthClose",
-      "mouthSmile",
-      "mouthStretch",
-      "mouthLowerDown",
-      "mouthUpperUp"
-    ];
-    const distances: number[] = [];
-    for (let i = 0; i < deltas.length; i += 1) {
-      for (let j = i + 1; j < deltas.length; j += 1) {
-        const di = deltas[i]!;
-        const dj = deltas[j]!;
-        let sum = 0;
-        for (const key of featureKeys) {
-          const diff = di[key] - dj[key];
-          sum += diff * diff;
-        }
-        distances.push(Math.sqrt(sum));
-      }
-    }
-    distances.sort((a, b) => a - b);
-    const median = (distances[4]! + distances[5]!) / 2;
-
-    const tau = computeVowelBlendTemperature(defaultVowelReferenceVectors);
-    expect(tau).toBeCloseTo(vowelBlendTemperatureFactor * median, 9);
-    // Sanity: measured τ sits in the design's 0.13–0.18 band (§6).
-    expect(tau).toBeGreaterThan(0.12);
-    expect(tau).toBeLessThan(0.18);
+  it("holds for 80ms, releases stale samples and gradually recovers after tracking loss", () => {
+    const { read } = stream();
+    const first = read(0, references.a);
+    expect(read(30, references.i, false)).toEqual(first);
+    expect(read(80, references.i, false)).toEqual(first);
+    const released = read(220, references.i, false);
+    expect(released.mouthOpen).toBeCloseTo(first.mouthOpen / Math.E, 12);
+    const recovery = read(240, references.i);
+    const rate = 1 - Math.exp(-20 / (33 + 50));
+    expect(recovery.mouthOpen).toBeCloseTo(released.mouthOpen + rate * (1 - released.mouthOpen), 12);
+    expect(read(340, references.neutral).mouthOpen).toBeCloseTo(recovery.mouthOpen * Math.exp(-100 / 33), 12);
   });
 
-  it("re-derives τ after reset() and keeps estimating", () => {
-    const state = new RuntimePlayerVowelLipsyncState();
-    const before = state.estimate({
-      features: extractVowelFeatureVector(
-        frameFromBlendshapes(meanBlendshapes("a"))
-      ),
-      references: defaultVowelReferenceVectors
-    });
+  it("accounts for radio silence on receipt without applying the entire gap to a new vowel", () => {
+    const { read, state } = stream();
+    const first = read(0, references.a);
+    const resumed = read(5000, references.i);
+    const step = 1 - Math.exp(-firstMs / (33 + 0.5 * (120 - firstMs)));
+    expect(resumed.mouthOpen).toBeCloseTo(step, 12);
+    expect(resumed.vowels.i).toBeGreaterThan(resumed.vowels.a);
     state.reset();
-    const after = state.estimate({
-      features: extractVowelFeatureVector(
-        frameFromBlendshapes(meanBlendshapes("a"))
-      ),
-      references: defaultVowelReferenceVectors
-    });
-
-    expect(after.s).toBeCloseTo(before.s, 9);
-    expect(after.weightByVowel.a).toBeCloseTo(before.weightByVowel.a, 9);
+    expect(read(0, references.a)).toEqual(first);
   });
 
-  it("extracts symmetric features by averaging left/right blendshapes", () => {
-    const features: VowelFeatureVector = extractVowelFeatureVector(
-      frameFromBlendshapes({
-        jawOpen: 0.5,
-        mouthSmile_L: 0.2,
-        mouthSmile_R: 0.4
-      })
-    );
-
+  it("averages both sides and uses the available side for partial tracking", () => {
+    const features = extractVowelFeatureVector({
+      blendshapes: { jawOpen: 0.5, mouthSmile_L: 0.2, mouthSmile_R: 0.4,
+        mouthUpperUp_L: 0.8, mouthLowerDown_R: NaN }
+    });
     expect(features.jawOpen).toBe(0.5);
-    expect(features.mouthSmile).toBeCloseTo(0.3, 6);
-    // Missing blendshapes read as 0.
+    expect(features.mouthSmile).toBeCloseTo(0.3);
+    expect(features.mouthUpperUp).toBe(0.8);
+    expect(features.mouthLowerDown).toBe(0);
     expect(features.mouthFunnel).toBe(0);
   });
 });

@@ -8,6 +8,55 @@ import { createTemporaryDefaultInputProfile } from "./input-profile-defaults";
 import { InputProfileStore } from "./input-profile-store";
 
 describe("InputProfileStore", () => {
+  it("archives old captures per profile, prefers recalibration and allows restoring the archive", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "vowel-migration-"));
+    const profileFilePath = path.join(root, "profiles.json");
+    const open = () => new InputProfileStore({ profileFilePath });
+    const profile = createTemporaryDefaultInputProfile();
+    const captures = (jawOpen: number) => ({
+      samples: {
+        neutral: { jawOpen: 0 }, a: { jawOpen, eyeBlink_L: .01 }, i: { jawOpen: .2 },
+        u: { jawOpen: .13 }, e: { jawOpen: .31 }, o: { jawOpen: .25 }
+      },
+      capturedAtIso: "2026-07-06T00:00:00.000Z", windowFrameCount: 8, windowDurationMs: 120
+    });
+    const profiles = ["desk", "other"].map((profileId, i) => ({
+      ...profile, profileId, calibration: { ...profile.calibration, vowels: captures(i ? .7 : .8) }
+    }));
+    const original = JSON.stringify({
+      schemaVersion: "runtime-player-input-profiles-v1", activeProfileId: "desk", profiles
+    });
+    await writeFile(profileFilePath, original);
+    const store = open();
+    const loaded = await store.getSnapshot();
+    expect(loaded.document.profiles[0]?.calibration).toEqual({
+      ...profile.calibration, legacyVowels: captures(.8)
+    });
+    expect(await readFile(profileFilePath, "utf8")).toBe(original);
+    await store.setActiveProfileId("other");
+    const restarted = open();
+    expect((await restarted.getSnapshot()).document.profiles[1]?.calibration)
+      .toEqual({ ...profile.calibration, legacyVowels: captures(.7) });
+    await restarted.saveProfile({
+      ...profile, profileId: "desk", calibration: { ...profile.calibration, vowels: captures(.55) }
+    });
+    const after = (await open().getSnapshot()).document;
+    expect(after.activeProfileId).toBe("desk");
+    const desk = after.profiles.find(item => item.profileId === "desk")!;
+    expect(desk.calibration).toEqual({
+      ...profile.calibration, legacyVowels: captures(.8), vowels: captures(.55), vowelReferenceVersion: 2
+    });
+    // Manual restore on a copy: keep the archive, copy it into vowels and set version 2.
+    const restored = {
+      ...desk, calibration: { ...desk.calibration, vowels: desk.calibration.legacyVowels, vowelReferenceVersion: 2 }
+    };
+    await writeFile(profileFilePath, JSON.stringify({ ...after, profiles: [after.profiles[0], restored] }));
+    const reloaded = (await open().getSnapshot()).document.profiles;
+    expect(reloaded[1]?.calibration.vowels).toEqual(captures(.8));
+    expect(reloaded[0]?.calibration.vowels).toBeUndefined();
+    expect(reloaded[0]?.calibration.legacyVowels).toEqual(captures(.7));
+  });
+
   it.each([false, true])("protects original bytes until a clean reload (partial=%s)", async partial => {
     const root = await mkdtemp(path.join(os.tmpdir(), "tracking-profile-recovery-"));
     const profileFilePath = path.join(root, "profiles.json");

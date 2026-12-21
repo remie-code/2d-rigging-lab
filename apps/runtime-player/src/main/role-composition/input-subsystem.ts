@@ -157,6 +157,10 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
       getMotionMirror: preferences.getMotionMirror,
       userDataPath: deps.userDataPath,
       getProfile: () => inputProfileBridge.getStatus(),
+      // Selection and the active profile must come from the same store snapshot.
+      // No calibration data needs to travel through the renderer.
+      getProfileEyes: id => inputProfileBridge.store.getCachedSnapshot()?.document.profiles
+        .find(profile => profile.profileId === id)?.calibration.eyes,
       publish: () => inputProfileBridge.publishStatus()
     });
 

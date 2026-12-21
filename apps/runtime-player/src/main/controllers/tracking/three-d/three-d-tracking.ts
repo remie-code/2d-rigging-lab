@@ -1,4 +1,5 @@
 import type { ThreeDInputSample, ThreeDRuntime } from "../../../stage/three-d/three-d-runtime";
+import type { InputProfileCalibration } from "../input-profiles/input-profile-document";
 import { CalibrationStore } from "./calibration-store";
 import { FrontCalibration, zeroPose } from "./front-calibration";
 import { parseObservation, type Observation, type Pose } from "./observation";
@@ -17,6 +18,16 @@ type Attempt = {
 const prompt = "3Dの正面合わせを行ってください。";
 const readError = "3Dの正面設定を読み込めません。保存ファイルを確認してください。";
 
+function blinkCalibration(eyes?: InputProfileCalibration["eyes"]) {
+  // Same side and minimum measurable span as 2D readRangeActivation. Keep
+  // the opposite side usable if one eye never moved during calibration.
+  const range = (min = 0, max = 1) =>
+    min >= 0 && max <= 1 && max - min >= 0.0001 ? [min, max] as const : [0, 1] as const;
+  const [leftMin, leftMax] = range(eyes?.blinkLeftMin, eyes?.blinkLeftMax);
+  const [rightMin, rightMax] = range(eyes?.blinkRightMin, eyes?.blinkRightMax);
+  return { leftMin, leftMax, rightMin, rightMax };
+}
+
 /** One per tracking host. Transport lifetime and UDP lifetime are independent. */
 export class ThreeDTracking {
   private readonly userDataPath: string;
@@ -25,6 +36,7 @@ export class ThreeDTracking {
   private binding: { runtime: Destination } | null = null;
   private sampleSeq = 0;
   private lastReceived: ThreeDInputSample | null = null;
+  private blink = blinkCalibration();
   private calibration: ThreeDInputSample["calibration"] = { ...zeroPose(), revision: 0, valid: false };
   private attempt: Attempt | null = null;
   private profileId: string | null = null;
@@ -58,7 +70,8 @@ export class ThreeDTracking {
     };
   }
 
-  async setProfile(profileId: string | null): Promise<void> {
+  async setProfile(profileId: string | null, eyes?: InputProfileCalibration["eyes"]): Promise<void> {
+    this.blink = blinkCalibration(eyes);
     if (profileId === this.profileId) {
       await this.loading;
       return;
@@ -135,6 +148,7 @@ export class ThreeDTracking {
     if (!this.binding) return;
     this.lastReceived = {
       ...sample, observedMs, sampleSeq: ++this.sampleSeq, calibration: this.calibration,
+      blinkCalibration: this.blink,
       motionMirror: this.getMotionMirror()
     };
     try {

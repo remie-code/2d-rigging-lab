@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using RiggingLab.Stage3D.Format;
+using RiggingLab.Stage3D.Input;
 
 namespace RiggingLab.Stage3D.Motion
 {
@@ -33,6 +34,17 @@ namespace RiggingLab.Stage3D.Motion
         static float Rate(float dt, float tau) => 1 - (float)Math.Exp(-dt / tau);
         static float Read(IReadOnlyDictionary<string, float> values, string key) =>
             values.TryGetValue(key, out float value) ? value : 0;
+
+        float Closure(float value, float min, float max)
+        {
+            float normalized = Math.Max(0, Math.Min(1, (value - min) / (max - min)));
+            // Boost subtle narrowing before the model gain. The boost and its slope
+            // vanish at 40% closure, keeping deliberate blinks on the original curve.
+            const float weakGain = 2.5f / 1.15f;
+            float remaining = Math.Max(0, 1 - normalized / .40f);
+            float shaped = normalized * (1 + weakGain * remaining * remaining);
+            return Math.Min(1, shaped * profile.blinkSensitivity);
+        }
 
         float Distance(int row, bool ignoreSmile = false)
         {
@@ -81,7 +93,8 @@ namespace RiggingLab.Stage3D.Motion
         }
 
         // Pitch/yaw inputs are mean binocular offsets from calibration, in degrees.
-        internal void Advance(bool tracked, float dt, float pitch, float yaw, IReadOnlyDictionary<string, float> weights)
+        internal void Advance(bool tracked, float dt, float pitch, float yaw,
+            IReadOnlyDictionary<string, float> weights, StageBlinkCalibration eyes)
         {
             if (dt <= 0) return;
             float smile = 0, blink = 0;
@@ -95,8 +108,10 @@ namespace RiggingLab.Stage3D.Motion
                 lipRate = Rate(dt, profile.lipTauSec + .5f * recovery);
                 float corners = .5f * (Read(weights, "mouthSmile_L") + Read(weights, "mouthSmile_R"));
                 smile = Ease(corners, profile.smileRange);
-                float closing = .5f * (Read(weights, "eyeBlink_L") + Read(weights, "eyeBlink_R"));
-                blink = Ease(closing, profile.blinkRange) * (1 - smile);
+                // Saturate each eye before coupling the lids. A wink can close them only halfway.
+                float left = Closure(Read(weights, "eyeBlink_L"), eyes.LeftMin, eyes.LeftMax);
+                float right = Closure(Read(weights, "eyeBlink_R"), eyes.RightMin, eyes.RightMax);
+                blink = .5f * (left + right) * (1 - smile);
                 lidRate = Rate(dt, (blink > Blink ? profile.closeTauSec : profile.openTauSec) + .5f * recovery);
                 // Keep both lids on one convex blend even during a blink mid-laugh.
                 if (smile > 0 || EyeSmile > profile.smileRelease) lidRate = lipRate;

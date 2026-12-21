@@ -76,6 +76,7 @@ namespace RiggingLab.Stage3D.Motion
             var b = avatar.Bindings;
             var zero = Vector3.zero;
             var calibration = new StageInputCalibration(1, true, zero, zero, zero, zero);
+            float fullBlink = 100 * Mathf.Clamp01(avatar.Model.motion.face.blinkSensitivity);
             float Weight(string role) => b.ShapeRenderers[role].GetBlendShapeWeight(b.Shapes[role]);
             var dir = Path.Combine(root, "tracking");
             Directory.CreateDirectory(Path.Combine(dir, "frames"));
@@ -103,7 +104,7 @@ namespace RiggingLab.Stage3D.Motion
                 motion.Tick(new StageInputFrame(StageInputState.Tracking, true, 0, sample), 1f/60);
                 foreach (var vowel in "AIUEO")
                     if (Weight("Ink_"+vowel) != Weight("Mouth_"+vowel)) throw new Exception("Outline mismatch");
-                if (i == 39 && Weight("Blink") < 90 ||
+                if (i == 39 && (Weight("Blink") < .9f * fullBlink || Weight("Blink") > fullBlink + .001f) ||
                     i == 84 && (Weight("EyeSmile") < 90 || Weight("MouthSmile") < 90) ||
                     i == 129 && Weight("GazeRight") < 10 ||
                     i == 174 && (Weight("GazeLeft") < 10 || Weight("GazeRight") > .1f))

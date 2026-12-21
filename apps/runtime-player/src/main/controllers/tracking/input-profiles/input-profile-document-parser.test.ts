@@ -148,14 +148,15 @@ describe("parseInputProfileDocument", () => {
     });
   });
 
-  it("loads a profile with vowel calibration and preserves it verbatim", () => {
+  it("loads a current vowel calibration and preserves it verbatim", () => {
     const vowels = createVowelCalibration();
     const profile = {
       ...createTemporaryDefaultInputProfile("2026-06-22T00:00:00.000Z"),
       calibration: {
         ...createTemporaryDefaultInputProfile("2026-06-22T00:00:00.000Z")
           .calibration,
-        vowels
+        vowels,
+        vowelReferenceVersion: 2
       }
     };
     const result = parseInputProfileDocument({

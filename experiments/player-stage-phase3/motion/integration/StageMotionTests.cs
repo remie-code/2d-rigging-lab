@@ -42,14 +42,88 @@ public static class StageMotionTests
         foreach (var name in new[] { "EyeSmile", "Mouth_A", "Mouth_I", "Blink", "Mouth_U", "Mouth_E", "Mouth_O" })
         {
             rig.Shapes.Add(name, index);
+            rig.ShapeRenderers.Add(name, skin);
             skin.SetBlendShapeWeight(index++, 3);
         }
         return rig;
     }
 
+    static void CalibratedEyes(StageMotionProfile profile)
+    {
+        var rig = Bind();
+        var m = new StageMotion(new Transform(), rig, profile);
+        var eyes = new StageBlinkCalibration(.1, .5, .2, .8);
+        var center = new StageInputCalibration(1, true, Front, Position, Eye, Eye);
+        var gaze = new Vector3(Eye.x + 9, Eye.y + 14, 0);
+        float Weight(string role) => rig.Renderers["Portrait"].GetBlendShapeWeight(rig.Shapes[role]) / 100;
+        void Tick(float left, float right, float smile = 0, bool mirror = false, float dt = Step)
+        {
+            var w = new Dictionary<string, float> {
+                ["eyeBlink_L"] = left, ["eyeBlink_R"] = right,
+                ["mouthSmile_L"] = smile, ["mouthSmile_R"] = smile
+            };
+            var sample = new StageInputSample(1, 0, true, Front, Position, gaze, gaze, w, center, mirror, eyes);
+            m.Tick(Fresh(sample), dt);
+            Check(Weight("Blink") + Weight("EyeSmile") <= 1.000001f, "Lids exceeded shape budget");
+        }
+        void Hold(float left, float right, float expected, float smile = 0, bool mirror = false)
+        {
+            for (int i = 0; i < 60; ++i) Tick(left, right, smile, mirror);
+            Check(Math.Abs(Weight("Blink") - expected) < .00001, $"Closure for {left}/{right}: {Weight("Blink")}");
+        }
+
+        Hold(.05f, .1f, 0);
+        Hold(.26f, .44f, .46f); // No boost at 40%.
+        Hold(.14f, .26f, .255625f); // 10% calibrated closure, both eyes.
+        Check(Math.Abs(Field(m.Face.CsvRow, 1) - 9 * Math.Tanh(1)) < .0001, "Weak closure hid gaze");
+        Hold(.9f, .1f, .5f);
+        Hold(.9f, .1f, .5f, mirror: true);
+        Check(Field(m.Face.CsvRow, 1) < 0, "Mirrored gaze did not turn");
+        Hold(.05f, .9f, .5f);
+        Hold(.3f, .35f, .4751953125f); // L = .5, R = .25 before gain
+        var calibrated = eyes;
+        eyes = StageBlinkCalibration.Default;
+        Hold(.3f, .35f, .4040234375f); // The current sample can change eye calibration without recentering the head.
+        eyes = calibrated;
+        Hold(.9f, .9f, 1);
+        Check(Field(m.Face.CsvRow, 0) == 0 && Field(m.Face.CsvRow, 1) == 0, "Closed eyes retained gaze");
+        Tick(0, 0, dt: .011f);
+        double opening = Math.Exp(-.011 / .026);
+        Check(Math.Abs(Weight("Blink") - opening) < .00001, "Opening rate");
+        Tick(.9f, .9f, dt: .019f);
+        Check(Math.Abs(Weight("Blink") - (1 - (1 - opening) * Math.Exp(-.019 / .014))) < .00001, "Closing rate");
+        Hold(.9f, .9f, .5f, smile: .325f);
+        Check(Math.Abs(Weight("EyeSmile") - .5f) < .00001, "Smile did not share closure");
+        Hold(.9f, .9f, 0, smile: .7f);
+        Check(Weight("EyeSmile") > .9999f, "Full smile");
+
+        Hold(.3f, .35f, .4751953125f);
+        m.Tick(new StageInputFrame(StageInputState.Stale, false, .08, null), .08f);
+        Check(Math.Abs(Weight("Blink") - .4751953125f) < .00001, "Calibrated hold");
+        m.Tick(new StageInputFrame(StageInputState.Disconnected, false, .5, null), .42f);
+        float released = Weight("Blink");
+        Check(Math.Abs(released - .4751953125 * Math.Exp(-3)) < .00001, "Calibrated release");
+        Tick(.3f, .35f);
+        Check(Weight("Blink") > released && Weight("Blink") < .15f, "Calibrated recovery jump");
+        Hold(.3f, .35f, .4751953125f);
+
+        profile.face.blinkSensitivity = .75f;
+        Hold(.9f, .1f, .375f);
+        Hold(.05f, .9f, .375f);
+        Hold(.9f, .9f, .75f);
+        profile.face.blinkSensitivity = 0;
+        Hold(.14f, .26f, 0);
+        Hold(.9f, .9f, 0);
+        profile.face.blinkSensitivity = 2;
+        Hold(.9f, .9f, 1);
+        profile.face.blinkSensitivity = 1.15f;
+        Console.WriteLine("PASS asymmetric calibration, sensitivity, mirror, gaze, smile, lid rates, loss and recovery");
+    }
+
     public static void Run(StageMotionProfile profile)
     {
         profile.Validate();
+        CalibratedEyes(profile);
         var rig = Bind();
         var m = new StageMotion(new Transform(), rig, profile);
         var initialHair = m.Hair;
