@@ -835,6 +835,7 @@ const MAX_PORT_REROLLS = 50;
  *   知らない**（実体は cockpit.mjs の保存の係・ライブ転写取得含め呼び出し側の責務）。フックの
  *   throw は 500 にせず握って続行する（記録失敗で操作を止めない・failure-tolerant）。未注入なら
  *   POST /api/memory-record は 503。場が開いていなければ呼ばずに 409（配信の組み直し Domain D）。記憶の ON/OFF（POST /api/memory）は撤去した（記憶の作り直し Wave 2・全部残す）。
+ * @param {(roleId: string) => {ok: boolean}} [options.onResetShortTermMemory] 確認済みの短期記憶を同期で削除する。
  * @param {() => (object | null)} [options.memoryStatus]
  *   記憶の現況（`{ lastRecordAtMs: number | null, recording: boolean }`）を返す。
  *   state snapshot の `memory` に載せる（brainStatus/audioDeviceStatus と同型）。未注入なら
@@ -1062,6 +1063,7 @@ const MAX_PORT_REROLLS = 50;
  *   startStream: (request?: object) => Promise<object>;
  *   endStream: () => Promise<object>;
  *   setMemoryOrganising: (organising: boolean) => void;
+ *   broadcastShortTermMemory: (event: import("./startup/short-term-memory.mjs").Diagnostic) => void;
  *   fireState: () => string | null;
  *   setSelfFireEnabled: (enabled: boolean) => boolean;
  *   selfFireStatus: () => { enabled: boolean } | null;
@@ -3855,7 +3857,8 @@ export function createCockpitServer(options = {}) {
       handleChatDisconnect,
       handleCompactThreshold,
       handleCodexFast,
-      handleMemoryRecord
+      handleMemoryRecord,
+      handleShortTermMemoryReset
     }
   });
 
@@ -4441,6 +4444,44 @@ export function createCockpitServer(options = {}) {
     }
     broadcastState();
     sendJson(res, 200, snapshot());
+  }
+
+  async function handleShortTermMemoryReset(req, res) {
+    const reset = options.onResetShortTermMemory;
+    if (!reset || !memoryStatusImpl) return sendJson(res, 503, { error: "短期記憶を操作できません" });
+    if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json" ||
+        (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)) {
+      return sendJson(res, 400, { error: "確認内容が正しくありません" });
+    }
+    const conflict = () => sendJson(res, 409, { error: "閉場後に対象のロールを確認し直してください" });
+    const generation = venueLifecycle.generation;
+    if (venueLifecycle.phase !== "closed") return conflict();
+    const target = () => {
+      const memory = /** @type {any} */ (memoryStatusImpl());
+      const id = memory?.shortTerm?.roleId;
+      if (memory?.recording || !isRoleId(id) || (memory.roleId != null && memory.roleId !== id)) return null;
+      if (roleStatusImpl && /** @type {any} */ (roleStatusImpl())?.id !== id) return null;
+      return id;
+    };
+    try {
+      const before = target();
+      if (before === null) return conflict();
+      const body = await readJsonBodyStrict(req);
+      if (!body.ok || !isRoleId(body.value.roleId) || body.value.confirmed !== true || Object.keys(body.value).length !== 2) {
+        return sendJson(res, 400, { error: "対象のロールとリセットの確認が必要です" });
+      }
+      // リクエストを読み終えるまでに場やロールが変わり得る。ここから削除までは待たない。
+      const id = body.value.roleId;
+      if (closed || venueLifecycle.phase !== "closed" || generation !== venueLifecycle.generation ||
+          before !== id || target() !== id) return conflict();
+      if (reset(id)?.ok === true) {
+        const memory = /** @type {any} */ (memoryStatusImpl());
+        return sendJson(res, 200, { ok: true, shortTerm: memory.shortTerm });
+      }
+    } catch {
+      // 保存先や元の例外は応答に含めない。
+    }
+    sendJson(res, 500, { error: "短期記憶をリセットできませんでした" });
   }
 
   async function handleMemoryRecord(res) {
@@ -5248,6 +5289,12 @@ export function createCockpitServer(options = {}) {
     /** 記憶の現況（memoryStatus）が変わったことを知らせる口（記録中の始まり・終わり）。SSE "state" で押す。 */
     memoryStatusChanged() {
       if (closed) return;
+      broadcastState();
+    },
+    /** 状態とログへ通知する。リセットの失敗は操作した画面が POST の結果から通知する。 */
+    broadcastShortTermMemory(event) {
+      if (closed) return;
+      if (event.phase !== "reset" || event.kind !== "failed") broadcast("diagnostic", event);
       broadcastState();
     },
     /**

@@ -13,7 +13,9 @@ export const notificationOperations = Object.freeze({
   instructionLoad: "性格の読込", instructionSave: "性格の保存", instructionReset: "性格のリセット",
   codexFast: "Fast 設定", compactThreshold: "圧縮設定", verbosity: "口数", selfFire: "自発設定",
   speakStart: "話し始め設定", commentBusy: "忙しい時のコメント", bargeIn: "かぶり設定", fire: "会話からの返事",
-  fireVision: "画面を見て返事", memoryRecord: "今日の記録"
+  fireVision: "画面を見て返事", memoryRecord: "今日の記録",
+  memoryRestore: "短期記憶の復元", memoryCheckpoint: "短期記憶の途中保存",
+  memoryFinal: "短期記憶の最終保存", memoryReset: "短期記憶のリセット"
 });
 
 const chatCauses = {
@@ -183,10 +185,15 @@ const styles = `
 .settings-notice button { flex:none; min-width:0; height:30px; padding:0 6px; font-size:13px;
   white-space:nowrap; color:#a1eee7; background:#1c3235; border:1px solid #407678; border-radius:5px }
 .settings-notice button:focus-visible { outline:2px solid #a1eee7 }
+/* 「会話」見出し横の余白。会話・操作列の大きさを変えない。 */
+.glance-main { position:relative }
+.glance-main > .settings-notices { position:absolute; top:0; left:60px; width:min(500px, 100vw - 68px) }
 `;
 
-export function SettingsNotifications({ notifications, onDetails }) {
-  const { toast } = useSettingsNotifications(notifications);
+export function SettingsNotifications({ notifications, onDetails, memoryOnly = false }) {
+  const { toast: current } = useSettingsNotifications(notifications);
+  const toast = !memoryOnly || ["memoryRestore", "memoryCheckpoint", "memoryFinal", "memoryReset"].includes(current?.operation)
+    ? current : null;
   useLayoutEffect(() => () => {
     notifications.resume("hover");
     notifications.resume("focus");

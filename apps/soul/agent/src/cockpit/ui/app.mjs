@@ -36,7 +36,7 @@
 
 import { html, render, useState, useEffect, useRef, useCallback } from "../vendor/htm.preact.standalone.mjs";
 import { TopBar, HealthLine, cockpitDocumentTitle, identityDisplayName, NEUTRAL_COCKPIT_TITLE } from "./header.mjs";
-import { createSettingsNotifications } from "./settings/notifications.mjs";
+import { createSettingsNotifications, SettingsNotifications } from "./settings/notifications.mjs";
 import { Feed } from "./feed.mjs";
 import { DrivePanel } from "./control-bar.mjs";
 import { ConversationPanel } from "./conversation.mjs";
@@ -348,7 +348,12 @@ export function App(props) {
           if (cancelled) return;
           const d = JSON.parse(ev.data);
           const nowMs = now();
-          if (name !== "chatDiagnostic" || !notifications.reportChatDiagnostic(d)) {
+          // 通知はログにも残る。リセット失敗は POST 側で通知する。
+          if (name === "diagnostic" && d?.type === "shortTermMemory" && d.kind === "failed") {
+            const operation = d.phase === "checkpoint" ? "memoryCheckpoint" :
+              d.phase === "final" ? "memoryFinal" : "memoryRestore";
+            notifications.report({ operation, atMs: nowMs });
+          } else if (name !== "chatDiagnostic" || !notifications.reportChatDiagnostic(d)) {
             setFeed((f) => feedAfterSseEvent(f, name, d, nowMs));
           }
           setGlance((g) => glanceAfterSseEvent(g, name, d, nowMs));
@@ -592,6 +597,8 @@ export function App(props) {
               fetchImpl=${props.fetchImpl}
             />`
           : html`<${CommentsPanel} rows=${commentRows} />`}
+        ${!settingsOpen && html`<${SettingsNotifications} notifications=${notifications}
+          memoryOnly=${true} onDetails=${() => setSettingsOpen(true)} />`}
       </main>
       <${BottomBar} settings=${settings} settingsOpen=${settingsOpen} onOpenSettings=${toggleSettings}
         endArmed=${endArmed} onEndStream=${endStream} speakStartFixed=${extras.speakStartFixed} />

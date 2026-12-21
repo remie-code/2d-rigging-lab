@@ -339,6 +339,8 @@ export function CockpitSettingsModal({
       return undefined;
     }
     if (!wasOpenRef.current) {
+      // 通常画面の通知も、同じ記録を選択してから設定を開く。
+      if (notifications?.getSnapshot?.().selectedId) showDetails();
       previousFocusRef.current = /** @type {HTMLElement | null} */ (doc.activeElement);
       const first = settingsModalFocusEntryTarget(Array.from(dialogRef.current.querySelectorAll("[data-cockpit-settings-focus], button, input, select, textarea")));
       if (first && typeof first.focus === "function") first.focus();
@@ -435,7 +437,7 @@ export function CockpitSettingsModal({
         conversationEditorState=${conversationEditorState} promptEditorSlot=${promptEditorSlot}
         requestEditorBack=${requestEditorBack} />
       <${OperationTab} ...${tabProps} driveSlot=${driveSlot} />
-      <${MemoryTab} ...${tabProps} />
+      <${MemoryTab} open=${open} ...${tabProps} />
       <${LogTab} ...${tabProps} open=${open} logSlot=${logSlot} onReturnFromDetails=${origin ? returnFromDetails : null} />
     </section>
     </div>

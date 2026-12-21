@@ -40,6 +40,9 @@ codex-rollouts.local.json
 # （stream-memory.md 裁定 5）。
 memories/
 
+# ロールごとの短期記憶と保存途中・失敗の印。日記の Git や Codex の履歴掃除から独立させる。
+/short-term-memory/
+
 # ── Fire latency/failure diagnostics（自動・ローカル・bounded JSONL）────────────
 fire-diagnostics/
 

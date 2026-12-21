@@ -79,6 +79,7 @@ import { fileURLToPath } from "node:url";
 import { assertSubscriptionAuthEnvOpenAI } from "./env-guard.mjs";
 import { DEFAULT_SYSTEM_PROMPT } from "./llm-session.mjs";
 import { createCodexAudioDelivery, removeTempFiles } from "./codex-audio-input.mjs";
+import { createSessionMemory } from "./codex-session-memory.mjs";
 import { omitStaleScreen } from "./vision-input.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -200,7 +201,7 @@ const TARGET_BY_PLATFORM = Object.freeze({
   "win32:arm64": ["@openai/codex-win32-arm64", "aarch64-pc-windows-msvc", "codex.exe"]
 });
 
-function resolveBundledCodexPath() {
+export function resolveBundledCodexPath() {
   const target = TARGET_BY_PLATFORM[`${process.platform}:${process.arch}`];
   if (!target) throw new Error(`codex-session: unsupported platform ${process.platform}/${process.arch}.`);
   const [packageName, triple, executable] = target;
@@ -412,7 +413,9 @@ function turnError(message) {
   return new Error(`codex-session: turn failed — ${message}`);
 }
 
-class AppServerConnection {
+class RpcRejected extends Error {}
+
+export class AppServerConnection {
   constructor(options) {
     this.spawnImpl = options.spawnImpl;
     this.command = options.command;
@@ -534,7 +537,7 @@ class AppServerConnection {
       clearTimeout(pending.timer);
       if (message.error) {
         const detail = typeof message.error.message === "string" ? message.error.message : "RPC error";
-        pending.reject(new Error(`codex-session: App Server RPC failed — ${detail}`));
+        pending.reject(new RpcRejected(`codex-session: App Server RPC failed — ${detail}`));
       } else if (Object.hasOwn(message, "result")) pending.resolve(message.result);
       else pending.reject(protocolError("response has neither result nor error"));
       return;
@@ -654,6 +657,8 @@ function turnIdFromNotification(message) {
  * @param {string} [options.homeDir]
  * @param {string} [options.ledgerPath]
  * @param {number} [options.rpcTimeoutMs]
+ * @param {import("./codex-session-memory.mjs").SessionShortTermMemory} [options.shortTermMemory] 会話する役だけに渡す。
+ * @param {number} [options.shortTermMemoryTimeoutMs=60000] 終了時の応答待ちと最終保存を合わせた上限。
  * @param {number} [options.disposeRpcTimeoutMs]
  * @param {number} [options.shutdownTimeoutMs]
  * @param {(rateLimits: any) => void} [options.onRateLimits]  App Server の `account/rateLimits/updated` 通知（使用率の
@@ -717,6 +722,13 @@ export function createCodexSession(options = {}) {
   const threadIds = [];
   /** 記録ファイルを作った（ephemeral でない）thread。dispose で記録を消し、台帳から外す。 */
   const persistedThreadIds = [];
+  const memory = options.shortTermMemory
+    ? createSessionMemory(options.shortTermMemory, path.join(homeDir, ".codex", "sessions"), ephemeral)
+    : null;
+  const finalSave = Symbol("final-save");
+  let closing = false;
+  let disposePromise = null;
+  let askDone = null;
   let disposed = false;
   let connection = null;
   let connectionGeneration = 0;
@@ -764,6 +776,7 @@ export function createCodexSession(options = {}) {
   const invalidateConnection = (error, stale = connection) => {
     if (!stale) return resetPromise;
     if (connection === stale) {
+      memory?.lost(threadId);
       connection = null;
       threadId = null;
       threadEphemeral = null;
@@ -790,6 +803,7 @@ export function createCodexSession(options = {}) {
   const failTurn = (error) => {
     const active = activeAsk;
     if (active && threadId === active.threadId) {
+      memory?.lost(threadId);
       threadId = null;
       threadEphemeral = null;
       threadHasSuccessfulTurn = false;
@@ -857,7 +871,11 @@ export function createCodexSession(options = {}) {
       return;
     }
     if (routeCompactionNotification(generation, message)) return;
-    if (QUIET_TOOL_NOTIFICATIONS.has(method) || (localTool && QUIET_LOCAL_TOOL_NOTIFICATIONS.has(method))) return;
+    if (QUIET_TOOL_NOTIFICATIONS.has(method)) {
+      if (active && active.generation === generation && active.threadId === message.params?.threadId) active.produced = true;
+      return;
+    }
+    if (localTool && QUIET_LOCAL_TOOL_NOTIFICATIONS.has(method)) return;
     // turn/start の serviceTier 等で thread の設定が変わった知らせ。魂は送った値を自分で持つので黙って受ける。
     if (method === "thread/settings/updated") return;
     const turnScoped = method === "turn/started" || method === "turn/completed" || method === "item/started" ||
@@ -884,6 +902,9 @@ export function createCodexSession(options = {}) {
       return;
     }
     try {
+      // 本文・ツール・未知の副作用が始まってからは、復元後の turn を再送しない。
+      if ((method === "item/started" || method === "item/completed") &&
+          !["userMessage", "reasoning"].includes(message.params?.item?.type)) active.produced = true;
       if (method === "item/started") {
         const item = message.params?.item;
         if (item?.type !== "agentMessage") return;
@@ -932,12 +953,19 @@ export function createCodexSession(options = {}) {
         if (!params?.error || typeof params.error.message !== "string" || typeof params.willRetry !== "boolean") {
           throw protocolError("error notification has an invalid shape");
         }
-        if (!params.willRetry) throw turnError(params.error.message);
+        if (!params.willRetry) {
+          active.rejected = true;
+          throw turnError(params.error.message);
+        }
         return;
       }
       if (method === "turn/completed") {
         const status = message.params?.turn?.status;
         if (typeof status !== "string") throw protocolError("turn/completed is missing status");
+        if (status === "failed") {
+          const items = message.params.turn.items;
+          active.rejected = items == null || (Array.isArray(items) && items.every((item) => ["userMessage", "reasoning"].includes(item?.type)));
+        }
         if (status !== "completed") throw turnError(message.params?.turn?.error?.message ?? status);
         if (active.itemOrder.length === 0) throw turnError("completed turn has no agent message");
         const completedItems = active.itemOrder.map((id) => active.items.get(id)).map((item) => {
@@ -989,6 +1017,7 @@ export function createCodexSession(options = {}) {
               params?.tool !== localTool.spec.name || params?.namespace != null) {
             return { success: false, contentItems: [{ type: "inputText", text: "Tool unavailable for this turn." }] };
           }
+          active.produced = true;
           const call = Promise.resolve().then(() => localTool.run(params.arguments));
           localToolCalls.add(call);
           try {
@@ -1130,6 +1159,11 @@ export function createCodexSession(options = {}) {
           appendLedger(ledgerPath, id);
         }
       }
+      if (memory && !await memory.start(result.thread, ready.connection.request.bind(ready.connection))) {
+        // 注入要求の失敗後には、部分的に復元された可能性のある thread を使わない。
+        if (threadId === id) threadId = null;
+        return ensureThread(ensureOptions);
+      }
       return { connection: ready.connection, threadId: id, generation: ready.generation, model: threadModel, ephemeral: threadEphemeral };
     } catch (error) { throw error; }
   };
@@ -1147,7 +1181,7 @@ export function createCodexSession(options = {}) {
     };
   };
 
-  return {
+  const session = {
     /** Start and initialize the bundled App Server (and read the MCP server list) without creating a thread or turn. */
     async initialize() {
       const ready = await ensureConnection();
@@ -1171,13 +1205,16 @@ export function createCodexSession(options = {}) {
      *   isAudioInputCurrent: turn/start の直前に呼ぶ。true 以外または例外で音声を省く。
      */
     async ask(content, askOptions = {}) {
-      if (disposed) throw new Error("codex-session already disposed.");
+      if (disposed || closing) throw new Error("codex-session already disposed.");
       if (askInProgress) throw new Error("codex-session: concurrent ask is not supported.");
       const requestedServiceTier = askOptions?.serviceTier ?? null;
       if (requestedServiceTier !== null && !SERVICE_TIERS.includes(requestedServiceTier)) {
         throw new TypeError(`codex-session: serviceTier must be one of ${SERVICE_TIERS.join(", ")}.`);
       }
       askInProgress = true;
+      /** @type {(value?: unknown) => void} */
+      let finishAsk = () => {};
+      if (memory) askDone = new Promise((resolve) => { finishAsk = resolve; });
       const onTextDelta = typeof askOptions?.onTextDelta === "function" ? askOptions.onTextDelta : null;
       const onTextDone = typeof askOptions?.onTextDone === "function" ? askOptions.onTextDone : null;
       const onTurnStarted = typeof askOptions?.onTurnStarted === "function" ? askOptions.onTurnStarted : null;
@@ -1198,80 +1235,104 @@ export function createCodexSession(options = {}) {
           if (disposed) throw new Error("codex-session disposed during compaction wait.");
         }
         askTurnActive = true;
-        const ready = await ensureThread({ prefetchServiceTiers: requestedServiceTier !== null });
-        const serviceTier = await resolveServiceTier(ready.connection, requestedServiceTier);
-        // 圧縮は済んだが（待ちきれずに turn を始めた等で）人格の指示をまだ差し込めていない thread なら、
-        // この turn の前に 1 回だけ差し込む。失敗しても ask は続ける（差し込みは保険）。
-        if (pendingPersonaThreadId !== null) {
-          const pending = pendingPersonaThreadId;
-          pendingPersonaThreadId = null;
-          if (pending === ready.threadId && threadHasSuccessfulTurn) {
-            try {
-              await ready.connection.request("thread/inject_items", { threadId: pending, items: [personaInjectItem(systemPrompt)] });
-            } catch {
-              diagnose("deferred persona injection failed");
-            }
-          }
-        }
-        if (disposed) throw new Error("codex-session disposed before turn.");
-        const prompt = threadHasSuccessfulTurn ? null : systemPrompt;
-        const preparedAudio = audioDelivery.stage(supportsDirectAudioForCodexModel(ready.model), ready.ephemeral);
-        const vision = askOptions.visionInput;
-        const includeScreen = vision?.isCurrent() !== false;
-        const currentInput = vision && !includeScreen ? omitStaleScreen(snapshotted, vision) : snapshotted;
-        const input = prompt === null ? currentInput : withSystemPrompt(currentInput, prompt);
-        input.push(...preparedAudio);
-        if (disposed) throw new Error("codex-session disposed before turn.");
-        let terminalResolve;
-        let terminalReject;
-        const terminal = new Promise((resolve, reject) => { terminalResolve = resolve; terminalReject = reject; });
-        // A disconnect or dispose can reject the turn while the start RPC is still pending.
-        terminal.catch(() => {});
-        const active = {
-          generation: ready.generation, threadId: ready.threadId, turnId: null, queued: [], items: new Map(), itemOrder: [],
-          deltaText: "", usage: null, tokenUsage: null, ttftMs: null, startedAt, onTextDelta, onTextDone, settled: false,
-          resolve: terminalResolve, reject: terminalReject
-        };
-        activeAsk = active;
-        let startResult;
-        try {
-          const starting = ready.connection.request("turn/start", {
-            threadId: ready.threadId, input, model, effort, cwd: threadCwd, approvalPolicy: "never",
-            sandboxPolicy: turnSandboxPolicy(sandbox, exclusiveWorkdir),
-            ...(serviceTier ? { serviceTier } : {})
-          });
-          try { vision?.onDispatch(includeScreen); } catch {}
-          startResult = await starting;
-        } catch (error) {
-          failTurn(error instanceof Error ? error : turnError("turn/start failed"));
-        }
-        if (!active.settled) {
-          const startedTurnId = startResult?.turn?.id;
-          if (typeof startedTurnId !== "string" || startedTurnId.length === 0) failTurn(protocolError("turn/start response is missing turn.id"));
-          else {
-            active.turnId = startedTurnId;
-            if (onTurnStarted) {
+        let reportedStart = false;
+        const sendTurn = async (retry) => {
+          const ready = await ensureThread({ prefetchServiceTiers: requestedServiceTier !== null });
+          const serviceTier = await resolveServiceTier(ready.connection, requestedServiceTier);
+          // 圧縮は済んだが（待ちきれずに turn を始めた等で）人格の指示をまだ差し込めていない thread なら、
+          // この turn の前に 1 回だけ差し込む。失敗しても ask は続ける（差し込みは保険）。
+          if (pendingPersonaThreadId !== null) {
+            const pending = pendingPersonaThreadId;
+            pendingPersonaThreadId = null;
+            if (pending === ready.threadId && threadHasSuccessfulTurn) {
               try {
-                onTurnStarted({ threadId: ready.threadId, turnId: startedTurnId, serviceTier,
-                  ...audioDelivery.report() });
-              } catch {}
-            }
-            for (const message of active.queued.splice(0)) {
-              dispatchNotification(ready.generation, message);
-              if (active.settled) break;
+                await ready.connection.request("thread/inject_items", { threadId: pending, items: [personaInjectItem(systemPrompt)] });
+              } catch {
+                diagnose("deferred persona injection failed");
+              }
             }
           }
-        }
-        const result = await terminal;
-        threadHasSuccessfulTurn = true;
-        if (result.tokenUsage && threadId === ready.threadId) lastContext = { threadId: ready.threadId, tokenUsage: result.tokenUsage };
-        return { ...result, elapsedMs: performance.now() - startedAt, serviceTier, ...audioDelivery.report() };
+          if (disposed) throw new Error("codex-session disposed before turn.");
+          const prompt = threadHasSuccessfulTurn ? null : (memory?.firstPrompt(systemPrompt) ?? systemPrompt);
+          const restoring = memory?.restoring(ready.threadId);
+          const preparedAudio = audioDelivery.stage(supportsDirectAudioForCodexModel(ready.model), ready.ephemeral);
+          const vision = askOptions.visionInput;
+          const includeScreen = vision?.isCurrent() !== false;
+          const currentInput = vision && !includeScreen ? omitStaleScreen(snapshotted, vision) : snapshotted;
+          const input = prompt === null ? [...currentInput] : withSystemPrompt(currentInput, prompt);
+          input.push(...preparedAudio);
+          if (disposed) throw new Error("codex-session disposed before turn.");
+          let terminalResolve;
+          let terminalReject;
+          const terminal = new Promise((resolve, reject) => { terminalResolve = resolve; terminalReject = reject; });
+          // A disconnect or dispose can reject the turn while the start RPC is still pending.
+          terminal.catch(() => {});
+          const active = {
+            generation: ready.generation, threadId: ready.threadId, turnId: null, queued: [], items: new Map(), itemOrder: [],
+            deltaText: "", usage: null, tokenUsage: null, ttftMs: null, startedAt, onTextDelta, onTextDone, settled: false,
+            rejected: false, produced: false,
+            resolve: terminalResolve, reject: terminalReject
+          };
+          activeAsk = active;
+          let startResult;
+          try {
+            const starting = ready.connection.request("turn/start", {
+              threadId: ready.threadId, input, model, effort, cwd: threadCwd, approvalPolicy: "never",
+              sandboxPolicy: turnSandboxPolicy(sandbox, exclusiveWorkdir),
+              ...(serviceTier ? { serviceTier } : {})
+            });
+            if (!retry) { try { vision?.onDispatch(includeScreen); } catch {} }
+            startResult = await starting;
+          } catch (error) {
+            active.rejected = error instanceof RpcRejected && active.queued.length === 0;
+            failTurn(error instanceof Error ? error : turnError("turn/start failed"));
+          }
+          if (!active.settled) {
+            const startedTurnId = startResult?.turn?.id;
+            if (typeof startedTurnId !== "string" || startedTurnId.length === 0) failTurn(protocolError("turn/start response is missing turn.id"));
+            else {
+              active.turnId = startedTurnId;
+              if (onTurnStarted && !reportedStart) {
+                reportedStart = true;
+                try {
+                  onTurnStarted({ threadId: ready.threadId, turnId: startedTurnId, serviceTier,
+                    ...audioDelivery.report() });
+                } catch {}
+              }
+              for (const message of active.queued.splice(0)) {
+                dispatchNotification(ready.generation, message);
+                if (active.settled) break;
+              }
+            }
+          }
+          let result;
+          try {
+            result = await terminal;
+          } catch (error) {
+            if (!restoring) throw error;
+            // 受理の成否が曖昧な通信断・出力開始後・音声を送った turn の再送は禁止。
+            if (!retry && !closing && active.rejected && !active.produced && !preparedAudio.length) {
+              activeAsk = null;
+              return sendTurn(true);
+            }
+            throw turnError("first turn after memory restoration failed");
+          }
+          if (threadId === ready.threadId) {
+            threadHasSuccessfulTurn = true;
+            memory?.accepted(ready.threadId, input, prompt);
+          }
+          if (result.tokenUsage && threadId === ready.threadId) lastContext = { threadId: ready.threadId, tokenUsage: result.tokenUsage };
+          return { ...result, elapsedMs: performance.now() - startedAt, serviceTier, ...audioDelivery.report() };
+        };
+        return await sendTurn(false);
       } catch (error) {
         await resetPromise;
         throw error;
       } finally {
         activeAsk = null;
         askInProgress = false;
+        finishAsk();
+        askDone = null;
         askTurnActive = false;
         audioDelivery?.cleanup();
         removeTempFiles(tempFiles);
@@ -1323,14 +1384,15 @@ export function createCodexSession(options = {}) {
      * throw しない（結果を返す）。本文は返さない（数値と理由だけ）。
      * @returns {Promise<{ compacted: boolean; reason?: string; message?: string; durationMs?: number; personaInjected?: boolean; personaDeferred?: boolean; before?: any; compactionUsage?: any }>}
      */
-    async compact() {
-      if (disposed) return { compacted: false, reason: "disposed" };
+    async compact(mode = null) {
+      if (disposed || (closing && mode !== finalSave)) return { compacted: false, reason: "disposed" };
       if (askInProgress) return { compacted: false, reason: "busy" };
       if (compactionProcess) return { compacted: false, reason: "in-progress" };
       const live = connection;
       const targetThreadId = threadId;
       if (!live || !targetThreadId || !threadHasSuccessfulTurn) return { compacted: false, reason: "no-conversation" };
       const before = readContextUsage();
+      const saving = memory?.begin(targetThreadId, mode === finalSave ? "final" : "checkpoint");
       const startedAt = performance.now();
       /** @type {(value?: unknown) => void} */
       let finishProcess = () => {};
@@ -1362,7 +1424,7 @@ export function createCodexSession(options = {}) {
         if (lastContext && lastContext.threadId === targetThreadId) lastContext = null;
         let personaInjected = false;
         let personaDeferred = false;
-        if (!disposed && connection === live && threadId === targetThreadId) {
+        if (!disposed && !closing && connection === live && threadId === targetThreadId) {
           if (askTurnActive) {
             // 待ちきれずに ask の turn が始まっている。差し込みはその次の turn の前に回す。
             pendingPersonaThreadId = targetThreadId;
@@ -1378,6 +1440,7 @@ export function createCodexSession(options = {}) {
             }
           }
         }
+        if (saving) await memory.capture(saving, current?.turnId);
         return {
           compacted: true,
           durationMs: performance.now() - startedAt,
@@ -1387,10 +1450,11 @@ export function createCodexSession(options = {}) {
           compactionUsage: current?.usage ?? null
         };
       } catch (error) {
+        if (saving) await memory.capture(saving, null);
         return {
           compacted: false,
           reason: "failed",
-          message: error instanceof Error ? error.message : String(error),
+          message: memory ? "codex-session: compaction failed" : error instanceof Error ? error.message : String(error),
           durationMs: performance.now() - startedAt,
           before
         };
@@ -1403,49 +1467,82 @@ export function createCodexSession(options = {}) {
 
     threadIds,
 
-    async dispose() {
-      if (disposed) return;
-      disposed = true;
-      const live = connection;
-      const liveThreadId = threadId;
-      const active = activeAsk;
-      if (active) rejectActive(new Error("codex-session disposed during turn."));
-      await Promise.allSettled(localToolCalls);
-      if (live && active?.turnId) {
-        try { await live.request("turn/interrupt", { threadId: active.threadId, turnId: active.turnId }, disposeRpcTimeoutMs); } catch {}
+    dispose() {
+      if (!disposePromise) {
+        closing = true;
+        disposePromise = closeSession();
       }
-      // 圧縮の最中なら畳む（待っている compact() を失敗で返す）。turn が分かっていれば止めてもらう（best effort）。
-      const pendingCompaction = compaction && !compaction.settled ? compaction : null;
-      if (pendingCompaction) {
-        settleCompaction(new Error("codex-session disposed during compaction."));
-        if (live && pendingCompaction.turnId) {
-          try { await live.request("turn/interrupt", { threadId: pendingCompaction.threadId, turnId: pendingCompaction.turnId }, disposeRpcTimeoutMs); } catch {}
-        }
-      }
-      // 使い捨ての thread は記録が無く、thread/delete は「not persisted」で失敗するので呼ばない。
-      if (live && liveThreadId && persistedThreadIds.includes(liveThreadId)) {
-        try { await live.request("thread/delete", { threadId: liveThreadId }, disposeRpcTimeoutMs); } catch {
-          // 0.144.5 may fail with the observed agent_jobs DB error. Do not mutate its DB.
-        }
-      }
-      connection = null;
-      threadId = null;
-      threadEphemeral = null;
-      let disposeError = null;
-      try {
-        if (live) await live.close(new Error("codex-session disposed."));
-        await resetPromise;
-      } catch (error) {
-        disposeError = error;
-      } finally {
-        for (const id of persistedThreadIds) {
-          deleteRolloutForThreadId(homeDir, id);
-          liveThreadIds.delete(id);
-        }
-        if (persistedThreadIds.length > 0) removeFromLedger(ledgerPath, persistedThreadIds);
-        try { rmSync(workingDirectory, { recursive: true, force: true }); } catch {}
-      }
-      if (disposeError) throw disposeError;
+      return disposePromise;
     }
   };
+
+  async function closeSession() {
+    if (memory) {
+      // 既に始まった応答・圧縮には終了の機会を与え、同じ場の新たな ask は受けない。
+      memory.prepareClose(askInProgress);
+      let timer;
+      const finish = async () => {
+        await askDone;
+        await compactionProcess;
+        if (!disposed) await memory.finalize(() => session.compact(finalSave));
+      };
+      try {
+        await Promise.race([
+          finish(),
+          new Promise((resolve) => {
+            timer = setTimeout(() => {
+              memory.timeout();
+              resolve(undefined);
+            }, options.shortTermMemoryTimeoutMs ?? 60_000);
+          })
+        ]);
+      } catch {
+        memory.timeout();
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    disposed = true;
+    const live = connection;
+    const liveThreadId = threadId;
+    const active = activeAsk;
+    if (active) rejectActive(new Error("codex-session disposed during turn."));
+    await Promise.allSettled(localToolCalls);
+    if (live && active?.turnId) {
+      try { await live.request("turn/interrupt", { threadId: active.threadId, turnId: active.turnId }, disposeRpcTimeoutMs); } catch {}
+    }
+    // 圧縮の最中なら畳む（待っている compact() を失敗で返す）。turn が分かっていれば止めてもらう（best effort）。
+    const pendingCompaction = compaction && !compaction.settled ? compaction : null;
+    if (pendingCompaction) {
+      settleCompaction(new Error("codex-session disposed during compaction."));
+      if (live && pendingCompaction.turnId) {
+        try { await live.request("turn/interrupt", { threadId: pendingCompaction.threadId, turnId: pendingCompaction.turnId }, disposeRpcTimeoutMs); } catch {}
+      }
+    }
+    // 使い捨ての thread は記録が無く、thread/delete は「not persisted」で失敗するので呼ばない。
+    if (live && liveThreadId && persistedThreadIds.includes(liveThreadId)) {
+      try { await live.request("thread/delete", { threadId: liveThreadId }, disposeRpcTimeoutMs); } catch {
+        // 0.144.5 may fail with the observed agent_jobs DB error. Do not mutate its DB.
+      }
+    }
+    connection = null;
+    threadId = null;
+    threadEphemeral = null;
+    let disposeError = null;
+    try {
+      if (live) await live.close(new Error("codex-session disposed."));
+      await resetPromise;
+    } catch (error) {
+      disposeError = error;
+    } finally {
+      for (const id of persistedThreadIds) {
+        deleteRolloutForThreadId(homeDir, id);
+        liveThreadIds.delete(id);
+      }
+      if (persistedThreadIds.length > 0) removeFromLedger(ledgerPath, persistedThreadIds);
+      try { rmSync(workingDirectory, { recursive: true, force: true }); } catch {}
+    }
+    if (disposeError) throw disposeError;
+  }
+  return session;
 }

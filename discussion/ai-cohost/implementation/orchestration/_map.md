@@ -4,6 +4,7 @@
 
 | Path | Status | Content |
 |---|---|---|
+| [ロールごとの短期記憶](cohost-short-term-memory-wave-plan.md) | 4 Wave独立合格、本人確認待ち | 配信・Discordの次の場へ引き継ぐ。[統合検証](../waves/cohost-short-term-memory/wave-4-completion.md) |
 | [会話本文と頼みごと](conversation-requests-only-wave-plan.md) | 2026-12-14 両Wave独立レビュー合格、本人確認完了 | 表情タグ・旧意図タグの撤去。進行と検証結果は計画に集約 |
 | [配信と Discord の窓音](window-audio-wave-plan.md) | 2026-12-13 両Wave独立レビュー合格 | 配信で本人確認。音声区間と応答待ち時間は別途検討 |
 | [配信と Discord の音声入力](direct-audio-wave-plan.md) | 2026-12-12 両Wave独立レビュー合格、本人了承 | 配信マイク・話者別音声を6.3 Astraへ。[統合結果](../waves/direct-audio/wave-2-completion.md) |

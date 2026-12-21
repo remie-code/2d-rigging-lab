@@ -915,6 +915,8 @@ export function createFireOrchestrator(options) {
     resources?.body && resources.player && resources.channel && resources.engine?.kind === "elevenlabs"
       ? resources.speechSentencePlayback ?? null : null;
 
+  // 設定変更前の最終保存・視覚キャプチャを待つ間に KILL → 解除されても、この発話は取り消したまま。
+  const cancellationReason = () => currentFire?.cancelled || killed ? "killed-inflight" : disposed ? "disposed" : null;
   const cancelledFire = (reason) => {
     if (reason === "killed-inflight") emit(onDiagnostic, { type: "killDiscarded" });
     trace("fire.completed", { fired: false, reason });
@@ -963,6 +965,8 @@ export function createFireOrchestrator(options) {
    * @param {import("./vision-input.mjs").VisionInputGuard} [visionInput]
    */
   const askIncrementally = async (content, resources, buffer, onWillAsk, visionInput) => {
+    const cancellation = cancellationReason();
+    if (cancellation) return { cancellation };
     // Production snapshots identify Claude explicitly. Its full-result session
     // keeps the legacy one-shot path; the Codex brains own delta delivery.
     // 2026-10-16: Claude Opus 5.5（"claude-opus-55"）も同じ llm-session（onTextDelta を受けない）なので
@@ -976,11 +980,7 @@ export function createFireOrchestrator(options) {
           { nowMs: nowImpl(), windowMs, maxChars }
         ).text }
       : null;
-    // Acquiring resources and capturing a window can both outlive this Fire.
-    if (motion) {
-      if (currentFire?.cancelled || killed) return { cancellation: "killed-inflight" };
-      if (disposed || !motion.isActive()) return { cancellation: "disposed" };
-    }
+    if (motion && !motion.isActive()) return { cancellation: "disposed" };
     const { delivery, sentenceDelivery } = progressivePlayback && progressiveEligible
       ? makeDelivery(resources, motion, motionContext)
       : { delivery: null, sentenceDelivery: null };
@@ -1670,6 +1670,8 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
     if (!alreadyAccepted) {
       try {
         resources = await acquireResources();
+        const cancellation = cancellationReason();
+        if (cancellation) return cancelledFire(cancellation);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         emit(onDiagnostic, { type: "fireError", message });
@@ -1777,6 +1779,8 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
     let resources = null;
     try {
       resources = await acquireResources();
+      const cancellation = cancellationReason();
+      if (cancellation) return cancelledFire(cancellation);
       currentFireResources = resources;
       setState("thinking");
       emit(onFire, { accepted: true, vision: true, atMs: nowImpl(), ...acceptedTags() });
@@ -1836,6 +1840,8 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
     let resources = null;
     try {
       resources = await acquireResources();
+      const cancellation = cancellationReason();
+      if (cancellation) return cancelledFire(cancellation);
       currentFireResources = resources;
       setState("thinking");
       emit(onFire, { accepted: true, vision: true, atMs: nowImpl(), ...acceptedTags() });

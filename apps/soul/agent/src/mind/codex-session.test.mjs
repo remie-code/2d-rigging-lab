@@ -8,6 +8,9 @@ import os from "node:os";
 import path from "node:path";
 import { APP_SERVER_ARGS, MCP_CONFIG_READ_FAILED_WARNING, MODEL_LIST_FAILED_WARNING, SERVICE_TIERS, createCodexSession, mcpServerDisableOverrides, serviceTiersFromModelList, sweepCodexRollouts } from "./codex-session.mjs";
 import { encodeWav } from "../voice/wav-encode.mjs";
+import { createShortTermMemoryStore } from "../memory/short-term-memory-store.mjs";
+import { conversationMemoryOptions } from "../cockpit/startup/conversation-session.mjs";
+import { createCockpitShortTermMemory } from "../cockpit/startup/short-term-memory.mjs";
 import { createVenueWindowAudio } from "../cockpit/venue/window-audio.mjs";
 import { createWindowAudioCapture } from "../window-audio/window-audio-capture.mjs";
 
@@ -2085,5 +2088,364 @@ test("codex-session: serviceTier は default / priority だけ（それ以外は
     assert.equal(ok.serviceTier, null);
     assert.equal("serviceTier" in harness.turnRequests[0].params, false);
     await session.dispose();
+  });
+});
+
+// 実際のセッション・保存層を使い、App Server とその出力だけを隔離した架空のものに置き換える。
+const memoryItem = { type: "compaction", id: "cmp_abc123", encrypted_content: "YWJjZA==" };
+const initialMemory = JSON.stringify({ version: 1, items: [memoryItem] });
+
+function memoryFixture(scratch, spec = {}, options = {}) {
+  const store = createShortTermMemoryStore({ root: path.join(scratch.homeDir, "memory") });
+  const events = [];
+  const order = [];
+  const read = () => {
+    const result = store.read("fable");
+    assert.equal(result.ok, true);
+    return result;
+  };
+  const beginSave = (trigger) => store.beginSave("fable", trigger);
+  const shortTermMemory = { read, beginSave, onEvent(event) { events.push(event); order.push(event.type); } };
+  const dir = path.join(scratch.homeDir, ".codex", "sessions", "2026", "12", "20");
+  mkdirSync(dir, { recursive: true });
+  const harness = makeSpawnHarness(() => ({
+    onThread(request, api) {
+      const id = "01900000-0000-0000-0000-" + String(harness.threadRequests.length).padStart(12, "0");
+      const file = path.join(dir, "rollout-2026-12-20T10-10-10-" + id + ".jsonl");
+      api.response(request, { thread: { id, path: file, ephemeral: !!request.params.ephemeral } });
+    },
+    onCompact(request, api) {
+      const { threadId } = request.params;
+      const file = path.join(dir, "rollout-2026-12-20T10-10-10-" + threadId + ".jsonl");
+      const turn_id = "compact-" + request.id;
+      const messages = harness.turnRequests.filter(r => r.params.threadId === threadId).map(r => ({
+        type: "message", role: "user", content: r.params.input.map(block => block.type === "text"
+          ? { type: "input_text", text: block.text } : { type: "input_image", image_url: "data:image/png;base64,AAAA" })
+      }));
+      writeFileSync(file, [
+        { type: "session_meta", payload: { id: threadId } },
+        { type: "event_msg", payload: { type: "task_started", turn_id } },
+        { type: "compacted", payload: { replacement_history: [...messages, memoryItem] } },
+        { type: "event_msg", payload: { type: "task_complete", turn_id } }
+      ].map(r => JSON.stringify(r)).join("\n") + "\n");
+      const complete = () => successfulCompaction(api, request);
+      if (spec.hold) spec.hold(complete);
+      else complete();
+    },
+    onCleanup(request, api) {
+      order.push(request.method);
+      api.response(request, {});
+    },
+    ...spec
+  }));
+  const session = createTestSession(harness, scratch, {
+    shortTermMemory, shortTermMemoryTimeoutMs: 1000, systemPrompt: "人格", ...options
+  });
+  const requests = (method) => harness.children.flatMap(child => child.messages.filter(row => row.method === method));
+  return { session, harness, store, events, read, beginSave, order, shortTermMemory, requests };
+}
+
+test("短期記憶: 1往復を削除前に一度だけ保存し、再起動後に初回の入力より先に復元する", async () => {
+  await withScratch(async scratch => {
+    const first = memoryFixture(scratch);
+    await first.session.ask([directAudioImage, { type: "text", text: "明日は山" }]);
+    const closing = first.session.dispose();
+    assert.equal(first.session.dispose(), closing);
+    await closing;
+    assert.deepEqual(first.order, ["saved", "thread/delete"]);
+    assert.equal(first.read().record.trigger, "final");
+    assert.match(first.read().record.payload, /明日は山/);
+    assert.doesNotMatch(first.read().record.payload, /人格|image/);
+    const next = memoryFixture(scratch);
+    next.shortTermMemory.notice = () => "前回の保存時点";
+    await next.session.ask("出かけよう");
+    const injected = next.requests("thread/inject_items");
+    assert.equal(injected.length, 1);
+    assert.match(JSON.stringify(injected[0].params), /明日は山/);
+    assert.equal(next.harness.turnRequests[0].params.input[0].text, "人格\n\n前回の保存時点\n\n出かけよう");
+    assert.equal(next.events[0].type, "restored");
+    await next.session.dispose();
+    assert.doesNotMatch(next.read().record.payload, /前回の保存時点/);
+    assert.doesNotMatch(JSON.stringify(next.events), /明日は山|出かけよう/);
+  });
+});
+
+test("短期記憶: 途中保存は再推論なし。追加の発言がある場合だけ最後に再圧縮", async () => {
+  for (const tail of [false, true]) await withScratch(async scratch => {
+    const f = memoryFixture(scratch);
+    await f.session.ask("山");
+    assert.equal((await f.session.compact()).compacted, true);
+    assert.equal(f.read().record.trigger, "checkpoint");
+    assert.equal(f.requests("turn/start").length, 1);
+    if (tail) await f.session.ask("湖に変更");
+    await f.session.dispose();
+    assert.equal(f.requests("thread/compact/start").length, tail ? 2 : 1);
+    assert.equal(f.read().record.trigger, tail ? "final" : "checkpoint");
+    if (tail) assert.match(f.read().record.payload, /湖に変更/);
+    else assert.equal(f.events.at(-1).reason, "up-to-date");
+  });
+});
+
+test("短期記憶: 空の場と直接音声の一時スレッドは正常版を変更しない", async () => {
+  for (const ephemeral of [false, true]) await withScratch(async scratch => {
+    const f = memoryFixture(scratch, {}, { ephemeral, model: "gpt-6.3-astra" });
+    f.beginSave("final").save(initialMemory);
+    const before = f.read();
+    if (ephemeral) {
+      await f.session.ask("一時", { audioClips: [audioClip("架空")] });
+      assert.equal(f.events[0].type, "restored");
+    }
+    await f.session.dispose();
+    assert.deepEqual(f.read(), before);
+    assert.equal(f.events.at(-1).reason, ephemeral ? "temporary" : "empty");
+    assert.equal(f.requests("thread/compact/start").length, 0);
+  });
+});
+
+for (const failure of ["read", "inject", "turn-start", "first-turn", "output", "tool"]) {
+  test("短期記憶: 復元失敗時に正常版を守り、発話・ツールを再実行しない " + failure, async () => {
+    await withScratch(async scratch => {
+      const f = memoryFixture(scratch, {
+        onInject(request, api) {
+          if (failure === "inject") api.rpcError(request, "secret");
+          else api.response(request, {});
+        },
+        onTurn(request, api) {
+          if (f.harness.turnRequests.length > 1 || ["read", "inject"].includes(failure)) return successfulTurn(api, request, "OK");
+          if (failure === "turn-start") return api.rpcError(request, "secret");
+          const threadId = request.params.threadId;
+          const turnId = "fail";
+          api.response(request, { turn: { id: turnId } });
+          if (failure === "output" || failure === "tool") {
+            api.notification("item/started", { threadId, turnId, item: { type: failure === "tool" ? "commandExecution" : "agentMessage", id: "item" } });
+            if (failure === "output") api.notification("item/agentMessage/delta", { threadId, turnId, itemId: "item", delta: "話した" });
+          }
+          api.notification("turn/completed", { threadId, turn: { id: turnId, status: "failed", error: { message: "secret" } } });
+        }
+      });
+      f.beginSave("final").save(initialMemory);
+      const before = f.read();
+      if (failure === "read") f.shortTermMemory.read = () => { throw new Error("secret"); };
+      let deltas = "";
+      let started = 0;
+      const asked = f.session.ask("再試行", { onTextDelta(delta) { deltas += delta; }, onTurnStarted() { started++; } });
+      if (failure === "output" || failure === "tool") {
+        await assert.rejects(asked, /first turn after memory restoration failed/);
+        assert.equal(deltas, failure === "output" ? "話した" : "");
+        assert.equal(f.harness.turnRequests.length, 1);
+        await f.session.ask("別の依頼");
+      } else {
+        assert.equal((await asked).replyText, "OK");
+        assert.equal(deltas, "OK");
+      }
+      assert.equal(started, 1);
+      assert.equal(f.harness.threadRequests.length, failure === "read" ? 1 : 2);
+      assert.equal(f.requests("thread/inject_items").length, failure === "read" ? 0 : 1);
+      await f.session.dispose();
+      assert.deepEqual(f.read(), { ...before, saveFailed: true });
+      assert.equal(f.events.length, 1);
+      assert.equal(f.events[0].type, "failed");
+      assert.doesNotMatch(JSON.stringify(f.events), /secret/);
+    });
+  });
+}
+
+test("短期記憶: 終了時に進行中の応答・圧縮を待ち、二重保存しない", async () => {
+  for (const pending of ["ask", "compact"]) await withScratch(async scratch => {
+    /** @type {() => void} */
+    let release = () => assert.fail("not started");
+    const started = Promise.withResolvers();
+    const f = memoryFixture(scratch, pending === "ask"
+      ? { onTurn(request, api) { release = () => successfulTurn(api, request, "ok"); started.resolve(null); } }
+      : { hold(complete) { release = complete; started.resolve(null); } });
+    const asked = f.session.ask("明日");
+    if (pending === "compact") await asked;
+    const work = pending === "compact" ? f.session.compact() : asked;
+    await started.promise;
+    const close = f.session.dispose();
+    await assert.rejects(f.session.ask("追加"), /disposed/);
+    assert.deepEqual(f.order, []);
+    release();
+    await Promise.all([work, close]);
+    assert.equal(f.requests("thread/compact/start").length, 1);
+    assert.equal(f.events.filter(e => e.type === "saved").length, 1);
+    assert.equal(f.read().record.trigger, pending === "ask" ? "final" : "checkpoint");
+    assert.equal(f.order.at(-1), "thread/delete");
+  });
+});
+
+test("短期記憶: 進行中の保存よりもリセット・新しい保存を優先し、古い処理は通知しない", async () => {
+  for (const reset of [true, false]) await withScratch(async scratch => {
+    /** @type {() => void} */
+    let release = () => assert.fail("not started");
+    const f = memoryFixture(scratch, { hold(complete) { release = complete; } });
+    await f.session.ask("古い");
+    const saving = f.session.compact();
+    if (reset) f.store.reset("fable");
+    else f.beginSave("final").save(initialMemory);
+    const before = f.read();
+    release();
+    await saving;
+    await f.session.dispose();
+    assert.deepEqual(f.read(), before);
+    assert.deepEqual(f.events, []);
+  });
+});
+
+test("短期記憶: 最終圧縮の時間切れ後も旧版を保ち、遅れた完了で保存しない", async () => {
+  await withScratch(async scratch => {
+    /** @type {() => void} */
+    let release = () => assert.fail("not started");
+    const f = memoryFixture(scratch, { hold(complete) { release = complete; } }, { shortTermMemoryTimeoutMs: 20 });
+    f.beginSave("checkpoint").save(initialMemory);
+    await f.session.ask("末尾");
+    await f.session.dispose();
+    release();
+    assert.equal(f.read().record.payload, initialMemory);
+    assert.equal(f.read().saveFailed, true);
+    assert.equal(f.events.at(-1).reason, "timeout");
+    assert.equal(f.events.filter(e => e.type === "failed").length, 1);
+  });
+});
+
+test("短期記憶: 最終保存のために応答を待つ間のリセットを巻き戻さない", async () => {
+  await withScratch(async scratch => {
+    const started = Promise.withResolvers();
+    const f = memoryFixture(scratch, { onTurn(request, api) { started.resolve(() => successfulTurn(api, request, "OK")); } });
+    const ask = f.session.ask("約束");
+    const release = await started.promise;
+    const closing = f.session.dispose();
+    f.store.reset("fable");
+    release();
+    await Promise.all([ask, closing]);
+    assert.deepEqual(f.read(), { ok: true, record: null, saveFailed: false });
+    assert.deepEqual(f.events, []);
+  });
+});
+
+test("短期記憶: 途中の書き込み失敗後、終了時に同じ圧縮結果を再利用して保存する", async () => {
+  await withScratch(async scratch => {
+    const f = memoryFixture(scratch);
+    f.shortTermMemory.beginSave = trigger => {
+      const ticket = f.beginSave(trigger);
+      return trigger === "checkpoint" ? { ...ticket, save: ticket.fail } : ticket;
+    };
+    await f.session.ask("記録して");
+    await f.session.compact();
+    assert.equal(f.read().saveFailed, true);
+    assert.equal(f.events[0].reason, "write");
+    await f.session.dispose();
+    assert.equal(f.requests("thread/compact/start").length, 1);
+    assert.equal(f.read().record.trigger, "final");
+    assert.equal(f.read().saveFailed, false);
+  });
+});
+
+test("短期記憶: 接続が途切れたら未保存分の欠落を記録し、同じ場の再接続では直近の正常版から再開", async () => {
+  await withScratch(async scratch => {
+    const f = memoryFixture(scratch);
+    await f.session.ask("保存済み");
+    await f.session.compact();
+    await f.session.ask("未保存");
+    f.harness.children[0].exit(1);
+    await new Promise(setImmediate);
+    assert.equal(f.read().saveFailed, true);
+    assert.equal(f.events.at(-1).reason, "thread-lost");
+    await f.session.ask("続き");
+    assert.equal(f.harness.children.length, 2);
+    const restored = f.requests("thread/inject_items").at(-1);
+    assert.match(JSON.stringify(restored.params), /保存済み/);
+    assert.doesNotMatch(JSON.stringify(restored.params), /未保存/);
+    assert.equal(f.events.at(-1).type, "restored");
+    await f.session.dispose();
+  });
+});
+
+test("短期記憶: 復元の待機中にリセット・新版保存した場合、旧処理の失敗印は残らない", async () => {
+  for (const reset of [true, false]) await withScratch(async scratch => {
+    const f = memoryFixture(scratch, {
+      onInject(request, api) {
+        if (reset) f.store.reset("fable");
+        else f.beginSave("checkpoint").save(initialMemory);
+        api.rpcError(request, "failed");
+      }
+    });
+    f.beginSave("final").save(initialMemory);
+    await f.session.ask("復元なしの会話");
+    await f.session.dispose();
+    assert.equal(f.read().saveFailed, false);
+    assert.equal(f.read().record?.trigger, reset ? undefined : "checkpoint");
+  });
+});
+
+test("短期記憶: 復元不能でも新しい会話が成立しなかった場合は欠落の印を残さない", async () => {
+  await withScratch(async scratch => {
+    const f = memoryFixture(scratch, {
+      onInject(request, api) { api.rpcError(request, "failed"); },
+      onTurn(request, api) { api.rpcError(request, "failed"); }
+    });
+    f.beginSave("final").save(initialMemory);
+    const before = f.read();
+    await assert.rejects(f.session.ask("届かなかった会話"));
+    await f.session.dispose();
+    assert.deepEqual(f.read(), before);
+  });
+});
+
+test("短期記憶: 製品のロール固定と通知で、保存失敗・復元拒否・再開・リセットをまたぐ", async () => {
+  await withScratch(async scratch => {
+    const diagnostics = [];
+    const role = "fable";
+    function open(spec = {}) {
+      const store = createShortTermMemoryStore({ root: path.join(scratch.homeDir, "memory") });
+      const memory = createCockpitShortTermMemory({ store, onDiagnostic: e => diagnostics.push(e) });
+      const options = conversationMemoryOptions(memory, "codex-63-astra", role, false);
+      return { ...memoryFixture(scratch, spec, options), memory };
+    }
+
+    const start = open();
+    await start.session.ask("秘密の約束");
+    await start.session.dispose();
+    const original = start.read().record;
+    assert.equal(original.trigger, "final");
+
+    const saveFailure = open({ onCompact(request, api) { api.rpcError(request, "private-error"); } });
+    await saveFailure.session.ask("保存できない会話");
+    await saveFailure.session.dispose();
+    assert.equal(saveFailure.memory.status(role).failure, "final");
+    assert.deepEqual(saveFailure.read(), { ok: true, record: original, saveFailed: true });
+
+    const restoreFailure = open({ onInject(request, api) { api.rpcError(request, "private-error"); } });
+    assert.equal(restoreFailure.memory.status(role).failure, "save");
+    const result = await restoreFailure.session.ask("無記憶で続行");
+    assert.equal(result.replyText, "はい。");
+    assert.match(restoreFailure.harness.turnRequests[0].params.input[0].text, /時点は分かりません/);
+    await restoreFailure.session.dispose();
+    assert.deepEqual(restoreFailure.read().record, original);
+
+    const resumed = open();
+    await resumed.session.ask("再開しよう");
+    const injected = resumed.requests("thread/inject_items")[0].params.items;
+    assert.match(JSON.stringify(injected), /秘密の約束/);
+    assert.doesNotMatch(JSON.stringify(injected), /保存できない会話|無記憶で続行/);
+    const prompt = resumed.harness.turnRequests[0].params.input[0].text;
+    assert.match(prompt, /日本時間.*会話が抜けている可能性.*自分で判断/);
+    assert.doesNotMatch(prompt, /<recall|private-error/);
+    await resumed.session.dispose();
+    assert.equal(resumed.memory.status(role).failure, null);
+    assert.equal(resumed.memory.reset(role).ok, true);
+
+    const cleared = open();
+    assert.equal(cleared.memory.status(role).status, "empty");
+    await cleared.session.ask("新しい場");
+    assert.equal(cleared.requests("thread/inject_items").length, 0);
+    assert.equal(cleared.harness.turnRequests[0].params.input[0].text, "人格\n\n新しい場");
+    await cleared.session.dispose();
+    assert.deepEqual(diagnostics.map(event => [event.kind, event.phase]), [
+      ["saved", "final"], ["restored", "restore"], ["failed", "final"], ["failed", "restore"],
+      ["restored", "restore"], ["saved", "final"], ["reset", "reset"], ["saved", "final"]
+    ]);
+    assert.ok(diagnostics.every(event => event.roleId === role));
+    assert.doesNotMatch(JSON.stringify(diagnostics), /秘密|private-error|payload|encrypted_content|無記憶/);
   });
 });

@@ -330,6 +330,11 @@ export function feedAfterSseEvent(feed, eventName, d, nowMs) {
     case "discard":
       return feedWithGhost(feed, discardGhostLabel(d), nowMs);
     case "diagnostic":
+      if (d?.type === "shortTermMemory") {
+        const action = d.kind === "restored" ? "復元" : d.kind === "reset" ? "リセット" :
+          d.kind === "saved" ? (d.phase === "checkpoint" ? "途中保存" : "最終保存") : null;
+        return action ? feedWithGhost(feed, `(短期記憶: ${action})`, nowMs) : feed;
+      }
       if (d?.type === "neutral") {
         const entry = neutralLogView(d);
         return entry ? appended(feed, { kind: "neutral-marker", atMs: nowMs, timeText: formatClock(nowMs), ...entry }) : feed;

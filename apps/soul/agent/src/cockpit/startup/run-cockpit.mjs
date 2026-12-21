@@ -43,6 +43,7 @@ import { createTtsClient } from "../../voice/tts-client.mjs";
 import { createLiveChatClient } from "../../chat/live-chat-client.mjs";
 import { writeStreamRecord } from "../../mind/memory.mjs";
 import { DEFAULT_MEMORY_DIR } from "../../memory/memory-store.mjs";
+import { createShortTermMemoryStore, DEFAULT_SHORT_TERM_MEMORY_DIR } from "../../memory/short-term-memory-store.mjs";
 import { sweepCodexRollouts } from "../../mind/codex-session.mjs";
 import { runRecall } from "../../mind/recall.mjs";
 import { runLocalTask } from "../../mind/local-task.mjs";
@@ -98,6 +99,8 @@ import {
 } from "./cockpit-diagnostics.mjs";
 import { createCockpitShutdown } from "./shutdown.mjs";
 import { createConversationAudioMode } from "./conversation-audio-mode.mjs";
+import { conversationMemoryOptions, createConversationFirePreparation } from "./conversation-session.mjs";
+import { createCockpitShortTermMemory } from "./short-term-memory.mjs";
 
 export async function runCockpit(args, remoteVenueId) {
   const reservedServer = remoteVenueId ? await reserveRemoteVenuePort(args.port ?? DEFAULT_COCKPIT_PORT) : undefined;
@@ -186,6 +189,13 @@ export async function runCockpit(args, remoteVenueId) {
   let sessionContextRevision = 0;
   let sessionAcceptedContextRevision = null;
   const conversationAudioMode = createConversationAudioMode(() => server?.directAudioSessionRequired() ?? false);
+  const shortTermMemory = createCockpitShortTermMemory({
+    store: createShortTermMemoryStore({ root: DEFAULT_SHORT_TERM_MEMORY_DIR }),
+    onDiagnostic(event) {
+      server?.broadcastShortTermMemory(event);
+      process.stdout.write(`[cockpit] short-term memory ${event.phase} ${event.kind} (${event.roleId})\n`);
+    }
+  });
   /** @type {ReturnType<typeof conversationAudioMode.capture> | null} */
   let sessionAudioMode = null;
   // 今のセッションを作ったときのロールの体の有無。今のロールの体と違えば次の Fire の境目で
@@ -309,7 +319,7 @@ export async function runCockpit(args, remoteVenueId) {
   const contextCompactor = createContextCompactor({
     ...resolveContextCompactionOptions(settings),
     getSession: () => {
-      if (!isCodexBrainId(effectiveBrain()) || session == null) return null;
+      if (!isCodexBrainId(effectiveBrain()) || session == null || server?.streamStatus().phase !== "open") return null;
       const stale =
         sessionInstructionRevision !== instructionRevision.getRevision() ||
         sessionAcceptedContextRevision !== sessionContextRevision ||
@@ -407,6 +417,7 @@ export async function runCockpit(args, remoteVenueId) {
       // Domain A 確認済み）。createLlmSession は従来どおり onInit/onWarning を使う。
       session = brainDef.create({
         ...(audioMode.ephemeral ? { ephemeral: true } : {}),
+        ...conversationMemoryOptions(shortTermMemory, sessionBrain, sessionIdentity.id, audioMode.ephemeral),
         ...(remoteVenueId && isCodexBrainId(sessionBrain) ? { ledgerPath: remoteVenueLedgerPath } : {}),
         // 人格の指示は「名前 + 会話指示」+ 魂の教え（`<recall>` の使い方・skills/）。起動時の記憶の搭載は撤去
         // （記憶の作り直し Wave 2）。教えは会話指示とは別の固定の部分で、会話指示を書き換えても消えない（Wave 3）。
@@ -443,22 +454,24 @@ export async function runCockpit(args, remoteVenueId) {
   };
 
   /**
-   * 頭のセッションを畳む（冪等・配信の組み直し Domain D: 「配信を終える」と、始めるの途中の失敗の巻き戻し）。畳んだ頭の
-   * 圧縮はもう続かないので、操縦席の「圧縮中」も戻す。
+   * 閉場・開始の巻き戻し・設定変更で共通。Codex の dispose は短期記憶の最終保存を待つ。
+   * 同時に閉場されたときも同じ完了を待てるよう、畳むまで参照を残す。
    */
   const disposeSession = async () => {
-    const current = session;
-    if (current == null) return;
-    session = null;
-    sessionInstructionRevision = null;
-    sessionAcceptedContextRevision = null;
-    sessionAudioMode = null;
-    sessionBody = null;
-    server?.resetContextCompaction();
+    const stale = session;
+    if (stale == null) return;
     try {
-      await current.dispose();
+      await stale.dispose();
     } catch {
-      // best-effort（畳んだセッションは使わない）。
+      // 失敗しても日記の保存と次の会話は続ける。
+    }
+    server?.resetContextCompaction();
+    if (session === stale) {
+      session = null;
+      sessionInstructionRevision = null;
+      sessionAcceptedContextRevision = null;
+      sessionAudioMode = null;
+      sessionBody = null;
     }
   };
 
@@ -509,7 +522,25 @@ export async function runCockpit(args, remoteVenueId) {
     voiceEngines.ensure(effectiveTtsEngine());
   };
 
-  const applyDesiredFireSettings = async () => {
+  const applyDesiredFireSettings = createConversationFirePreparation({
+    openGeneration: () => server?.streamStatus().phase === "open" ? server.venueGeneration() : null,
+    discordPlayer: venuePlayers.current,
+    audioMode: conversationAudioMode,
+    applySettings: retireStaleSession,
+    applyOutput: applyOutputSettings
+  });
+
+  async function retireStaleSession() {
+    const sessionStale =
+      session != null &&
+      (sessionInstructionRevision !== instructionRevision.getRevision() ||
+        sessionAcceptedContextRevision !== sessionContextRevision ||
+        conversationAudioMode.isStale(sessionAudioMode) ||
+        sessionBody !== currentBody());
+    if (sessionStale) await disposeSession();
+  }
+
+  function applyOutputSettings() {
     // 器の URL の差し替えは体のあるロールのときだけ（体なしは器を使わない。差し替えは体のあるロールに戻った最初の
     // Fire の境目で効く・配信の組み直し Domain C）。
     if (currentBody() && appliedChannelRevision !== channelRevision) {
@@ -525,31 +556,7 @@ export async function runCockpit(args, remoteVenueId) {
       player = null;
       playerAudioRevision = null;
     }
-    const sessionStale =
-      session != null &&
-      (sessionInstructionRevision !== instructionRevision.getRevision() ||
-        sessionAcceptedContextRevision !== sessionContextRevision ||
-        conversationAudioMode.isStale(sessionAudioMode) ||
-        sessionBody !== currentBody());
-    if (sessionStale) {
-      const stale = session;
-      try {
-        await stale.dispose();
-      } catch {
-        // Best effort; the stale session is never reused for the next Fire.
-      }
-      // 畳んだ頭の圧縮はもう続かない（dispose が待っている compact() を失敗で返し、ふつうは failed が先に届く）。
-      // 届かなかったときも操縦席の「圧縮中」を出しっぱなしにしない（冪等）。
-      server?.resetContextCompaction();
-      if (session === stale) {
-        session = null;
-        sessionInstructionRevision = null;
-        sessionAcceptedContextRevision = null;
-        sessionAudioMode = null;
-        sessionBody = null;
-      }
-    }
-  };
+  }
 
   // orchestrator に渡す session/player は proxy（実体は ensureFireResources で遅延生成）。
   // session.ask は URL 未設定なら spawn せず明示エラー（→ orchestrator が fireError 診断に落とす）。
@@ -879,6 +886,7 @@ export async function runCockpit(args, remoteVenueId) {
     const info = memoryPlaces.placeInfo();
     return {
       lastRecordAtMs: streamVenue.lastRecordAtMs(),
+      shortTerm: shortTermMemory.status(effectiveRoleId()),
       recording: memoryRecorder.isRecording(),
       available: info != null,
       roleId: info ? info.roleId : null,
@@ -1099,6 +1107,7 @@ export async function runCockpit(args, remoteVenueId) {
     chatSourceStatus: chatSourceHooks.chatSourceStatus,
     // 配信間記憶: 手動「今日を記録」+ 現況（最後に記録した時刻・記録中か）。記憶の ON/OFF は撤去（Wave 2）。
     onMemoryRecord,
+    onResetShortTermMemory: shortTermMemory.reset,
     memoryStatus,
     // 圧縮を始める大きさ（設定の「頭脳・会話」タブ）: 保存 + 走っている compactor の差し替え・snapshot の compaction。
     onSetCompactThresholdTokens: contextCompactionHooks.onSetCompactThresholdTokens,

@@ -88,6 +88,13 @@ discussion/
     persistence/        # WS2: 永続化のnode:fs/IPC化(本丸)
   ai-cohost/            # ユーザー×自律AIの共演配信構想。コンセプト、前提合意、調査事実、設計判断
     _map.md
+    cognition/          # 経験・注意・思考・表現をまたぐ構想。ユーザーとUndineが論点、Sylphが調査を担当
+      _map.md
+      experience.md
+      memory-and-attention.md
+      thought-and-expression.md
+      research-2026-12-20.md
+      conversation-continuity.md  # 場をまたぐ短期記憶。実測は ai-cohost/experiments/ に分ける
     game-dialogue/      # ゲーム画面の台詞をチャッピーとの会話に持ち込む。配信体験と読み取りの課題
       _map.md
       shared-reading.md

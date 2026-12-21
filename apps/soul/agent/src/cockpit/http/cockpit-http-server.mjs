@@ -49,7 +49,8 @@ export function createCockpitHttpServer({ reservedServer, host, isClosed, remote
     ["POST /api/chat/disconnect", (_req, res) => operations.handleChatDisconnect(res)],
     ["POST /api/compact-threshold", operations.handleCompactThreshold],
     ["POST /api/codex-fast", operations.handleCodexFast],
-    ["POST /api/memory-record", (_req, res) => operations.handleMemoryRecord(res)]
+    ["POST /api/memory-record", (_req, res) => operations.handleMemoryRecord(res)],
+    ["POST /api/short-term-memory/reset", operations.handleShortTermMemoryReset]
   ]);
 
   const server = reservedServer ?? createServer();
