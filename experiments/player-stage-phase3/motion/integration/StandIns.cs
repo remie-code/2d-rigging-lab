@@ -18,6 +18,8 @@ namespace UnityEngine
     public static class Mathf
     {
         public static float DeltaAngle(float a, float b) => (float)Math.IEEERemainder(b - a, 360);
+        public static float Max(float a, float b) => Math.Max(a, b);
+        public static float Clamp01(float value) => Math.Clamp(value, 0, 1);
     }
 
     public readonly struct Quaternion
@@ -52,6 +54,13 @@ namespace UnityEngine
 
 namespace RiggingLab.Stage3D.Motion
 {
+    // This fixture exercises the version 1 rig only.
+    internal sealed class SwingDriver
+    {
+        internal SwingDriver(StageBindings bindings, StageSwing[] swings) => throw new NotSupportedException();
+        internal void Apply(float dt) => throw new NotSupportedException();
+    }
+
     // Only record ordering and elapsed time. Hair and tie solvers have their own CPU tests.
     internal sealed class HairDriver
     {

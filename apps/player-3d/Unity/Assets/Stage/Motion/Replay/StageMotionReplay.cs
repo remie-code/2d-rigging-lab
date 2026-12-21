@@ -185,8 +185,21 @@ namespace RiggingLab.Stage3D.Motion
         static IEnumerable<Observation> Read(string run, bool mirror, bool probe)
         {
             Vector3 Vector(string[] r, int i) => new Vector3(float.Parse(r[i]), float.Parse(r[i + 1]), float.Parse(r[i + 2]));
-            var n = File.ReadLines(Path.Combine(run, "neutral.csv")).Skip(1).Single().Split(',');
+            var neutral = File.ReadAllLines(Path.Combine(run, "neutral.csv"));
+            var n = neutral.Skip(1).Single().Split(',');
             var calibration = new StageInputCalibration(1, true, Vector(n, 3), Vector(n, 6), Vector(n, 9), Vector(n, 12));
+            // Older recordings have no blink calibration. A calibrated replay appends all four columns.
+            var header = neutral[0].Split(',');
+            var columns = new[] { "blinkLeftMin", "blinkLeftMax", "blinkRightMin", "blinkRightMax" };
+            var eyes = StageBlinkCalibration.Default;
+            if (header.Intersect(columns).Any())
+            {
+                int start = header.Length - columns.Length;
+                if (n.Length != header.Length || !header.Skip(start).SequenceEqual(columns))
+                    throw new InvalidDataException("Incomplete blink calibration in neutral.csv");
+                eyes = new StageBlinkCalibration(double.Parse(n[start]), double.Parse(n[start + 1]),
+                    double.Parse(n[start + 2]), double.Parse(n[start + 3]));
+            }
             using var input = File.OpenText(Path.Combine(run, "input.csv"));
             string[] names = input.ReadLine().Split(',');
             // Synthetic runs may reverse on a specified tick. Keep the extra column
@@ -219,7 +232,7 @@ namespace RiggingLab.Stage3D.Motion
                 for (int j = 16; j < names.Length; j++) weights.Add(names[j], float.Parse(fields[j]));
                 var sample = new StageInputSample(index + 1, double.Parse(fields[2]) * 1000, tracked,
                     Vector(fields, 4), Vector(fields, 7), Vector(fields, 10), Vector(fields, 13), weights, calibration,
-                    mirror ^ reverse);
+                    mirror ^ reverse, eyes);
                 var state = tracked ? StageInputState.Tracking : StageInputState.Untracked;
                 yield return new Observation {
                     Segment = segment, Index = index++, Time = stamp, Stamp = fields[2], Dt = dt,
@@ -241,7 +254,7 @@ namespace RiggingLab.Stage3D.Motion
             {
                 tick++;
                 current = new StageInputSample(tick, tick * 1000.0 / 60, true, pose.HeadDeg, pose.PositionM,
-                    pose.LeftEyeDeg, pose.RightEyeDeg, pose.Weights, calibration, pose.MotionMirror);
+                    pose.LeftEyeDeg, pose.RightEyeDeg, pose.Weights, calibration, pose.MotionMirror, pose.BlinkCalibration);
                 motion.Tick(new StageInputFrame(StageInputState.Tracking, true, 0, current), dt);
             }
             for (int i = 0; i < 60; i++) Track(pose.Calibration);

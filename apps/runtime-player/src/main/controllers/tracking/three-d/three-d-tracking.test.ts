@@ -251,6 +251,7 @@ describe("3D tracking lifetime and front calibration", () => {
       tracker.refreshMotionMirror();
       delivery.acknowledge(2);
       expect(wire[2]).toEqual({ ...parseObservation(other), observedMs, sampleSeq: 12, calibration,
+        blinkCalibration: { leftMin: 0, leftMax: 1, rightMin: 0, rightMax: 1 },
         ageMs: 24, motionMirror: true });
       tracker.observe(packet);
       now += 101;

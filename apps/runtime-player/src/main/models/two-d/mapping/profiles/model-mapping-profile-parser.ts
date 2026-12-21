@@ -91,6 +91,7 @@ export function parseModelMappingProfileDocument(
       updatedAtIso,
       exportIdentity,
       autoMappingVersion: modelMappingProfileAutoMappingVersion,
+      vowelStrengthVersion: 2,
       slots,
       ...(vowelLipsyncEnabled === undefined || vowelLipsyncEnabled === null
         ? {}

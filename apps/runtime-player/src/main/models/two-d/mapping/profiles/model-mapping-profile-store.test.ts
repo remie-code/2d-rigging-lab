@@ -13,8 +13,49 @@ import {
   createModelMappingProfileTestPayload
 } from "./model-mapping-profile-test-fixtures.test-support";
 import { createAutoMappingSlots } from "../runtime-export-auto-mapping";
+import { RuntimePlayerLiveMappingState } from "../live-mapping-state";
 
 describe("ModelMappingProfileStore", () => {
+  it("preserves unversioned vowel strengths and keeps later edits per model, including OFF", async () => {
+    const userDataPath = await mkdtemp(path.join(os.tmpdir(), "vowel-strength-"));
+    const store = new ModelMappingProfileStore({ userDataPath });
+    const parameters = ["a", "i", "u", "e", "o"].map(v =>
+      createModelMappingProfileTestParameter(v, v, "mouth.vowel." + v));
+    const first = createModelMappingProfileTestPayload({ packageId: "first", parameters });
+    const second = createModelMappingProfileTestPayload({ packageId: "second", parameters });
+    const rows = createAutoMappingSlots(first);
+    const isVowel = (slot: { slotId: string }) => slot.slotId.startsWith("mouth-vowel-");
+    const snapshot = (identity: ReturnType<typeof createModelMappingRuntimeExportIdentity>, gain: number) =>
+      createModelMappingProfileDocument({
+        identity, createdAtIso: first.loadedAtIso, updatedAtIso: first.loadedAtIso,
+        vowelLipsyncEnabled: false,
+        slots: rows.map(slot => ({ ...slot, strength: isVowel(slot) ? gain : .37 }))
+      });
+    const identity = createModelMappingRuntimeExportIdentity(first);
+    const { vowelStrengthVersion: _version, ...legacy } = snapshot(identity, .85);
+    await store.saveProfile({ identity, profile: legacy });
+    const migrated = (await store.loadProfile(first)).profile!;
+    expect(migrated).toEqual(snapshot(identity, .85));
+    expect(migrated.slots.filter(isVowel).map(slot => slot.strength)).toEqual([.85, .85, .85, .85, .85]);
+    expect((await store.loadProfile(first)).profile).toEqual(migrated);
+    const live = new RuntimePlayerLiveMappingState();
+    live.setRuntimeExportPayload(first, await store.loadProfile(first));
+    expect(live.isVowelLipsyncSupported()).toBe(true);
+    expect(live.isVowelLipsyncEnabled()).toBe(false);
+    live.updateSlot({ slotId: "mouth-vowel-a", strength: .65 });
+    await store.saveProfile(live.createMappingProfileSnapshot(first.loadedAtIso)!);
+    const other = createModelMappingRuntimeExportIdentity(second);
+    await store.saveProfile({ identity: other, profile: snapshot(other, 1.2) });
+    const restarted = new ModelMappingProfileStore({ userDataPath });
+    const restored = new RuntimePlayerLiveMappingState();
+    const strengths = () => restored.getSlots().filter(isVowel).map(slot => slot.strength);
+    restored.setRuntimeExportPayload(second, await restarted.loadProfile(second));
+    expect(strengths()).toEqual([1.2, 1.2, 1.2, 1.2, 1.2]);
+    restored.setRuntimeExportPayload(first, await restarted.loadProfile(first));
+    expect(strengths()).toEqual([.65, .85, .85, .85, .85]);
+    expect(restored.isVowelLipsyncEnabled()).toBe(false);
+  });
+
   it("uses the Runtime Player userData model mapping profile path", async () => {
     const userDataPath = await mkdtemp(
       path.join(os.tmpdir(), "runtime-player-model-mapping-profiles-")

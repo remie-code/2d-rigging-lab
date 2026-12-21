@@ -88,7 +88,16 @@ namespace RiggingLab.Stage3D.Input
                 Flag(message["tracked"]), Vector(message["headDeg"], 720), Vector(message["positionM"], 10),
                 Vector(message["leftEyeDeg"], 720), Vector(message["rightEyeDeg"], 720),
                 Weights(message["weights"]), baseline,
-                message["motionMirror"] != null && Flag(message["motionMirror"]));
+                message["motionMirror"] != null && Flag(message["motionMirror"]),
+                BlinkCalibration(message["blinkCalibration"]));
+        }
+
+        static StageBlinkCalibration BlinkCalibration(JToken token)
+        {
+            if (token == null) return StageBlinkCalibration.Default;
+            if (!(token is JObject ranges) || ranges.Count != 4) throw Invalid();
+            return new StageBlinkCalibration(Number(ranges["leftMin"]), Number(ranges["leftMax"]),
+                Number(ranges["rightMin"]), Number(ranges["rightMax"]));
         }
 
         static InvalidDataException Invalid() => new InvalidDataException("Invalid Stage input");

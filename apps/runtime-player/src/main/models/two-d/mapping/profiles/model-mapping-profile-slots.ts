@@ -39,6 +39,7 @@ export function createModelMappingProfileDocument(input: {
       parameterSignatureHash: input.identity.parameterSignatureHash
     },
     autoMappingVersion: modelMappingProfileAutoMappingVersion,
+    vowelStrengthVersion: 2,
     slots: input.slots.map(toProfileSlot),
     ...(input.vowelLipsyncEnabled === undefined
       ? {}

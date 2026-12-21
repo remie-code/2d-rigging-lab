@@ -92,11 +92,20 @@ export class InputProfileStore {
     isCurrent: () => boolean = () => true
   ): Promise<InputProfileStoreSnapshot> {
     const current = await this.getSnapshot();
+    const legacyVowels = profile.calibration.legacyVowels ?? current.document.profiles
+      .find(existing => existing.profileId === profile.profileId)?.calibration.legacyVowels;
     const profiles = [
       ...current.document.profiles.filter(
         (existingProfile) => existingProfile.profileId !== profile.profileId
       ),
-      profile
+      {
+        ...profile,
+        calibration: {
+          ...profile.calibration,
+          ...(legacyVowels === undefined ? {} : { legacyVowels }),
+          ...(profile.calibration.vowels === undefined ? {} : { vowelReferenceVersion: 2 as const })
+        }
+      }
     ];
     const document: InputProfileDocument = {
       schemaVersion: current.document.schemaVersion,
