@@ -12,13 +12,14 @@ import { MODEL_IDENTITIES } from "./model-identity.mjs";
 // 固定の部分に足す。
 
 test("教えのファイル: skills/recall.md があり、見出し欄を落とした本文に要点が書いてある", () => {
-  assert.deepEqual(SOUL_SKILL_NAMES, ["screen", "recall"]);
+  assert.deepEqual(SOUL_SKILL_NAMES, ["screen", "recall", "silence"]);
   assert.ok(existsSync(join(SOUL_SKILLS_DIR, "recall.md")));
   const text = loadSoulSkills();
   assert.ok(text.length > 0);
   assert.ok(!text.startsWith("---"), "見出し欄は①に渡さない");
   assert.ok(!/^name:/m.test(text));
   assert.match(text, /<recall 頼みごと>/);
+  assert.match(text, /黙るときだけ、.*<silent> だけを返してください/);
   assert.match(text, /先に一言しゃべってから/);
   assert.match(text, /配信者に「思い出して」/);
   assert.match(text, /当てずっぽう/);
@@ -77,7 +78,8 @@ test("listSoulSkills: 名前・置き場（skills/<名前>.md）・本文の一�
   const list = listSoulSkills();
   assert.deepEqual(list.map((s) => [s.name, s.path]), [
     ["screen", "skills/screen.md"],
-    ["recall", "skills/recall.md"]
+    ["recall", "skills/recall.md"],
+    ["silence", "skills/silence.md"]
   ]);
   assert.equal(list.map((s) => s.body).join("\n\n"), loadSoulSkills(), "①に足す本文と同じ（見出し欄は落とす）");
   assert.ok(list.every((s) => !s.body.startsWith("---")));

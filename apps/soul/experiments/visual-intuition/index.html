@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>視覚の直感 ｜ 録画レビュー</title>
+  <link rel="stylesheet" href="./viewer.css">
+  <script type="module" src="./viewer.mjs"></script>
+</head>
+<body>
+  <header>
+    <h1>
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M2 16Q16 -4 30 16Q16 36 2 16Z"/><circle cx="16" cy="16" r="5"/></svg>
+      視覚の直感
+    </h1>
+    <nav aria-label="録画">
+      <button data-source="arknights">アークナイツ</button>
+      <button data-source="elden">エルデンリング</button>
+      <button data-source="endfield">エンドフィールド</button>
+    </nav>
+  </header>
+  <p id="message" role="status">録画を読み込み中…</p>
+  <main hidden>
+    <section class="player" aria-label="再生と時系列">
+      <div class="screen">
+        <video muted playsinline></video>
+        <canvas id="overlay" width="960" height="540" aria-hidden="true"></canvas>
+      </div>
+      <div class="transport">
+        <button id="play" aria-label="再生" title="再生 / 一時停止（スペース）">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path id="playIcon" d="M6 3L21 12L6 21Z"/></svg>
+        </button>
+        <div class="clock">配信 <strong id="time"></strong></div>
+        <span class="spacer"></span>
+        <button id="prev" title="前の経験">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5V19M19 5L9 12L19 19Z"/></svg><span>前の経験</span>
+        </button>
+        <button id="next" title="次の経験">
+          <span>次の経験</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5V19M5 5L15 12L5 19Z"/></svg>
+        </button>
+        <button id="replay" title="現在位置の2秒前から再生">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5V11H10M4 11A8 8 0 1 1 6 18"/></svg>2秒前から再生
+        </button>
+      </div>
+      <div class="timeline">
+        <div class="legend">
+          <b>配信時刻</b><span class="up">↑ 増加</span><span class="down">↓ 減少</span><span>◆ 反応</span>
+          <span class="kept">▴ 残る</span><span class="skipped">× 見送り</span>
+          <span class="spacer"></span><span id="live"></span>
+        </div>
+        <div class="tracks">
+          <div class="track-labels">
+            <span>元の反応 <b id="rawCount"></b></span>
+            <span>2秒統合 <b id="formed"></b></span>
+            <span>減衰後 <b id="remaining"></b></span>
+          </div>
+          <div class="graph">
+            <canvas id="chart" aria-hidden="true"></canvas>
+            <input id="seek" type="range" value="0" min="0" step="1" aria-label="配信時刻">
+          </div>
+        </div>
+        <div id="times"></div>
+      </div>
+    </section>
+    <aside>
+      <section class="settings">
+        <h2>映像に重ねる</h2>
+        <div class="layers">
+          <label><input type="checkbox" id="boxes" checked>反応の位置</label>
+          <label><input type="checkbox" id="heat" checked>ヒートマップ</label>
+          <label><input type="checkbox" id="mask" checked>除外領域</label>
+        </div>
+        <div class="threshold">
+          <h2><label for="sensitivity">感度</label></h2>
+          <label>しきい値 <input id="limit" type="number" min="0.5" max="128" step="0.1"></label>
+          <button id="reset" title="初期のしきい値と表示を復元">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5V11H10M4 11A8 8 0 1 1 6 18"/></svg>初期設定
+          </button>
+        </div>
+        <div class="slider">低<input type="range" id="sensitivity" min="-20" max="-0.5" step="0.1">高</div>
+        <p id="manual" hidden>数値で指定中<button id="toRange">スライダーに戻す</button></p>
+        <div id="presets" aria-label="検出しきい値">
+          <button>1</button><button>3</button><button>10</button><button>16</button>
+        </div>
+        <div class="tuning">
+          <label title="過去の最上位がこの値以上なら同じ経験に数えます">類似度 ≥ <input id="similarity" type="number" min="0" max="1" value="0.500" step="0.001"></label>
+          <label title="2回目以降、繰り返すたびに強度に掛ける値">減衰係数 <input id="coefficient" type="number" min="0" max="1" value="0.7" step="0.01"></label>
+        </div>
+      </section>
+      <section class="detail" aria-label="経験の判定">
+        <div class="bar"><h2>録画の判定結果</h2><button id="compare" disabled>過去と比較 ↗</button></div>
+        <div id="summary"></div>
+      </section>
+      <section class="results">
+        <div class="bar">
+          <button id="experienceTab" aria-pressed="true">経験</button>
+          <button id="eventTab" aria-pressed="false">元の反応</button>
+          <small id="baseline"></small>
+        </div>
+        <div id="experienceView">
+          <div class="columns"><span>直感時刻</span><span>回数</span><span>元 → 減衰後</span><span>判定</span></div>
+          <div id="experiences"></div>
+        </div>
+        <div id="eventView" hidden>
+          <div class="columns"><span>配信時刻</span><span>区画</span><span>強度</span></div>
+          <div id="events"></div>
+        </div>
+      </section>
+    </aside>
+  </main>
+  <dialog id="comparison" aria-labelledby="compareTitle">
+    <div class="bar">
+      <h2 id="compareTitle">直感の瞬間を見比べる</h2>
+      <button id="back">← 元の位置へ戻る</button>
+    </div>
+    <p id="comparisonSummary"></p>
+    <div class="pair">
+      <figure><figcaption>今回 <b id="currentStart"></b><span id="currentTime"></span></figcaption>
+        <canvas width="960" height="540" id="currentFrame"></canvas>
+      </figure>
+      <figure><figcaption>過去 <b id="pastStart"></b><span id="pastTime"></span></figcaption>
+        <canvas width="960" height="540" id="pastFrame"></canvas>
+      </figure>
+    </div>
+    <div class="loop">
+      <button id="pausePair">一時停止</button>
+      <output id="relative"></output>
+      <div class="relative-track">
+        <input type="range" id="moment" aria-label="直感からの秒数" min="-10" max="19" value="-10">
+        <span>−1 秒</span><b>直感 0 秒</b><span>+2 秒</span>
+      </div>
+      <button id="atStart">直感で停止</button>
+    </div>
+    <div class="bar"><h2>似ていた過去</h2><small>類似度の高い順 ・ 3秒間をループ</small></div>
+    <div id="matches"></div>
+    <p id="pairError" role="alert" hidden>映像を読み込めませんでした。元の位置へ戻って再度お試しください。</p>
+  </dialog>
+</body>
+</html>

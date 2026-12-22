@@ -14,7 +14,7 @@ const identity = (target) => isWindowTarget(target)
  * source accepts only the selected audio window. No timer takes pictures here.
  * Requests already sent to the helper are never reused for a later utterance.
  *
- * @typedef {"unset"|"waiting"|"capturing"|"minimized"|"notFound"|"failed"} CaptureState
+ * @typedef {"unset"|"waiting"|"capturing"|"minimized"|"notFound"|"ambiguous"|"failed"} CaptureState
  */
 export function createWindowCaptureSession({
   resolveTarget = resolveWindowTarget, createCamera = createWgcCapture,
@@ -65,7 +65,7 @@ export function createWindowCaptureSession({
   }
 
   // A pin change has its own generation even when a process used the same title.
-  function setAudioTarget(target) {
+  function setAudioTarget(target, reason) {
     if (!source?.fixed) return;
     const { venueKey, title } = source;
     const pin = identity(target) && (target.title == null || target.title === title) ? target : null;
@@ -74,15 +74,16 @@ export function createWindowCaptureSession({
       setSource(venueKey, title, true);
       source.pin = pin;
     }
-    if (!pin) publish("notFound");
+    source.ambiguous = reason === "ambiguous";
+    if (!pin) publish(source.ambiguous ? "ambiguous" : "notFound");
   }
 
-  function failed(owner, result) {
+  function failed(owner, result, kind = result.error.kind) {
     release(owner);
     owner.retryAfter = now() + retryMs;
     owner.failure = result;
     for (const job of owner.jobs) job.finish(result);
-    publish(result.error.kind === "notFound" ? "notFound" : "failed");
+    publish(kind === "ambiguous" ? kind : result.error.kind === "notFound" ? "notFound" : "failed");
   }
 
   function attach(owner, target) {
@@ -115,11 +116,11 @@ export function createWindowCaptureSession({
           await closing;
           if (source !== owner || !owner.jobs.size) return;
           const resolved = owner.fixed ? { target: owner.pin }
-            : await resolveTarget(owner.title, { signal: owner.controller.signal });
+            : await resolveTarget(owner.title, { selection: owner.venueKey.selection, signal: owner.controller.signal });
           if (source !== owner || !owner.jobs.size) return;
           if (!identity(resolved.target)) {
             const kind = resolved.error?.kind;
-            failed(owner, !kind || kind === "notFound" || kind === "ambiguous" ? missing() : resolved);
+            failed(owner, !kind || kind === "notFound" || kind === "ambiguous" ? missing() : resolved, kind);
             return;
           }
           attach(owner, resolved.target);
@@ -127,10 +128,18 @@ export function createWindowCaptureSession({
         const camera = owner.camera;
         const { revision, transitions } = owner;
         const jobs = [...owner.jobs];
-        const [maxSide, secondarySide] = [...new Set(jobs.map(job => job.side))];
-        const result = await camera.capture({ maxSide, secondarySide });
+        // Any regular caller gets the usual fresh-frame wait. For OCR alone
+        // the observer can use its JPEG too, with no second JPEG encode.
+        const regular = jobs.filter(job => !job.observe);
+        const [maxSide = 1024, secondarySide] = [...new Set(regular.map(job => job.side))];
+        const sample = !regular.length;
+        const result = await camera.capture({ maxSide, secondarySide, sample, gray: jobs.length > regular.length });
         if (owner !== source || camera !== owner.camera) return;
         if (result.error) {
+          if (sample && result.error.kind === "gap") {
+            for (const job of jobs) job.finish(result);
+            continue;
+          }
           if (result.error.kind !== "minimized") return failed(owner, result);
           // A later resumed/resized event can be in the very same pipe chunk.
           // Its state wins even if this await continuation has not run yet.
@@ -141,7 +150,7 @@ export function createWindowCaptureSession({
           for (const job of jobs) job.finish(result);
           continue;
         }
-        const { secondary, ...primary } = result;
+        const { secondary, gray, ...primary } = result;
         if (primary.windowIdentity !== owner.identity ||
             (secondarySide && (secondary?.windowIdentity !== owner.identity ||
               secondary.capturedAtMs !== primary.capturedAtMs))) {
@@ -157,7 +166,9 @@ export function createWindowCaptureSession({
         owner.failure = undefined;
         publish("capturing");
         for (const job of jobs) {
-          job.finish({ ...(job.side === maxSide ? primary : secondary), requestedAtMs: job.requestedAtMs, isCurrent });
+          const frame = job.side === maxSide || !secondary ? primary : secondary;
+          const image = job.observe ? { ...frame, gray } : frame;
+          job.finish({ ...image, requestedAtMs: job.requestedAtMs, isCurrent });
         }
       }
     } catch {
@@ -168,22 +179,22 @@ export function createWindowCaptureSession({
     }
   }
 
-  async function capture(title, { target, background = false, signal, maxSide = 1024 } = {}) {
+  async function capture(title, { target, background = false, observe = false, signal, maxSide = 1024 } = {}) {
     if (signal?.aborted) return stale();
     if (!source || source.title !== title) return missing();
     if (maxSide !== 1024 && maxSide !== 1474) throw new RangeError("Unsupported vision or OCR size");
     if (source.fixed) {
       if (target !== undefined && (!source.pin || identity(target) !== identity(source.pin))) return stale();
       if (!source.pin) {
-        publish("notFound");
+        publish(source.ambiguous ? "ambiguous" : "notFound");
         return missing();
       }
     } else if (target) return stale();
     const owner = source;
-    if (owner.retryAfter > now() && (background || maxSide === 1474)) return owner.failure;
+    if (owner.retryAfter > now() && (background || observe || maxSide === 1474)) return owner.failure;
     return new Promise((resolve) => {
       function abort() { job.finish(stale()); }
-      const job = { side: maxSide, requestedAtMs: now(), finish(result) {
+      const job = { side: maxSide, observe, requestedAtMs: now(), finish(result) {
         if (!owner.jobs.delete(job)) return;
         signal?.removeEventListener("abort", abort);
         resolve(result);

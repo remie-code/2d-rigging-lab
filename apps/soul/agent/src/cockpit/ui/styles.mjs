@@ -640,6 +640,8 @@ html, body { overflow: hidden; }
 .row.self-fire-marker, .row.self-fire-marker .who, .row.self-fire-marker .text { color: var(--marker-self); }
 /* speak-now の判定行（「判定: 自発 0.45」・speak-now 合意 §5）。小さく淡く。 */
 .row.judgment-marker, .row.judgment-marker .who, .row.judgment-marker .text { color: var(--muted); font-size: 12px; }
+.row.intuition-marker { font-size: 12px; }
+.row.intuition-marker .who { color: var(--marker-vision); }
 .row.neutral-marker, .row.neutral-marker .text { color: var(--fg-soft); font-size: 12px; }
 .row.recall-marker, .row.recall-marker .who, .row.recall-marker .text { color: var(--marker-self); font-size: 12px; }
 

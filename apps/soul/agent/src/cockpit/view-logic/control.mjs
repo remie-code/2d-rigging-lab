@@ -85,6 +85,7 @@ export function fireNoteFromFireResponse(res) {
   if (res.status === 503) return "fire not available (start cockpit with --channel)";
   // 配信の組み直し Domain E: 場が開いていない間の手動の発火はサーバが 409 で断る（理由の文言をそのまま出す）。
   if (res.status === 409) return "not fired: " + ((res.j && /** @type {any} */ (res.j).error) || (res.j && res.j.reason) || "stream-not-open");
+  if (res.status === 200 && res.j?.reason === "intentional-silence") return null;
   if (res.j && res.j.fired === false) return "not fired: " + (res.j.reason || "unknown");
   return null;
 }

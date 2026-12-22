@@ -4,6 +4,7 @@ import { isWindowTarget } from "./window-target.mjs";
 
 const executable = fileURLToPath(new URL("../../native/wgc/dist/soul-wgc.exe", import.meta.url));
 const maxBytes = 32 * 1024 * 1024;
+export const GRAY_BYTES = 320 * 180;
 const failure = (kind, message) => ({ error: { kind, message } });
 
 /**
@@ -65,12 +66,14 @@ export function createWgcCapture(target, { spawnImpl = spawn, timeoutMs = 2000, 
     }
     const job = pending;
     if (!job) return broken();
+    if (job.sample && line === "ERR gap") return finish(failure("gap", "No frame available yet"));
     const error = /^ERR (notFound|minimized|timeout|failed)(?: ([\da-f]{8}))?$/.exec(line);
     if (error) {
       const result = failure(error[1], line);
       return error[1] === "minimized" ? finish(result) : retire(result);
     }
-    const ok = /^OK (\d+) (\d+) (\d+) (\d+)(?: (\d+) (\d+) (\d+))?$/.exec(line);
+    if (job.gray !== line.startsWith("GRAY ")) return broken();
+    const ok = /^(?:OK|GRAY) (\d+) (\d+) (\d+) (\d+)(?: (\d+) (\d+) (\d+))?$/.exec(line);
     if (!ok || Boolean(ok[5]) !== Boolean(job.secondarySide)) return broken();
     const [, w, h, capturedAtMs, bytes, w2, h2, bytes2] = ok.map(Number);
     if (!Number.isSafeInteger(capturedAtMs) || capturedAtMs <= 0) return broken();
@@ -81,7 +84,7 @@ export function createWgcCapture(target, { spawnImpl = spawn, timeoutMs = 2000, 
           part.bytes < 4 || part.bytes > maxBytes) return broken();
     }
     job.capturedAtMs = capturedAtMs;
-    job.payload = Buffer.allocUnsafe(bytes + (bytes2 || 0));
+    job.payload = Buffer.allocUnsafe(bytes + (bytes2 || 0) + (job.gray ? GRAY_BYTES : 0));
   }
 
   child.stdout.on("data", (chunk) => {
@@ -112,11 +115,12 @@ export function createWgcCapture(target, { spawnImpl = spawn, timeoutMs = 2000, 
           jpegBase64: jpeg.toString("base64"), elapsedMs });
         offset += bytes;
       }
+      if (job.gray) results[0].gray = new Uint8Array(job.payload.subarray(offset));
       finish(results.length === 1 ? results[0] : { ...results[0], secondary: results[1] });
     }
   });
 
-  async function capture({ maxSide = 1024, jpegQuality = 75, signal, secondarySide } = {}) {
+  async function capture({ maxSide = 1024, jpegQuality = 75, signal, secondarySide, sample = false, gray = false } = {}) {
     if (!Number.isInteger(maxSide) || maxSide < 1 || maxSide > 8192 ||
         (secondarySide != null && (!Number.isInteger(secondarySide) || secondarySide < 1 || secondarySide > 8192)) ||
         !Number.isInteger(jpegQuality) || jpegQuality < 0 || jpegQuality > 100) {
@@ -127,11 +131,12 @@ export function createWgcCapture(target, { spawnImpl = spawn, timeoutMs = 2000, 
     if (pending) return failure("failed", "WGC request already pending");
     return new Promise((resolve) => {
       pending = {
-        resolve, signal, side: maxSide, secondarySide, start: performance.now(), offset: 0,
+        resolve, signal, sample, gray: sample || gray, side: maxSide, secondarySide, start: performance.now(), offset: 0,
         timer: setTimeout(() => retire(failure("timeout", "WGC capture timed out")), timeoutMs)
       };
       signal?.addEventListener("abort", stop, { once: true });
-      child.stdin.write(`${maxSide} ${jpegQuality}${secondarySide ? ` ${secondarySide}` : ""}\n`);
+      const prefix = sample ? "S " : gray ? "G " : "";
+      child.stdin.write(`${prefix}${maxSide} ${jpegQuality}${secondarySide ? ` ${secondarySide}` : ""}\n`);
     });
   }
 

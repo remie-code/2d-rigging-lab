@@ -28,6 +28,7 @@ import { createRoleHooks, resolveWriterBrainDef } from "../../scripts/cockpit.mj
 import { normalizeRole, roleIdentity, writeRole } from "../roles/role-store.mjs";
 import { MODEL_IDENTITIES } from "../mind/model-identity.mjs";
 import { createVisionTargetHooks, createVenueVisionTarget } from "../eyes/cockpit-vision-target.mjs";
+import { createVisualExperience } from "../visual-intuition/visual-experience.mjs";
 import { createVisionHistory } from "../eyes/vision-history.mjs";
 import { createVenueWindowCapture } from "./venue/window-capture.mjs";
 import { omitStaleScreen } from "../mind/vision-input.mjs";
@@ -297,6 +298,7 @@ function companionGateway(fake, { intent = true, denyOnLogin = false, commands =
 /**
  * @param {{ discord?: boolean; graceMs?: number; companion?: { intent?: boolean; denyOnLogin?: boolean; commands?: any[]; openSession?: Promise<any> };
  *   remote?: { failBody?: boolean };
+ *   visualExperienceFactory?: (hooks: any) => any;
  *   visionHistory?: ReturnType<typeof createVisionHistory>;
  *   windowCapture?: ReturnType<typeof createVenueWindowCapture>; ocr?: any;
  *   localTasks?: { ask: (content: any, callbacks: any) => Promise<any>; spoken: string[]; run: NonNullable<Parameters<typeof createCockpitServer>[0]["localTaskRunner"]> } }} [p]
@@ -402,6 +404,7 @@ async function startServer(p = {}) {
   let activeFire;
   server = createCockpitServer({
     ...visionHooks,
+    visualExperienceFactory: p.visualExperienceFactory,
     visionHistory: p.visionHistory,
     windowCapture: p.windowCapture,
     gameDialogueOcr: p.ocr ? { ...p.ocr, getTarget: visionHooks.getVisionTarget } : undefined,
@@ -1445,13 +1448,13 @@ function windowHarness() {
     } },
     cameraOptions: {
       now: () => h.now,
-      resolveTarget(title) { lookups.push(title); return { target: pin(title, 42) }; },
+      resolveTarget(title, { selection }) { lookups.push(title); return { target: pin(title, selection?.pid ?? 42) }; },
       createCamera(target, { onEvent }) {
         const closed = Promise.withResolvers();
         const camera = {
           target, stopped: false, event: onEvent, closed: closed.promise,
           stop() { camera.stopped = true; closed.resolve(); return closed.promise; },
-          async capture({ maxSide, secondarySide }) {
+          async capture({ maxSide, secondarySide, gray }) {
             const capturedAtMs = h.now;
             pictures.push({ maxSide, secondarySide, capturedAtMs, target });
             if (h.blocked) await h.blocked.promise;
@@ -1460,7 +1463,10 @@ function windowHarness() {
               width, height: 50, capturedAtMs, elapsedMs: 12, windowIdentity: target.key,
               jpegBase64: [target.title, target.pid, capturedAtMs, width].join("/")
             });
-            return { ...image(maxSide), ...(secondarySide ? { secondary: image(secondarySide) } : {}) };
+            return {
+              ...image(maxSide), ...(secondarySide ? { secondary: image(secondarySide) } : {}),
+              ...(gray ? { gray: new Uint8Array(320 * 180).fill(capturedAtMs >= 5300 ? 120 : 0) } : {})
+            };
           }
         };
         cameras.push(camera);
@@ -1482,6 +1488,72 @@ function visualFire(h) {
 
 const sentImages = content => Array.isArray(content)
   ? content.filter(item => item.type === "image").map(item => item.source.data) : [];
+
+test("同名の別プロセスに切り替えると撮影を更新し、プロセス名だけをタイトルと共に保存する", async () => {
+  const probe = windowHarness();
+  const h = await startServer(probe);
+  const title = "同じ名前";
+  const choose = (pid, processName) => ({ title, selection: { pid, processName, hwnd: "44", processStartedAt: "55" } });
+  try {
+    const game = choose(23420, "Game");
+    const launcher = choose(2348, "Launcher");
+    const set = await post(h.url, "/api/vision-target", game);
+    assert.deepEqual(set.json.visionTarget, game);
+    assert.equal((await post(h.url, "/api/stream/start", { device: "Mic" })).status, 200);
+    await waitUntil(() => probe.cameras.length === 1);
+    assert.equal(probe.cameras[0].target.pid, game.selection.pid);
+    await post(h.url, "/api/vision-target", launcher);
+    await waitUntil(() => probe.cameras.length === 2);
+    assert.ok(probe.cameras[0].stopped);
+    assert.equal(probe.cameras[1].target.pid, launcher.selection.pid);
+    assert.equal((await post(h.url, "/api/discord/vision-target", game)).status, 200);
+    const saved = createFileSettingsStore({ path: h.settingsPath });
+    assert.equal(saved.getWindowProcess("stream"), "Launcher");
+    assert.equal(saved.getWindowProcess("discord"), "Game");
+    assert.doesNotMatch(readFileSync(h.settingsPath, "utf8"), /processStartedAt|hwnd/);
+    assert.equal((await post(h.url, "/api/vision-target", { title, selection: { pid: 123 } })).status, 400);
+    await post(h.url, "/api/vision-target", { title });
+    assert.equal(saved.getWindowProcess("stream"), null);
+    await post(h.url, "/api/stream/stop");
+  } finally { await h.cleanup(); }
+});
+
+test("配信とDiscordで同名の別個体に切り替えると直感の保留と旧画像を破棄する", async () => {
+  for (const venue of ["stream", "discord"]) {
+    const probe = windowHarness();
+    let source = null, pending = null;
+    const h = await startServer({
+      ...probe,
+      visualExperienceFactory: hooks => ({
+        setSource(key) { source = key; },
+        stop() {
+          source = pending = null;
+          hooks.onReset({ keepExperience: false });
+        },
+        peek: () => pending,
+        take: () => null
+      })
+    });
+    try {
+      const path = venue === "discord" ? "/api/discord/vision-target" : "/api/vision-target";
+      const select = pid => post(h.url, path, {
+        title: "同じ名前", selection: { pid, processName: "Game", hwnd: "44", processStartedAt: String(pid) }
+      });
+      assert.equal((await select(23420)).status, 200);
+      if (venue === "discord") await openDiscord(h);
+      else assert.equal((await post(h.url, "/api/stream/start", { device: "Mic" })).status, 200);
+      const old = source;
+      assert.ok(old);
+      const snapshot = pending = { isCurrent: () => source === old };
+      assert.equal((await select(2348)).status, 200);
+      assert.ok(source);
+      assert.equal(snapshot.isCurrent(), false);
+      assert.equal(pending, null);
+      await waitUntil(() => probe.cameras.some(camera => camera.target.pid === 2348));
+      assert.equal((await post(h.url, "/api/stream/stop")).status, 200);
+    } finally { await h.cleanup(); }
+  }
+});
 
 test("WGC 配信で履歴・OCR・発話を共有し、状態遷移と実際の送信画像だけを通知する", async () => {
   const probe = windowHarness();
@@ -1700,4 +1772,195 @@ if (process.env.SOUL_WGC_FIXTURE === "1") {
       await f.stop();
     }
   });
+}
+
+test("直感は接続済みの指定窓だけを観測し、VC移動・退出・切断・OFFで世代を分ける", async () => {
+  /** @type {Array<{key: object; title: string; stopped: boolean}>} */
+  const sources = [];
+  const h = await startServer({
+    graceMs: 60000,
+    visualExperienceFactory: hooks => ({
+      peek: () => null,
+      take: () => null,
+      setSource(key, title) {
+        sources.push({ key, title, stopped: false });
+        hooks.onEvent({ kind: "started", startTick: 43, atMs: 4200 });
+      },
+      stop() {
+        const current = sources.at(-1);
+        assert.ok(current && !current.stopped);
+        current.stopped = true;
+        hooks.onReset({ keepExperience: false });
+      }
+    })
+  });
+  const sse = openEvents(h.url);
+  try {
+    await waitUntil(() => sse.events.some(e => e.event === "state"));
+    assert.equal(sources.length, 0);
+    const opened = await openDiscord(h);
+    assert.deepEqual(opened.visualIntuition, { stream: true, discord: true });
+    assert.equal(sources.length, 1);
+    assert.equal(sources[0].title, "偽のゲームの窓");
+    await waitUntil(() => sse.events.some(e => e.event === "visualIntuition"));
+    assert.deepEqual(sse.events.find(e => e.event === "visualIntuition")?.data,
+      { kind: "started", startTick: 43, atMs: 4200, venue: "discord" });
+    assert.equal((await post(h.url, "/api/visual-intuition", { venue: "stream", enabled: false })).status, 200);
+    assert.equal(sources[0].stopped, false);
+    assert.equal((await post(h.url, "/api/discord/vision-target", { title: "  次の窓  " })).status, 200);
+    assert.equal(sources[0].stopped, true);
+    assert.equal(sources[1].title, "  次の窓  ");
+    h.fake.setConnectionStatus("disconnected");
+    assert.equal(sources[1].stopped, true);
+    assert.equal(sources.length, 2);
+    h.fake.setConnectionStatus("ready");
+    await waitUntil(() => sources.length === 3);
+    h.fake.moveBot(CHANNEL_2);
+    await waitUntil(() => sources.length === 4);
+    assert.equal(sources[2].stopped, true);
+    assert.equal((await post(h.url, "/api/discord/vc", { action: "leave" })).status, 200);
+    assert.equal(sources[3].stopped, true);
+    assert.equal(sources.length, 4);
+    assert.equal((await post(h.url, "/api/discord/vc", { action: "join", channelId: CHANNEL_2 })).status, 200);
+    assert.equal(sources.length, 5);
+    assert.equal((await post(h.url, "/api/visual-intuition", { venue: "discord", enabled: false })).status, 200);
+    assert.equal(sources[4].stopped, true);
+    await post(h.url, "/api/discord/vision-target", { title: null });
+    await post(h.url, "/api/visual-intuition", { venue: "discord", enabled: true });
+    assert.equal(sources.length, 5);
+    await post(h.url, "/api/discord/vision-target", { title: "最後の窓" });
+    assert.equal(sources.length, 6);
+    assert.equal((await post(h.url, "/api/stream/stop")).status, 200);
+    assert.equal(sources.every(s => s.stopped), true);
+    assert.equal(new Set(sources.map(s => s.key)).size, sources.length);
+  } finally {
+    sse.close();
+    await h.cleanup();
+  }
+});
+
+test("配信の共有撮影から直感の起点を送信し、直感OFFでもOCRと通常画像を引き続き使える", async () => {
+  const probe = windowHarness();
+  const { h: clock, windowCapture, cameras, pictures, timers, ocrFrames } = probe;
+  let observationTimer;
+  const h = await startServer({
+    ...probe,
+    visualExperienceFactory: hooks => createVisualExperience({
+      ...hooks, captureImpl: windowCapture.captureForObservation,
+      nowImpl: () => clock.now, clockImpl: () => clock.now,
+      setTimeoutImpl(run, delay) { return observationTimer = { run, delay }; },
+      clearTimeoutImpl() { observationTimer = null; }
+    })
+  });
+  try {
+    await post(h.url, "/api/vision-target", { title: "Game" });
+    await post(h.url, "/api/stream/start", { device: "Mic" });
+    await waitUntil(() => !!observationTimer && ocrFrames.length === 1);
+    assert.equal(cameras.length, 1);
+    assert.equal(pictures.length, 1, "最初の履歴・OCR・直感は同一撮影");
+    for (let i = 1; i <= 63; i++) {
+      const { run, delay } = observationTimer;
+      observationTimer = null;
+      clock.now += delay;
+      run();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    await waitUntil(() => h.visionAsks.length === 1);
+    assert.deepEqual(sentImages(h.visionAsks[0]), ["Game/42/5300/1024", "Game/42/6300/1024", "Game/42/7300/1024"]);
+    assert.match(h.visionAsks[0].at(-1).text, /直感/);
+    await post(h.url, "/api/visual-intuition", { venue: "stream", enabled: false });
+    assert.equal(observationTimer, null);
+    assert.equal(cameras[0].stopped, false);
+    clock.now += 500;
+    timers.get(1300)();
+    await waitUntil(() => ocrFrames.length === 2);
+    assert.equal((await visualFire(h)).status, 202);
+    assert.equal(h.visionAsks.length, 2);
+    assert.doesNotMatch(h.visionAsks[1].at(-1).text, /直感/);
+    assert.equal(cameras.length, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+async function checkDeferredVisualReply(setting, connection, manualFire) {
+  const thought = Promise.withResolvers();
+  const asks = [], spoken = [];
+  let ready, pending, source;
+  const h = await startServer({
+    localTasks: {
+      spoken, async run() { return ""; },
+      async ask(content) { asks.push(content); return thought.promise; }
+    },
+    visualExperienceFactory(hooks) {
+      ready = () => {
+        const key = source;
+        pending = {
+          frames: [{ capturedAtMs: 1000, jpegBase64: "YWJj" }],
+          startTick: 0, confirmedTick: 20, readyAtMs: 3000,
+          isCurrent: () => key === source
+        };
+        hooks.onReady();
+      };
+      return {
+        setSource(key) { source = key; },
+        stop() { source = pending = null; hooks.onReset({ keepExperience: false }); },
+        peek: () => pending,
+        take() { const item = pending; pending = null; return item; }
+      };
+    }
+  });
+  const sse = openEvents(h.url);
+  try {
+    await openDiscord(h);
+    h.server.setSelfFireEnabled(true);
+    ready();
+    await waitUntil(() => asks.length === 1);
+    h.orchestrator.record.hooks.getBuffer().append({ startMs: 0, endMs: 900, text: "前の部屋の発言" });
+    const manual = manualFire ? post(h.url, "/api/fire") : null;
+    if (manual) await waitUntil(() => sse.events.some(e => e.event === "visualIntuition" && e.data.kind === "response-wait"));
+    ready();
+    if (setting === "off") {
+      assert.equal((await post(h.url, "/api/visual-intuition", { venue: "discord", enabled: false })).status, 200);
+    } else if (setting === "unset") {
+      assert.equal((await post(h.url, "/api/discord/vision-target", { title: null })).status, 200);
+    }
+    if (connection === "leave") {
+      await post(h.url, "/api/discord/vc", { action: "leave" });
+      await post(h.url, "/api/discord/vc", { action: "join", channelId: CHANNEL_2 });
+    } else if (connection === "move") {
+      h.fake.moveBot(CHANNEL_2);
+    } else if (connection === "reconnect") {
+      h.fake.setConnectionStatus("disconnected");
+      h.fake.setConnectionStatus("ready");
+    }
+    assert.equal(pending, null);
+    thought.resolve({ replyText: "前の部屋への返事です。" });
+    const same = connection === "same";
+    if (manual) {
+      const { json } = await manual;
+      if (same) assert.equal(json.fired, true);
+      else assert.equal(json.reason, "inactive");
+    }
+    await waitUntil(() => h.server.getQuietGap()?.soulIdle === true);
+    assert.equal(h.judgeRequests.length, same && !manual ? 1 : 0);
+    assert.equal(asks.length, same && manual ? 2 : 1);
+    assert.deepEqual(spoken, same && manual ? ["前の部屋への返事です。"] : []);
+  } finally {
+    thought.resolve({ replyText: "<silent>" });
+    sse.close();
+    await h.cleanup();
+  }
+}
+
+test("旧VCで保留した直感と人の発言を、新しいVCへ持ち込まない", () =>
+  checkDeferredVisualReply("on", "leave", true));
+
+for (const setting of ["off", "unset"]) {
+  for (const connection of ["same", "move", "reconnect", "leave"]) {
+    for (const manual of [false, true]) {
+      test("撮影停止後の通常応答 " + [setting, connection, manual ? "manual" : "after-busy"].join("/"),
+        () => checkDeferredVisualReply(setting, connection, manual));
+    }
+  }
 }

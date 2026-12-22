@@ -410,10 +410,10 @@ test("Domain F ①の教え: Discord の教えの名前で①の最後（思い�
   assert.deepEqual(warnings, [], "教えのファイルが読める（警告が出ない）");
   assert.deepEqual(
     skills.map((s) => s.name),
-    ["screen", "recall", "venue-discord"]
+    ["screen", "recall", "silence", "venue-discord"]
   );
-  assert.equal(skills[2].body, VENUE_DISCORD_BODY);
-  assert.equal(skills[2].path, "skills/venue-discord.md");
+  assert.equal(skills[3].body, VENUE_DISCORD_BODY);
+  assert.equal(skills[3].path, "skills/venue-discord.md");
   const prompt = appendSoulSkills("固定の指示", loadSoulSkills({ names, wording: CALL_WORDING }));
   assert.ok(prompt.endsWith(VENUE_DISCORD_BODY));
   // 配信（教え無し）は今の並び（venue-discord を足さない）。

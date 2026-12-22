@@ -1986,7 +1986,8 @@ test("createConversationInstructionHooks: getSoulSkills は①に足す教えと
   assert.deepEqual(skills, listSoulSkills());
   assert.deepEqual(skills.map((s) => [s.name, s.path]), [
     ["screen", "skills/screen.md"],
-    ["recall", "skills/recall.md"]
+    ["recall", "skills/recall.md"],
+    ["silence", "skills/silence.md"]
   ]);
   assert.equal(skills.map((s) => s.body).join("\n\n"), loadSoulSkills(), "①に足す本文と同じ");
   const injected = createConversationInstructionHooks(settings, () => "claude", undefined, () => [{ name: "x", path: "skills/x.md", body: "b" }]);
@@ -3267,7 +3268,7 @@ test("体なしの結線（main）: 体は使う時点で今のロールから�
 test("会話指示の編集画面とロールの新しいセッションに同じ教えを使う", () => {
   const hooks = createConversationInstructionHooks({ getConversationInstructionProfile: () => ({}) }, () => "mio");
   const skills = hooks.getSoulSkills();
-  assert.deepEqual(skills.map((s) => s.name), ["screen", "recall"]);
+  assert.deepEqual(skills.map((s) => s.name), ["screen", "recall", "silence"]);
   const prompt = buildRoleSessionSystemPrompt(MODEL_IDENTITIES.cody, "本人の指示");
   assert.ok(prompt.includes("本人の指示"));
   assert.ok(prompt.endsWith(skills.map((s) => s.body).join("\n\n")));

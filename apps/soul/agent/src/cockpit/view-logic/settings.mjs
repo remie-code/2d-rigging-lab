@@ -111,9 +111,9 @@ export function withSavedWindow(options, saved) {
 
 /**
  * ウインドウ一覧（GET /api/windows 応答）→ select の option 列 + エラー欄文言（loadWindows :592-613）。
- * option は value=title・label="title (processName)"（:604-605）。空一覧は
+ * 実窓は識別情報を value に含める。空一覧は
  * 「(window enumeration failed)」/「(no windows)」（:596-600）。エラー欄は `"windows: " + error`（:609）。
- * @param {{ windows?: Array<{ title: string; processName?: string }> | null; error?: string | null } | null | undefined} j
+ * @param {{ windows?: Array<{ title: string; processName?: string; pid?: number; hwnd?: string; processStartedAt?: string | null }> | null; error?: string | null } | null | undefined} j
  * @returns {DeviceListView}
  */
 export function windowListView(j) {
@@ -123,9 +123,36 @@ export function windowListView(j) {
     return { options: [{ value: "", label: error ? "(window enumeration failed)" : "(no windows)" }], errorText };
   }
   return {
-    options: j.windows.map((w) => ({ value: w.title, label: windowOptionTitle(w.title) + " (" + w.processName + ")" })),
+    options: j.windows.map(w => {
+      const label = windowOptionTitle(w.title) + " (" + w.processName + ")";
+      if (!w.hwnd || !w.processName) return { value: w.title, label };
+      const { title, processName, pid, hwnd, processStartedAt } = w;
+      const selection = processStartedAt ? { processName, pid, hwnd, processStartedAt } : { processName };
+      const duplicate = j.windows.some(other => other !== w && other.title === title && other.processName === processName);
+      return { value: JSON.stringify([title, pid, hwnd, processStartedAt]), label: duplicate ? label + " PID " + pid : label,
+        target: { title, selection } };
+    }),
     errorText
   };
+}
+
+export function windowChoice(options, value) {
+  return options.find(o => o.value === value)?.target ?? { title: value };
+}
+
+// A saved title must never silently select a different process during refresh.
+export function restoreWindowChoice(options, title, selection) {
+  if (!title) return { options, value: "" };
+  const candidates = options.filter(o => o.target?.title === title &&
+    (!selection || o.target.selection.processName === selection.processName));
+  const exact = candidates.find(o => selection?.hwnd && o.target.selection.hwnd === selection.hwnd &&
+    o.target.selection.pid === selection.pid && o.target.selection.processStartedAt === selection.processStartedAt);
+  if (exact || candidates.length === 1) return { options, value: (exact ?? candidates[0]).value };
+  if (!selection && !candidates.length) return { options: withSavedWindow(options, title), value: title };
+  const value = JSON.stringify([title, selection?.processName]);
+  const label = windowOptionTitle(title) + (selection ? " (" + selection.processName + ")" : "") +
+    (candidates.length ? "（候補が複数）" : "（今は見当たらない）");
+  return { options: [...options, { value, label, target: { title, selection } }], value };
 }
 
 /**

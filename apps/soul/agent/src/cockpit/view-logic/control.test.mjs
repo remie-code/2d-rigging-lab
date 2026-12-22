@@ -55,6 +55,7 @@ test("fireNoteFromFireResponse: 503 は未結線文言・fired:false は reason�
     "not fired: ears-not-running"
   );
   assert.equal(fireNoteFromFireResponse({ status: 200, j: { fired: false } }), "not fired: unknown");
+  assert.equal(fireNoteFromFireResponse({ status: 200, j: { fired: false, reason: "intentional-silence" } }), null);
   // 受理（202 {fired:true}）はノートを変えない（押下時 "" クリア済みの挙動を保存）。
   assert.equal(fireNoteFromFireResponse({ status: 202, j: { fired: true, state: "thinking" } }), null);
   assert.equal(fireNoteFromFireResponse({ status: 200, j: null }), null);

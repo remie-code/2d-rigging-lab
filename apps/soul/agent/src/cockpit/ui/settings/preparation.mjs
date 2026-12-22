@@ -1,6 +1,6 @@
 // @ts-check
 import { html, useState, useEffect, useLayoutEffect, useMemo, useRef } from "../../vendor/htm.preact.standalone.mjs";
-import { windowListView, withSavedWindow, savedDeviceSelection, directAudioToggleView } from "../../view-logic/settings.mjs";
+import { windowListView, restoreWindowChoice, savedDeviceSelection, directAudioToggleView } from "../../view-logic/settings.mjs";
 import { isDiscordVenue } from "../../view-logic/discord.mjs";
 
 /**
@@ -34,9 +34,31 @@ export function DirectAudioToggle({ experience, enabled, supported, saving, erro
   `;
 }
 
+/** @param {{ venue: "stream" | "discord"; enabled?: boolean; saving: boolean;
+ * onSave: (venue: "stream" | "discord", enabled: boolean) => void }} props */
+export function VisualIntuitionToggle({ venue, enabled, saving, onSave }) {
+  const id = venue + "-visual-intuition-enabled";
+  const known = typeof enabled === "boolean";
+  return html`
+    <div class="drawer-row">
+      <label for=${id}>画面の直感</label>
+      <input id=${id} type="checkbox" checked=${enabled === true} disabled=${!known || saving}
+        aria-describedby=${id + "-hint"}
+        onChange=${(/** @type {any} */ event) => {
+          const input = event.currentTarget;
+          const next = input.checked;
+          input.checked = enabled;
+          onSave(venue, next);
+        }} />
+      <span class="prep-toggle-state">${known ? enabled ? "ON" : "OFF" : "設定を確認中"}</span>
+      <span class="drawer-hint" id=${id + "-hint"}>指定した窓の変化に気づくと、自発発話が OFF でも黙って考えます。</span>
+    </div>
+  `;
+}
+
 const captureLabels = new Map([
   ["unset", "未設定"], ["waiting", "待機中"], ["capturing", "取得中"],
-  ["minimized", "最小化中"], ["notFound", "対象なし"], ["failed", "取得失敗"]
+  ["minimized", "最小化中"], ["notFound", "対象なし"], ["ambiguous", "候補が複数"], ["failed", "取得失敗"]
 ]);
 
 /** @param {{ state?: string; title?: string | null }} props */
@@ -89,11 +111,24 @@ export function usePreparation({ settings, doFetch, postJson, saveStreamPrep, no
       .catch((/** @type {unknown} */ e) => report("windows", e)));
 
   const savedWindow = settings && settings.visionTarget ? settings.visionTarget.title ?? null : null;
-  const winOptions = useMemo(() => withSavedWindow(listedWindows, savedWindow), [listedWindows, savedWindow]);
+  const savedSelection = settings?.visionTarget?.selection;
+  const { options: winOptions, value: savedValue } = useMemo(() =>
+    restoreWindowChoice(listedWindows, savedWindow, savedSelection), [listedWindows, savedWindow, savedSelection]);
   useLayoutEffect(() => {
-    setWinSelected((/** @type {string} */ current) => savedDeviceSelection(winOptions, savedWindow, current, winEditedRef.current));
-  }, [winOptions, savedWindow]);
+    setWinSelected((/** @type {string} */ current) => savedDeviceSelection(winOptions, savedValue, current, winEditedRef.current));
+  }, [winOptions, savedValue]);
   const streamPrep = settings?.streamPrep;
+  /** @param {"stream" | "discord"} venue @param {boolean} enabled */
+  const saveVisualIntuition = (venue, enabled) =>
+    saveStreamPrep(async () => {
+      const result = await postJson("/api/visual-intuition", { venue, enabled });
+      const saved = result.j?.visualIntuition;
+      if (!result.ok || saved?.[venue] !== enabled || typeof saved.stream !== "boolean" || typeof saved.discord !== "boolean") {
+        throw result;
+      }
+      return result;
+    }).catch(error => report("visualIntuition", error));
+
   /** @param {"stream" | "discord"} experience @param {boolean} enabled */
   const saveDirectAudio = async (experience, enabled) => {
     try {
@@ -112,7 +147,7 @@ export function usePreparation({ settings, doFetch, postJson, saveStreamPrep, no
   useEffect(() => { loadWindows(); }, []);
   return {
     pending, runOnce, listedWindows, winOptions, winSelected, setWinSelected, winEditedRef, report,
-    loadWindows, savedWindow, streamPrep, discordVenue, saveDirectAudio, saveWindowAudio
+    loadWindows, savedWindow, streamPrep, discordVenue, saveVisualIntuition, saveDirectAudio, saveWindowAudio
   };
 }
 
@@ -125,7 +160,7 @@ export function readPreparationResponse(response) {
 export const PREPARATION_CSS = `
 .cockpit-settings-modal .prep-panel:not([hidden]) { display: flex; flex-direction: column; }
 .prep-panel > * { flex: none; }
-.prep-panel h3:not(:first-child) { margin-top: 12px; }
+.prep-panel h3:not(:first-child) { margin-top: 8px; }
 .prep-panel .drawer-row { padding-block: 5px; gap: 6px var(--row-gap); }
 .prep-panel .drawer-row > :is(button, select, input:not([type=checkbox])) { min-height: 35px; }
 .prep-panel .drawer-row button { min-width: 68px; font-weight: 600; }
@@ -142,7 +177,7 @@ export const PREPARATION_CSS = `
   display: inline-block; width: 5em; white-space: nowrap; font-weight: 600; color: var(--muted);
 }
 .prep-panel .capture-status[data-state=capturing] { color: var(--teal); }
-.prep-panel .capture-status:is([data-state=minimized],[data-state=notFound],[data-state=failed]) { color: var(--amber); }
+.prep-panel .capture-status:is([data-state=minimized],[data-state=notFound],[data-state=ambiguous],[data-state=failed]) { color: var(--amber); }
 .prep-panel .prep-toggle-state { color: var(--muted); font-size: 12px; font-weight: 600; }
 .prep-panel input:checked + .prep-toggle-state { color: var(--teal); }
 .prep-panel .prepare-more { margin: 12px 0 0; border-top: 1px solid var(--border); padding: 0; }

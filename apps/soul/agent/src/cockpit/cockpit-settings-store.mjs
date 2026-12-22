@@ -145,9 +145,12 @@ export const CONVERSATION_INSTRUCTIONS_SETTINGS_KEY = "conversationInstructions"
  *   getLastChannelUrl: () => string | null;
  *   setLastChannelUrl: (url: string | null) => void;
  *   getVisionTarget: () => string | null;
+ *   getVisualIntuitionSettings: () => { stream: boolean; discord: boolean };
+ *   setVisualIntuitionEnabled: (venue: "stream" | "discord", enabled: boolean) => boolean;
  *   getVisionHistory: () => ReturnType<typeof normalizeVisionHistorySettings>;
  *   setVisionHistory: (value: unknown) => void;
- *   setVisionTarget: (title: string | null) => void;
+ *   getWindowProcess: (kind: "stream" | "discord") => string | null;
+ *   setVisionTarget: (title: string | null, processName?: string | null) => void;
  *   getAudioDevice: () => string | null;
  *   setAudioDevice: (name: string | null) => void;
  *   getSelfFireEnabled: () => boolean | null;
@@ -186,7 +189,7 @@ export const CONVERSATION_INSTRUCTIONS_SETTINGS_KEY = "conversationInstructions"
  *   getDiscordPrep: () => { guildId: string | null; channelId: string | null; sttEngine: string | null };
  *   setDiscordPrep: (patch: { guildId?: string | null; channelId?: string | null; sttEngine?: string | null }) => void;
  *   getDiscordVisionTarget: () => string | null;
- *   setDiscordVisionTarget: (title: string | null) => void;
+ *   setDiscordVisionTarget: (title: string | null, processName?: string | null) => void;
  *   getLocalStt: () => { threads: number; preRollMs: number; silencePadMs: number; hotwords: string[]; hotwordsScore: number; coughMaxChars: number; coughSpeechThreshold: number };
  *   getConversationInstructionOverrides: () => Record<string, string>;
  *   getConversationInstruction: (brainId: string) => string | null;
@@ -232,7 +235,7 @@ export function createFileSettingsStore(options = {}) {
   }
 
   /** @param {Record<string, boolean>} patch */
-  function writeAudioPreference(patch) {
+  function writeBooleanPreference(patch) {
     let existing = {};
     try {
       existing = JSON.parse(readFileSync(filePath, "utf8"));
@@ -317,6 +320,16 @@ export function createFileSettingsStore(options = {}) {
     setLastChannelUrl(url) {
       writeMerged({ lastChannelUrl: url ?? null });
     },
+    getVisualIntuitionSettings() {
+      const all = readAll();
+      return { stream: all.streamVisualIntuitionEnabled !== false, discord: all.discordVisualIntuitionEnabled !== false };
+    },
+    setVisualIntuitionEnabled(venue, enabled) {
+      if ((venue !== "stream" && venue !== "discord") || typeof enabled !== "boolean") {
+        throw new TypeError("invalid visual intuition preference");
+      }
+      return writeBooleanPreference({ [venue + "VisualIntuitionEnabled"]: enabled });
+    },
     getVisionHistory() {
       return normalizeVisionHistorySettings(readAll().visionHistory);
     },
@@ -324,12 +337,15 @@ export function createFileSettingsStore(options = {}) {
       writeMergedStrict({ visionHistory: normalizeVisionHistorySettings(value) });
     },
 
+    getWindowProcess(kind) {
+      return asStringOrNull(readAll()[kind === "discord" ? "discordVisionProcess" : "visionProcess"]);
+    },
     getVisionTarget() {
       return normalizeWindowTitle(readAll().visionTarget);
     },
     /** @param {string | null} title */
-    setVisionTarget(title) {
-      writeMerged({ visionTarget: normalizeWindowTitle(title) });
+    setVisionTarget(title, processName = null) {
+      writeMerged({ visionTarget: normalizeWindowTitle(title), visionProcess: title ? processName : null });
     },
     getAudioDevice() {
       return asStringOrNull(readAll().audioDevice);
@@ -410,7 +426,7 @@ export function createFileSettingsStore(options = {}) {
         throw new TypeError("invalid direct audio preference");
       }
       const key = experience === "stream" ? "streamDirectAudioEnabled" : "discordDirectAudioEnabled";
-      return writeAudioPreference({ [key]: enabled });
+      return writeBooleanPreference({ [key]: enabled });
     },
     getWindowAudioSettings() {
       const all = readAll();
@@ -421,7 +437,7 @@ export function createFileSettingsStore(options = {}) {
         throw new TypeError("invalid window audio preference");
       }
       const key = experience === "stream" ? "streamWindowAudioEnabled" : "discordWindowAudioEnabled";
-      return writeAudioPreference({ [key]: enabled });
+      return writeBooleanPreference({ [key]: enabled });
     },
     getTtsEngine() {
       return asStringOrNull(readAll().ttsEngine);
@@ -506,8 +522,8 @@ export function createFileSettingsStore(options = {}) {
       return normalizeWindowTitle(readAll().discordVisionTarget);
     },
     /** @param {string | null} title */
-    setDiscordVisionTarget(title) {
-      writeMerged({ discordVisionTarget: normalizeWindowTitle(title) });
+    setDiscordVisionTarget(title, processName = null) {
+      writeMerged({ discordVisionTarget: normalizeWindowTitle(title), discordVisionProcess: title ? processName : null });
     },
     getDiscordChatChannel() {
       const channel = readAll().discordChatChannel;

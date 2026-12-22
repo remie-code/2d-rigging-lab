@@ -1,0 +1,343 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { setImmediate as turn } from "node:timers/promises";
+import { createVisualExperience } from "./visual-experience.mjs";
+import { createVenueWindowCapture } from "../cockpit/venue/window-capture.mjs";
+
+const title = " Game ";
+const epoch = 1_000_000;
+const blank = new Uint8Array(320 * 180);
+function draw(...cells) {
+  const gray = blank.slice();
+  for (const cell of cells) {
+    for (let y = 0; y < 20; y++) {
+      const offset = y * 320 + cell * 20;
+      gray.fill(120, offset, offset + 20);
+    }
+  }
+  return gray;
+}
+const first = draw(4);
+const both = draw(4, 9);
+
+function setup(options = {}) {
+  let timer;
+  const h = {
+    now: epoch, events: [], resets: [], ready: 0, window: "original",
+    slot: () => (h.now - epoch) / 100,
+    pixels: tick => tick < 43 ? blank : first,
+    deliver: image => image,
+    async start(key = 1, name = title) {
+      h.live.setSource(key, name);
+      await turn();
+    },
+    async step(slots = 1) {
+      const next = timer;
+      assert.ok(next);
+      timer = null;
+      h.now += next.delay + (slots - 1) * 100;
+      next.callback();
+      await turn();
+    },
+    async until(slot) {
+      while (h.slot() < slot) await h.step();
+    },
+    kinds: () => h.events.map(event => event.kind)
+  };
+  h.live = createVisualExperience({
+    captureImpl() {
+      const windowIdentity = h.window;
+      return h.deliver({
+        windowIdentity, isCurrent: () => h.window === windowIdentity,
+        capturedAtMs: h.now, gray: h.pixels(h.slot()), jpegBase64: "jpeg" + h.slot(),
+        width: 1024, height: 576
+      });
+    },
+    nowImpl: () => h.now,
+    clockImpl: () => h.now - epoch,
+    setTimeoutImpl(callback, delay) {
+      assert.ok(!timer);
+      return timer = { callback, delay };
+    },
+    clearTimeoutImpl(id) { if (timer === id) timer = null; },
+    onEvent(event) { h.events.push(event); },
+    onReset({ keepExperience }) { h.resets.push(keepExperience); },
+    onReady() { h.ready++; h.consume?.(); },
+    ...options
+  });
+  return h;
+}
+
+test("the first eligible image is pinned for exactly two seconds and can only be taken once", async () => {
+  const h = setup();
+  await h.start();
+  await h.until(62);
+  assert.deepEqual(h.kinds(), ["started"]);
+  assert.equal(h.live.take(), null);
+  assert.equal(h.ready, 0);
+  await h.step();
+  assert.equal(h.ready, 1);
+  assert.deepEqual(h.kinds(), ["started", "ready"]);
+  assert.equal(h.live.peek().readyAtMs, epoch + 6300);
+  const snapshot = h.live.take();
+  assert.equal(snapshot.startTick, 43);
+  assert.equal(snapshot.confirmedTick, 63);
+  assert.deepEqual(snapshot.frames.map(f => f.jpegBase64), ["jpeg43", "jpeg53", "jpeg63"]);
+  assert.equal(h.live.take(), null);
+  assert.equal(h.live.peek(), null);
+  assert.equal(snapshot.isCurrent(), true);
+  await h.until(163);
+  assert.equal(snapshot.isCurrent(), false);
+  assert.equal(h.ready, 1);
+  h.live.stop();
+});
+
+test("a second start on the confirmation tick is counted, merged once, then a long hold keeps the first and newest", async () => {
+  const h = setup();
+  h.pixels = tick => tick < 43 ? blank : tick < 63 ? first : both;
+  await h.start();
+  await h.until(143);
+  assert.deepEqual(h.kinds(), ["started", "ready", "started", "merged"]);
+  assert.deepEqual(h.events.map(e => e.startTick), [43, 43, 63, 63]);
+  assert.equal(h.live.stats().historyCount, 2);
+  assert.equal(h.ready, 1);
+  const snapshot = h.live.take();
+  assert.equal(snapshot.readyAtMs, epoch + 6300);
+  assert.deepEqual(snapshot.frames.map(f => f.tick), [43, 63, 143]);
+  assert.equal(h.live.take(), null);
+  h.live.stop();
+  assert.equal(snapshot.isCurrent(), false);
+});
+
+test("synchronous consumption permits a second pending thought without invalidating the first dispatch", async () => {
+  const h = setup();
+  h.pixels = tick => tick < 43 ? blank : tick < 63 ? first : both;
+  let early;
+  h.consume = () => { early ??= h.live.take(); };
+  await h.start();
+  await h.until(83);
+  assert.equal(h.ready, 2);
+  assert.deepEqual(h.kinds(), ["started", "ready", "started", "ready"]);
+  assert.equal(early.startTick, 43);
+  assert.equal(early.isCurrent(), true);
+  assert.equal(h.live.peek().startTick, 63);
+  assert.equal(h.live.take().startTick, 63);
+  assert.equal(h.live.peek(), null);
+  await h.start(2);
+  assert.equal(early.isCurrent(), false);
+  assert.deepEqual(h.resets, [false]);
+  assert.equal(h.live.stats().historyCount, 0);
+  h.live.stop();
+});
+
+test("a missing origin never falls back to a later JPEG and a suppressed repetition is still counted", async () => {
+  const h = setup();
+  h.pixels = tick => tick < 43 || tick >= 107 ? blank : first;
+  h.deliver = image => h.slot() === 43 ? { ...image, jpegBase64: "" } : image;
+  await h.start();
+  await h.until(127);
+  assert.deepEqual(h.kinds(), ["started", "unavailable", "started", "suppressed"]);
+  assert.equal(h.live.stats().historyCount, 2);
+  assert.equal(h.events.at(-1).count, 2);
+  assert.equal(h.ready, 0);
+  assert.equal(h.live.take(), null);
+  h.live.stop();
+});
+
+test("gaps make incomplete features incomparable but a valid first frame remains available", async () => {
+  for (const jump of [false, true]) {
+    const h = setup();
+    await h.start();
+    await h.until(43);
+    if (jump) await h.step(24);
+    else {
+      h.deliver = () => ({ error: { kind: "gap" } });
+      await h.step();
+      h.deliver = image => image;
+      await h.until(63);
+    }
+    assert.deepEqual(h.kinds(), ["started", "ready"]);
+    assert.equal(h.events.at(-1).comparable, false);
+    assert.equal(h.live.stats().historyCount, 0);
+    const snapshot = h.live.take();
+    assert.equal(snapshot.confirmedTick, 63);
+    assert.equal(snapshot.frames[0].tick, 43);
+    assert.equal(snapshot.frames.at(-1).tick, jump ? 67 : 63);
+    h.live.stop();
+  }
+});
+
+test("an expired 90s hold clears one notification without discarding a newer candidate", async () => {
+  const h = setup();
+  h.pixels = tick => tick < 43 ? blank : tick < 935 ? first : both;
+  await h.start();
+  await h.until(63);
+  const early = h.live.peek();
+  await h.until(942);
+  assert.ok(h.live.peek());
+  await h.step();
+  assert.equal(h.live.peek(), null);
+  assert.equal(early.isCurrent(), false);
+  assert.deepEqual(h.resets, [true]);
+  await h.until(955);
+  assert.deepEqual(h.kinds(), ["started", "ready", "started", "expired", "ready"]);
+  assert.equal(h.live.take().startTick, 935);
+  assert.equal(h.ready, 2);
+  assert.equal(h.live.stats().historyCount, 2);
+  h.live.stop();
+});
+
+test("a 10s image outage expires the pending thought, with no revival or duplicate reset on recovery", async () => {
+  const h = setup();
+  await h.start();
+  await h.until(63);
+  h.deliver = () => ({ error: { kind: "gap" } });
+  await h.step(100);
+  assert.equal(h.live.take(), null);
+  h.deliver = image => image;
+  await h.step();
+  assert.equal(h.live.peek(), null);
+  assert.deepEqual(h.resets, [true]);
+  assert.deepEqual(h.kinds(), ["started", "ready", "expired"]);
+  h.live.stop();
+});
+
+test("after minimization only the same window can inherit experience, including elapsed recovery time", async () => {
+  for (const [duration, same, expectedCount] of [[300, true, 2], [45000, true, 1.5], [54000, true, 1], [300, false, 1]]) {
+    const h = setup();
+    await h.start();
+    await h.until(63);
+    const snapshot = h.live.peek();
+    h.deliver = () => ({ error: { kind: "minimized" } });
+    await h.step();
+    assert.equal(snapshot.isCurrent(), false);
+    assert.equal(h.live.peek(), null);
+    assert.deepEqual(h.resets, [true]);
+    if (!same) h.window = "replacement";
+    h.deliver = image => image;
+    h.pixels = tick => tick < duration + 43 ? blank : first;
+    await h.step(duration - 64);
+    await h.until(duration + 63);
+    const event = h.events.at(-1);
+    assert.equal(event.effectiveCount, expectedCount);
+    assert.equal(event.startTick, same ? duration + 43 : 43);
+    assert.equal(event.kind, expectedCount === 2 ? "suppressed" : "ready");
+    assert.deepEqual(h.resets, same ? [true] : [true, false]);
+    assert.equal(h.live.stats().historyCount, expectedCount === 1 ? 1 : 2);
+    h.live.stop();
+  }
+});
+
+test("a late completion from the old source cannot populate a new venue or expose capture details in logs", async () => {
+  const h = setup();
+  await h.start();
+  await h.until(62);
+  const waiting = Promise.withResolvers();
+  h.deliver = async image => { await waiting.promise; return image; };
+  await h.step();
+  h.deliver = () => { throw new Error("private capture detail"); };
+  await h.start(2, "different title");
+  waiting.resolve();
+  await turn();
+  assert.deepEqual(h.kinds(), ["started", "reset", "failed"]);
+  assert.equal(h.live.take(), null);
+  assert.equal(h.live.stats().historyCount, 0);
+  assert.equal(h.ready, 0);
+  assert.doesNotMatch(JSON.stringify(h.events), /private|original|jpeg|different title|windowIdentity|gray/i);
+  assert.ok(h.events.every(e => Number.isFinite(e.atMs)));
+  h.live.stop();
+});
+
+test("the shared venue camera revokes snapshots immediately on resize, then drop and same-title replacement", async () => {
+  const key = {};
+  let hwnd = "123", event;
+  const venue = createVenueWindowCapture({ cameraOptions: {
+    now: () => h.now,
+    retryMs: 0,
+    resolveTarget: () => ({ target: { pid: 42, hwnd, processStartedAt: "999", title } }),
+    createCamera(target, { onEvent }) {
+      event = onEvent;
+      const closed = Promise.withResolvers();
+      return {
+        closed: closed.promise,
+        stop() { closed.resolve(); return closed.promise; },
+        capture({ gray, sample }) {
+          return {
+            windowIdentity: "42:" + target.hwnd + ":999", capturedAtMs: h.now,
+            gray: gray && sample ? h.pixels(h.slot()) : undefined,
+            jpegBase64: "jpeg" + h.slot(), width: 1024, height: 576
+          };
+        }
+      };
+    }
+  } });
+  const h = setup({ captureImpl: venue.captureForObservation });
+  venue.visionHistory.setSource(key, title, { frameCount: 1 }, false);
+  try {
+    await h.start(key);
+    await h.until(63);
+    assert.equal(venue.status().state, "capturing");
+    const snapshot = h.live.take();
+    assert.equal(snapshot.isCurrent(), true);
+    event("resized");
+    assert.equal(snapshot.isCurrent(), false);
+    await h.step();
+    assert.deepEqual(h.resets, [true]);
+    assert.equal(h.live.stats().historyCount, 1);
+    event("lost");
+    hwnd = "456";
+    await h.step();
+    assert.deepEqual(h.resets, [true, false]);
+    assert.equal(h.live.stats().historyCount, 0);
+    assert.equal(h.live.take(), null);
+  } finally {
+    h.live.stop();
+    await venue.visionHistory.stop();
+  }
+});
+
+test("venue capture errors returned as values produce only one safe failure event per outage", async () => {
+  const key = {};
+  let resolving = false;
+  const venue = createVenueWindowCapture({ cameraOptions: {
+    now: () => h.now,
+    resolveTarget: async () => resolving
+      ? { target: { pid: 42, hwnd: "123", processStartedAt: "999", title } }
+      : { error: { kind: "failed", message: "private" } },
+    createCamera() {
+      const closed = Promise.withResolvers();
+      return {
+        closed: closed.promise,
+        stop() { closed.resolve(); return closed.promise; },
+        capture: () => resolving ? {
+          windowIdentity: "42:123:999", capturedAtMs: h.now, gray: blank,
+          jpegBase64: "private", width: 1024, height: 576
+        } : { error: { kind: "timeout", message: "private" } }
+      };
+    }
+  } });
+  const h = setup({ captureImpl: venue.captureForObservation });
+  venue.visionHistory.setSource(key, title, { frameCount: 1, intervalMs: 500 }, false);
+  try {
+    await h.start(key);
+    await h.until(3);
+    assert.equal(venue.status().state, "failed");
+    assert.deepEqual(h.events, [{ kind: "failed", atMs: epoch }]);
+    await h.until(19);
+    assert.equal(h.events.length, 1);
+    resolving = true;
+    await h.step();
+    assert.equal(venue.status().state, "capturing");
+    resolving = false;
+    await h.until(35);
+    assert.equal(venue.status().state, "failed");
+    assert.deepEqual(h.events.filter(e => e.kind === "failed"), [
+      { kind: "failed", atMs: epoch }, { kind: "failed", atMs: epoch + 2100 }
+    ]);
+    assert.doesNotMatch(JSON.stringify(h.events), /private|42:123:999/);
+    assert.equal(h.live.take(), null);
+  } finally {
+    h.live.stop();
+    await venue.visionHistory.stop();
+  }
+});

@@ -4,10 +4,10 @@
  * （S5「目が開く」・Domain C 前半）。Channel URL の onSetChannelUrl/channelStatus と同型の薄い配線層
  * （テスト可能化のため main() から抽出・export）。
  *
- * @param {{ getVisionTarget: () => string | null; setVisionTarget: (title: string | null) => void }} settings
+ * @param {{ getVisionTarget: () => string | null; setVisionTarget: (title: string | null, processName?: string) => void }} settings
  * @returns {{
  *   getVisionTarget: () => string | null;
- *   onSetVisionTarget: (title: string | null) => void;
+ *   onSetVisionTarget: (title: string | null, processName?: string) => void;
  *   visionTargetStatus: () => { title: string | null };
  * }}
  */
@@ -16,9 +16,9 @@ export function createVisionTargetHooks(settings) {
     /** fire-orchestrator の getVisionTarget（対象タイトルの解決関数）。 */
     getVisionTarget: () => settings.getVisionTarget(),
     /** cockpit-server の onSetVisionTarget（POST /api/vision-target が呼ぶ）。 */
-    onSetVisionTarget: (title) => {
+    onSetVisionTarget: (title, processName) => {
       try {
-        settings.setVisionTarget(title ?? null); // 次回起動で復元（file-backed・失敗寛容）。
+        settings.setVisionTarget(title ?? null, processName); // 次回起動で復元（file-backed・失敗寛容）。
       } catch {
         // 永続化失敗は操作を止めない（onSetChannelUrl と同型の失敗寛容）。
       }

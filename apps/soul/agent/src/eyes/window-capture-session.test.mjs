@@ -12,7 +12,7 @@ const second = { ...first, hwnd: "345", key: "42:345:999" };
 
 function setup() {
   const h = {
-    states: [], cameras: [], calls: [], lookups: 0, now: 1000,
+    states: [], cameras: [], calls: [], modes: [], lookups: 0, now: 1000,
     resolve: () => ({ target: first }),
     deliver: image => image
   };
@@ -25,13 +25,14 @@ function setup() {
       const camera = {
         event: onEvent, target, closed: closed.promise, crash: closed.resolve, stopped: false,
         stop() { this.stopped = true; closed.resolve(); return closed.promise; },
-        capture({ maxSide, secondarySide }) {
+        capture({ maxSide, secondarySide, sample, gray }) {
+          h.modes.push({ sample, gray });
           h.calls.push([maxSide, secondarySide]);
           const image = width => ({
             capturedAtMs: h.now, windowIdentity: target.key, jpegBase64: String(h.now) + "/" + width,
             width, height: 100, elapsedMs: 1
           });
-          return h.deliver({ ...image(maxSide), ...(secondarySide ? { secondary: image(secondarySide) } : {}) });
+          return h.deliver({ ...image(maxSide), ...(gray ? { gray: new Uint8Array(320 * 180) } : {}), ...(secondarySide ? { secondary: image(secondarySide) } : {}) });
         }
       };
       h.cameras.push(camera);
@@ -133,7 +134,7 @@ test("ambiguity fails closed, keeps retries bounded and re-resolves after loss o
   s.setSource(1, title);
   h.resolve = () => ({ error: { kind: "ambiguous" } });
   assert.equal((await s.capture(title)).error.kind, "notFound");
-  assert.equal(s.status().state, "notFound");
+  assert.equal(s.status().state, "ambiguous");
   assert.equal(h.cameras.length, 0);
   await s.capture(title, { background: true });
   await s.capture(title, { maxSide: 1474 });
@@ -288,5 +289,95 @@ test("a static WGC frame keeps its original time and is not multiplied by histor
   assert.equal(s.status().state, "waiting");
   history.stop();
   ocr.setSource(null);
+  await s.stop();
+});
+
+test("an observation never downgrades the fresh-frame request of speech, history or OCR", async () => {
+  const h = setup();
+  const s = h.session;
+  s.setSource(1, title);
+  const sample = () => s.capture(title, { observe: true });
+  const [observed, ocr, fire, history] = await Promise.all([
+    sample(), s.capture(title, { maxSide: 1474 }), s.capture(title), s.capture(title, { background: true })
+  ]);
+  assert.deepEqual(h.modes, [{ sample: false, gray: true }]);
+  assert.deepEqual(h.calls, [[1474, 1024]]);
+  assert.equal(observed.gray.length, 57600);
+  assert.equal(observed.width, 1024);
+  assert.equal(observed.capturedAtMs, ocr.capturedAtMs);
+  assert.equal(ocr.width, 1474);
+  assert.equal(fire.width, 1024);
+  assert.equal(history.width, 1024);
+  for (const frame of [fire, history, ocr]) assert.equal("gray" in frame, false);
+
+  h.deliver = () => ({ error: { kind: "gap" } });
+  assert.equal((await sample()).error.kind, "gap");
+  assert.deepEqual(h.modes[1], { sample: true, gray: true });
+  assert.equal(observed.isCurrent(), true);
+  h.deliver = image => image;
+  await Promise.all([sample(), s.capture(title, { maxSide: 1474 })]);
+  assert.deepEqual(h.calls[2], [1474, undefined]);
+  assert.deepEqual(h.modes[2], { sample: false, gray: true });
+  assert.equal(h.cameras.length, 1);
+  await s.stop();
+});
+
+test("speech and OCR arriving during observation receive their own later frame after a cancellation", async () => {
+  const h = setup();
+  const s = h.session;
+  const started = Promise.withResolvers();
+  const proceed = Promise.withResolvers();
+  const controller = new AbortController();
+  s.setSource(1, title);
+  h.deliver = async image => { started.resolve(); await proceed.promise; return image; };
+  const pending = s.capture(title, { observe: true, signal: controller.signal });
+  await started.promise;
+  h.now += 30;
+  const fire = s.capture(title);
+  const ocr = s.capture(title, { maxSide: 1474 });
+  controller.abort();
+  assert.equal((await pending).error.kind, "aborted");
+  proceed.resolve();
+  assert.equal((await fire).capturedAtMs, 1030);
+  assert.equal((await ocr).capturedAtMs, 1030);
+  assert.deepEqual(h.modes, [{ sample: true, gray: true }, { sample: false, gray: false }]);
+  assert.equal(h.cameras.length, 1);
+  await s.stop();
+});
+
+test("observation honors same-title window selection, revokes a late frame and stops on ambiguity", async () => {
+  const h = setup();
+  const s = h.session;
+  const requested = [];
+  h.resolve = (name, { selection }) => {
+    requested.push([name, selection?.key]);
+    return selection ? { target: selection } : { error: { kind: "ambiguous" } };
+  };
+  const observe = () => s.capture(title, { observe: true });
+  s.setSource({ selection: first }, title);
+  const original = await observe();
+  assert.equal(original.windowIdentity, first.key);
+  assert.equal(original.gray.length, 57600);
+  const sent = Promise.withResolvers();
+  const late = Promise.withResolvers();
+  h.deliver = image => { sent.resolve(); return late.promise.then(() => image); };
+  const old = observe();
+  await sent.promise;
+  s.setSource({ selection: second }, title);
+  assert.equal(original.isCurrent(), false);
+  assert.equal((await old).error.kind, "aborted");
+  h.deliver = image => image;
+  const [fresh, fire, ocr] = await Promise.all([observe(), s.capture(title), s.capture(title, { maxSide: 1474 })]);
+  late.resolve();
+  await turn();
+  assert.ok([fresh, fire, ocr].every(frame => frame.windowIdentity === second.key && frame.isCurrent()));
+  assert.equal(fresh.gray.length, 57600);
+  assert.equal(h.cameras[0].stopped, true);
+  s.setSource({ selection: null }, title);
+  assert.equal(fresh.isCurrent(), false);
+  assert.equal((await observe()).error.kind, "notFound");
+  assert.equal(s.status().state, "ambiguous");
+  assert.deepEqual(requested, [[title, first.key], [title, second.key], [title, undefined]]);
+  assert.equal(h.cameras.length, 2);
   await s.stop();
 });

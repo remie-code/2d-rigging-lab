@@ -29,6 +29,8 @@ export function createCockpitHttpServer({ reservedServer, host, isClosed, remote
     ["POST /api/fire", (_req, res) => operations.handleManualFire(res)],
     ["GET /api/windows", (_req, res) => operations.handleWindows(res)],
     ["POST /api/vision-target", operations.handleVisionTarget],
+    ["GET /api/visual-intuition", operations.handleVisualIntuition],
+    ["POST /api/visual-intuition", operations.handleVisualIntuition],
     ["GET /api/vision-history", operations.handleVisionHistory],
     ["POST /api/vision-history", operations.handleVisionHistory],
     ["POST /api/vision-fire", operations.handleVisionFire],

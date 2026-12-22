@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import {
   visionTargetLabel,
   micDeviceListView,
-  windowListView, withSavedWindow, savedDeviceSelection,
+  windowListView, windowChoice, restoreWindowChoice, withSavedWindow, savedDeviceSelection,
   audioDeviceListView,
   initialDeviceSelection,
   visionTargetPostErrorText,
@@ -83,6 +83,21 @@ test("選択窓の前後空白を区別し、保存先が一覧から消えて�
   assert.equal(savedDeviceSelection(restored, "Game", "Game  ", true), "Game  ");
   assert.equal(withSavedWindow(options, "Game  "), options);
   assert.equal(withSavedWindow(options, null), options);
+});
+
+test("同名のゲームとランチャーを別々に選択し再起動後もプロセス名で復元する", () => {
+  const title = "アークナイツ";
+  const game = { title, processName: "Arknights", pid: 10, hwnd: "100", processStartedAt: "123" };
+  const launcher = { ...game, processName: "Launcher", pid: 20, hwnd: "200" };
+  const { options } = windowListView({ windows: [launcher, game] });
+  assert.notEqual(options[0].value, options[1].value);
+  const saved = { processName: game.processName };
+  const choice = restoreWindowChoice(options, title, saved);
+  assert.equal(windowChoice(options, choice.value).selection.pid, 10);
+  const absent = restoreWindowChoice(options.slice(0, 1), title, saved);
+  assert.deepEqual(windowChoice(absent.options, absent.value), { title, selection: saved });
+  const legacy = restoreWindowChoice(options, title, null);
+  assert.match(legacy.options.at(-1).label, /候補が複数/);
 });
 
 test("windowListView: value=title・label='title (processName)'（loadWindows :592-613）", () => {

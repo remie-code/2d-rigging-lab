@@ -63,7 +63,7 @@ export function createWindowAudioCapture({
   async function resolve(owner) {
     let result;
     try {
-      result = await resolveTarget(owner.title, { signal: owner.controller.signal });
+      result = await resolveTarget(owner.title, { selection: owner.preference, signal: owner.controller.signal });
     } catch (error) {
       result = { error: { kind: "failed", message: error?.message ?? String(error) } };
     }
@@ -111,14 +111,14 @@ export function createWindowAudioCapture({
     }
   }
 
-  function setTarget(title) {
+  function setTarget(title, preference) {
     if (title != null && (typeof title !== "string" || !title)) {
       throw new TypeError("Expected a window title or null");
     }
     title ??= null;
-    if (title === selection) return;
+    if (title === selection && operation?.preference === preference) return;
     const previous = operation;
-    const owner = title === null ? null : { title, controller: new AbortController(), stop: null, retry: null };
+    const owner = title === null ? null : { title, preference, controller: new AbortController(), stop: null, retry: null };
     selection = title;
     operation = owner;
     cancel(previous);

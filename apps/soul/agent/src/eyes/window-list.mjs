@@ -32,7 +32,7 @@ export const DEFAULT_LIST_TIMEOUT_MS = 3000;
 export function buildListScriptText() {
   return [
     "$ErrorActionPreference = 'Stop'",
-    "$procs = Get-Process | Where-Object { $_.MainWindowTitle } | Select-Object Id,ProcessName,MainWindowTitle",
+    "$procs = Get-Process | Where-Object { $_.MainWindowTitle } | Select-Object Id,ProcessName,MainWindowTitle,@{n='Hwnd';e={$_.MainWindowHandle.ToInt64().ToString()}},@{n='Started';e={try {$_.StartTime.ToFileTimeUtc().ToString()} catch { $null }}}",
     "$list = @($procs)",
     "if ($list.Count -eq 0) {",
     "  Write-Output '[]'",
@@ -72,6 +72,7 @@ export function parseListStdout(stdout) {
     .filter((x) => x && typeof x === "object")
     .map((x) => ({
       pid: Number(x.Id),
+      ...(x.Hwnd ? { hwnd: String(x.Hwnd), processStartedAt: x.Started || null } : {}),
       processName: String(x.ProcessName ?? ""),
       title: String(x.MainWindowTitle ?? "")
     }))

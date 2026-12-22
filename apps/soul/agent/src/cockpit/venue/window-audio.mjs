@@ -12,6 +12,7 @@ export function createVenueWindowAudio({ maxDurationMs, captureFactory = createW
   let imageRevision = 0;
   let imageTargetKey = null;
   const capture = captureFactory({
+    resolveTarget,
     onState(state) {
       if (state.generation !== generation) history.reset();
       generation = state.generation;
@@ -21,7 +22,7 @@ export function createVenueWindowAudio({ maxDurationMs, captureFactory = createW
         const key = state.target?.key ?? null;
         if (key !== imageTargetKey) imageRevision++;
         imageTargetKey = key;
-        if (state.status !== "idle" && state.status !== "resolving") onImageTarget(state.target);
+        if (state.status !== "idle" && state.status !== "resolving") onImageTarget(state.target, state.error?.kind);
       }
     },
     onPcm(packet) {
@@ -32,7 +33,7 @@ export function createVenueWindowAudio({ maxDurationMs, captureFactory = createW
   });
 
   function sync(next) {
-    const sameSource = scope?.buffer === next?.buffer && scope?.title === next?.title &&
+    const sameSource = scope?.selection === next?.selection && scope?.buffer === next?.buffer && scope?.title === next?.title &&
       scope?.channel === next?.channel && scope?.connection === next?.connection && scope?.live === next?.live;
     if (sameSource && scope?.fixed === next?.fixed) return;
     if (!sameSource || next?.fixed) {
@@ -44,7 +45,7 @@ export function createVenueWindowAudio({ maxDurationMs, captureFactory = createW
     history.reset();
     const enabled = Boolean(scope?.fixed && scope.live && scope.title);
     history.configure({ enabled, maxDurationMs });
-    if (enabled) capture.setTarget(scope.title);
+    if (enabled) capture.setTarget(scope.title, scope.selection);
   }
 
   function getInput(buffer, reason, refresh = () => {}) {
@@ -77,7 +78,7 @@ export function createVenueWindowAudio({ maxDurationMs, captureFactory = createW
         if (title !== accepted.title) return stale();
         if (accepted.live) target = state.target;
         else if (accepted.connection === "disconnected") {
-          const resolved = await resolveTarget(title, { signal: options?.signal });
+          const resolved = await resolveTarget(title, { signal: options?.signal, selection: accepted.selection });
           if (!isCurrent()) return stale();
           target = resolved.target;
         }

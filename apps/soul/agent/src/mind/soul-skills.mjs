@@ -29,7 +29,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 export const SOUL_SKILLS_DIR = join(here, "..", "..", "skills");
 
 /** 身体の有無にかかわらず、会話の固定の指示と編集画面に同じ教えを載せる。 */
-export const SOUL_SKILL_NAMES = Object.freeze(["screen", "recall"]);
+export const SOUL_SKILL_NAMES = Object.freeze(["screen", "recall", "silence"]);
 
 /** 体験ごとの教えのファイル名の頭（`skills/venue-<体験の種類>.md`）。 */
 export const VENUE_TEACHING_PREFIX = "venue-";

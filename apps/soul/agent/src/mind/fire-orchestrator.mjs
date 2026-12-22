@@ -147,6 +147,9 @@ import { createVoiceEngine, DEFAULT_VOICE_ENGINE_KIND } from "../voice/engines/v
 import { formatFireInjection, formatFireInjectionSince, FIRE_WINDOW_MS, FIRE_MAX_CHARS } from "./fire-injection.mjs";
 import { isGameScreenEntry } from "../ears/transcript-buffer.mjs";
 import { prependInstruction } from "./conversation-content.mjs";
+import { TurnInterruptedError } from "./turn-interrupted.mjs";
+import { claimIntuition } from "./visual-intuition-input.mjs";
+import { StaleIntuitionError } from "./vision-input.mjs";
 import { LOCAL_TASK_WORD, RECALL_WORD } from "./recall-tag.mjs";
 import { captureWindow as defaultCaptureWindow } from "../eyes/window-capture.mjs";
 import { addDiscordChatMaterials } from "../discord/discord-chat-materials.mjs";
@@ -158,7 +161,7 @@ import {
   MOUTH_CLOSE_TTL_MS
 } from "./barge-in.mjs";
 import { containsNgWord, NG_BLOCKED_NOTE } from "./ng-words.mjs";
-import { createIncrementalSentenceTagBuffer, parseConversationReply } from "./incremental-sentence-tag-buffer.mjs";
+import { createIncrementalSentenceTagBuffer, hasSpeechContent, isIntentionalSilence, parseConversationReply } from "./incremental-sentence-tag-buffer.mjs";
 import { createSpeechSentenceDelivery } from "./speech-sentence-delivery.mjs";
 import { DEFAULT_MODEL_IDENTITY, normalizeModelIdentity } from "./model-identity.mjs";
 import { createFireTiming } from "./fire-latency.mjs";
@@ -496,7 +499,7 @@ export function createFireOrchestrator(options) {
    * 今の 1 発（fire() の claim から finally まで）。fireId は受理した時点で振る（受理しなかった発火は null）。
    * single-flight なので 1 つで足りる。body は受理の時点のロールの体の有無（資源を取るまでは既定の値）。
    * requests は生成成功後に確定する。再生中の中断や破棄の際は担当に渡さない。
-   * @type {null | { fireId: number | null; cause: object | null; vision: boolean; body: boolean; cancelled: boolean; serviceTier: string | null; audio: ReturnType<typeof acquireFireAudio> | null; timing: ReturnType<typeof createFireTiming>; latencyEmitted: boolean; requests: ReturnType<typeof parseConversationReply>["requests"] | null }}
+   * @type {null | { intuition: ReturnType<typeof claimIntuition> | null; frozenEntries: any[] | null; fireId: number | null; cause: object | null; vision: boolean; body: boolean; cancelled: boolean; serviceTier: string | null; audio: ReturnType<typeof acquireFireAudio> | null; timing: ReturnType<typeof createFireTiming>; latencyEmitted: boolean; requests: ReturnType<typeof parseConversationReply>["requests"] | null }}
    */
   let currentFire = null;
 
@@ -506,7 +509,9 @@ export function createFireOrchestrator(options) {
    * @type {null | { buffer: object; session: any; key: string; lastSeq: number | null }}
    */
   let conversationCursor = null;
-  /** @type {WeakMap<object, { key: string | null | undefined }>} */
+  // If a generated line was withheld, the model's thread can contain text
+  // nobody heard. Label it once, in this conversation only.
+  const withheld = new WeakMap();
 
   // 既送信の判定は頭の会話世代と分け、場の正本ごとに保持する。
   /** @type {WeakMap<object, { hasGameScreen: boolean; previousAskAtMs: number; previousAskSeq: number }>} */
@@ -587,7 +592,7 @@ export function createFireOrchestrator(options) {
     const cursor = conversationCursor;
     const history = venueInjectionHistory.get(buffer);
     const injectionOptions = { nowMs, windowMs, maxChars, ...history };
-    const entries = injectionEntries(buffer);
+    const entries = currentFire?.frozenEntries ?? injectionEntries(buffer);
     if (typeof key === "string" && cursor && cursor.buffer === buffer && cursor.session === target && cursor.key === key) {
       return {
         injection: formatFireInjectionSince(entries, { ...injectionOptions, afterSeq: cursor.lastSeq }),
@@ -840,6 +845,7 @@ export function createFireOrchestrator(options) {
     let sentenceCount = 0;
     let safeChars = 0;
     let sentenceQueueText = "";
+    let skippedWhitespace = false;
     /** @type {ReturnType<typeof parseConversationReply>["requests"]} */
     const requests = [];
 
@@ -858,9 +864,10 @@ export function createFireOrchestrator(options) {
           trace("progressive.boundary.blocked", { sentenceCount, safeChars });
           break;
         }
-        if (sentenceDelivery) {
-          sentenceQueueText += text;
-          if (!text.trim()) continue;
+        sentenceQueueText += text;
+        if (!hasSpeechContent(text)) {
+          skippedWhitespace = true;
+          continue;
         }
         const index = sentenceCount;
         sentenceCount += 1;
@@ -906,7 +913,7 @@ export function createFireOrchestrator(options) {
         return { sawDelta, flushed, stopped, blocked, sentenceCount, safeChars, requests };
       },
       outcome(outcome) {
-        return sentenceDelivery ? { ...outcome, sentenceQueueText } : outcome;
+        return sentenceDelivery || skippedWhitespace ? { ...outcome, sentenceQueueText } : outcome;
       }
     };
   };
@@ -939,6 +946,7 @@ export function createFireOrchestrator(options) {
     if (motion) lastSentencePlayback = motion;
     const delivery = speechStreamerFactory({
       generationId,
+      ...(currentFire?.intuition?.only ? { canStartPlayback: currentFire.intuition.canSpeak } : {}),
       engine: resolveEngine(resources),
       channel: resources.channel,
       player: resources.player,
@@ -972,11 +980,14 @@ export function createFireOrchestrator(options) {
     // 2026-10-16: Claude Opus 5.5（"claude-opus-55"）も同じ llm-session（onTextDelta を受けない）なので
     // Claude 既定と同じ one-shot 経路に倒す。
     const configuredBrain = resources.configuration?.brain;
-    const progressiveEligible = configuredBrain !== "claude" && configuredBrain !== "claude-opus-55";
+    // An independent thought waits for the final decision about speaking.
+    // Normal replies, including merged ones, keep playing sentence by sentence.
+    const only = currentFire?.intuition?.only === true;
+    const progressiveEligible = !only && configuredBrain !== "claude" && configuredBrain !== "claude-opus-55";
     const motion = resolveSentencePlayback(resources);
     const motionContext = motion
       ? { gameScreenShared: resources.gameScreenShared, recentConversation: formatFireInjection(
-          buffer.all().filter((entry) => !isGameScreenEntry(entry)),
+          (currentFire?.frozenEntries ?? buffer.all()).filter((entry) => !isGameScreenEntry(entry)),
           { nowMs: nowImpl(), windowMs, maxChars }
         ).text }
       : null;
@@ -1002,16 +1013,20 @@ export function createFireOrchestrator(options) {
     try {
       // 先頭から: progressive correction → 黙って渡す前置き（思い出し）→ この 1 発の内部指示（コメント反応・
       // 思い出しの結果）→ 会話窓（+ 画像）。
-      const documents = options.getTaskDocuments?.(buffer);
+      const documents = only ? null : options.getTaskDocuments?.(buffer);
       const indexed = documents?.length ? prependInstruction(content,
         "この場で保存した資料（資料名はデータ）。必要なときに資料IDを含めて担当へ頼めます。\n" + JSON.stringify(documents)) : content;
-      const withMaterials = addDiscordChatMaterials(indexed, options.getChatMaterials?.(buffer));
-      const taskResults = options.getLocalTaskResults?.(buffer);
+      const withMaterials = only ? indexed : addDiscordChatMaterials(indexed, options.getChatMaterials?.(buffer));
+      const taskResults = only ? null : options.getLocalTaskResults?.(buffer);
       const informed = taskResults ? prependInstruction(withMaterials, taskResults.text) : withMaterials;
       hasChatMaterials = informed !== content;
-      const askContent = consumeProgressiveCorrection(
+      let askContent = only ? content : consumeProgressiveCorrection(
         consumeDeferredInstructions(currentFireInstruction ? prependInstruction(informed, currentFireInstruction) : informed)
       );
+      const previous = withheld.get(resources.session);
+      if (previous && previous.buffer === buffer && previous.key === conversationKeyOf(resources.session)) {
+        askContent = prependInstruction(askContent, "直前の直感について考えた内容は声に出ていません。相手には聞こえていないものとして扱ってください。");
+      }
       // 締めの合図（応答の遅れの直し・latency-fix-plan.md §2-2）: Codex は本文の揃った agentMessage の item/completed
       // （commentary を除く）で onTextDone を呼ぶ。turn/completed（ask の戻り）を待たずに残りを最後の文として声に回す。
       // 速さの段（操縦席の fast・Codex の頭のときだけ受理の時点の設定が configuration に載る）。送った段は
@@ -1030,9 +1045,10 @@ export function createFireOrchestrator(options) {
       let asked;
       try {
         asked = await resources.session.ask(askContent, {
-          onTextDelta: (delta) => boundary.append(delta),
-          onTextDone: () => boundary.flush(false),
-          ...(hasChatMaterials ? { redactProviderErrors: true } : {}),
+          onTextDelta: (delta) => { if (!only) boundary.append(delta); },
+          onTextDone: () => { if (!only) boundary.flush(false); },
+          // Claude の SDK エラー本文を応答（発話・沈黙）として解釈しない。
+          redactProviderErrors: true,
           ...(configuredServiceTier ? { serviceTier: configuredServiceTier } : {}),
           ...(visionInput ? { visionInput } : {}),
           ...directAudio?.askOptions,
@@ -1053,6 +1069,7 @@ export function createFireOrchestrator(options) {
       }
       directAudio?.complete(asked?.audioInput, asked?.audioInputs);
       taskResults?.delivered();
+      withheld.delete(resources.session);
       // delta を出さない頭（Claude）の「LLM 最初の文字」は session が測った ttftMs を使う（fire-latency.mjs）。
       if (currentFire && asked && typeof asked === "object") currentFire.timing.noteTtft(/** @type {any} */ (asked).ttftMs);
       // メッセージの締め後も保留していた依頼候補をここで確定する。
@@ -1065,14 +1082,17 @@ export function createFireOrchestrator(options) {
     } catch (upstreamError) {
       // Provider errors can include submitted material or its temporary local path.
       // The ordinary Fire error projection is public, including its name and code.
+      const interrupted = upstreamError instanceof TurnInterruptedError;
       const error = directAudio?.askOptions ? new Error("音声入力を準備したモデルへの問い合わせに失敗") :
         hasChatMaterials ? new Error("Discordチャット資料を含むモデルへの問い合わせに失敗") : upstreamError;
       if (delivery) {
-        delivery.abort("llm-failed");
+        delivery.abort(interrupted ? "turn-interrupted" : "llm-failed");
         boundary.stop();
         const deliveryOutcome = await delivery.finish();
         if (error instanceof Error) /** @type {any} */ (error).progressiveDelivery = deliveryOutcome;
       }
+      if (upstreamError instanceof StaleIntuitionError) return { cancellation: cancellationReason() ?? "intuition-stale" };
+      if (interrupted) return { cancellation: cancellationReason() ?? "turn-interrupted" };
       throw error;
     } finally {
       boundary.close();
@@ -1124,6 +1144,13 @@ export function createFireOrchestrator(options) {
       return { fired: false, reason: "disposed", ...extra };
     }
 
+    const only = currentFire?.intuition?.only === true;
+    const hasSpeech = hasSpeechContent(speechText);
+    if (only && !currentFire?.intuition?.canSpeak()) {
+      if (currentFire) currentFire.requests = null;
+      if (hasSpeech) return { fired: false, reason: "intuition-muted", ...extra };
+    }
+
     // S8: NG 最終検査（Domain C・キル検査と同じ検問所）。命中したら丸ごと没にする——speak せず・
     // speechText 本文はどこにも載せない（soul 本文・診断・戻り値・ログのいずれにも秘匿）。正本へは
     // 固定の事実文字列 NG_BLOCKED_NOTE（本文なし）だけを append する。containsNgWord("") は false
@@ -1147,11 +1174,11 @@ export function createFireOrchestrator(options) {
       return { fired: false, reason: "ng-blocked", ...extra };
     }
 
-    const hasSpeech = replyMotion ? speechText.trim().length > 0 : speechText.length > 0;
     // Full-result replies use the same sentence jobs as streamed replies.
-    const fullMotion = replyMotion && hasSpeech && (!progressiveDelivery || progressiveDelivery.status === "completed") &&
+    const useSentenceJobs = replyMotion || (only && (progressivePlayback || speakImpl === defaultSpeak));
+    const deliverFullReply = useSentenceJobs && hasSpeech && (!progressiveDelivery || progressiveDelivery.status === "completed") &&
       !(progressiveDelivery?.enqueuedSentenceCount > 0);
-    if (fullMotion) {
+    if (deliverFullReply) {
       const { delivery, sentenceDelivery } = makeDelivery(resources, replyMotion, motionContext);
       const boundary = createProgressiveBoundary(delivery, sentenceDelivery);
       currentProgressiveDelivery = delivery;
@@ -1169,7 +1196,7 @@ export function createFireOrchestrator(options) {
         emitProgressiveTerminalOnce(await delivery.finish());
         throw error;
       } finally {
-        sentenceDelivery.retire();
+        sentenceDelivery?.retire();
         currentProgressiveBoundary = null;
         currentProgressiveDelivery = null;
       }
@@ -1214,6 +1241,8 @@ export function createFireOrchestrator(options) {
     }
 
     if (!hasSpeech) {
+      // 完了した ask の既読・usage は発話時と共通。声、会話行、空応答の警告は作らない。
+      if (isIntentionalSilence(replyText)) return { fired: false, reason: "intentional-silence", ...extra };
       emit(onDiagnostic, { type: "fireEmptyReply" });
       return { fired: false, reason: "empty-reply" };
     }
@@ -1559,6 +1588,7 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
    * @returns {Promise<object>}
    */
   const askWithVision = async (buffer, captured, title, resources) => {
+    const intuition = currentFire?.intuition;
     const historyFrames = captured.frames;
     const frames = historyFrames ?? [captured];
 
@@ -1571,7 +1601,7 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
     const timingText = historyFrames
       ? `これに先立つ${historyFrames.length}枚がゲーム画面の画像で、古い順です。その最後の一枚（現在）を基準にした撮影時刻の差（ms）: [${historyFrames.map((frame) => frame.offsetMs).join(", ")}]。`
       : "";
-    const instructionSuffix = [VISION_INSTRUCTION_TEXT, timingText].filter(Boolean).join("\n");
+    const instructionSuffix = intuition?.instruction() ?? [VISION_INSTRUCTION_TEXT, timingText].filter(Boolean).join("\n");
     const instructionText = [injectedText, instructionSuffix].filter(Boolean).join("\n");
     const contentBlocks = [
       ...frames.map((frame) => ({
@@ -1608,7 +1638,12 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
     try {
       const guard = captured.isCurrent ? {
         isCurrent: () => getBuffer() === buffer && !disposed && !killed && captured.isCurrent?.() === true,
-        frameCount: frames.length, instructionSuffix, onDispatch: reportDispatch
+        frameCount: frames.length, instructionSuffix, onDispatch: reportDispatch,
+        ...(intuition ? {
+          ownsVenue: intuition.ownsVenue,
+          requiresScreen: intuition.only,
+          refreshInstruction: intuition.instruction
+        } : {})
       } : undefined;
       const attempt = await askIncrementally(contentBlocks, resources, buffer, () => {
         if (!guard) reportDispatch(true);
@@ -1638,6 +1673,10 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
       resources,
       motionContext
     );
+    if (result.reason === "intuition-muted") {
+      if (currentFire) currentFire.requests = null;
+      withheld.set(resources.session, { buffer, key: conversationKeyOf(resources.session) });
+    }
     trace("fire.completed", { fired: result.fired === true, reason: result.reason ?? null });
     return result;
   };
@@ -1754,10 +1793,11 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
    * @returns {Promise<object>}
    */
   const fireVision = async (buffer) => {
+    const intuition = currentFire?.intuition;
     // 対象ウインドウのタイトルを解決する（orchestrator は対象設定を所有しない・注入された解決関数に委譲）。
     let title = null;
     try {
-      title = typeof getVisionTarget === "function" ? await getVisionTarget() : null;
+      title = intuition?.title ?? (typeof getVisionTarget === "function" ? await getVisionTarget() : null);
     } catch {
       title = null; // 解決関数の throw も「対象未設定」として正直に扱う（盲目のまま撃たない）。
     }
@@ -1785,6 +1825,16 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
       setState("thinking");
       emit(onFire, { accepted: true, vision: true, atMs: nowImpl(), ...acceptedTags() });
       trace("fire.accepted.context", { vision: true, ...resources.metadata });
+      if (intuition) {
+        if (!intuition.ownsVenue()) return cancelledFire("intuition-stale");
+        if (!intuition.isCurrent()) {
+          if (intuition.only) return cancelledFire("intuition-stale");
+          return await fireNormalCore(buffer, { alreadyAccepted: true, resources });
+        }
+        const { frames, isCurrent } = intuition;
+        const latest = frames[frames.length - 1];
+        return await askWithVision(buffer, { ...latest, frames, isCurrent, elapsedMs: 0 }, title, resources);
+      }
       // キャプチャ。失敗（{error}）なら session.ask を呼ばずに正直に中止する（成功を捏造しない）。
       trace("vision.capture.started");
       const captured = await captureImpl(title);
@@ -1902,7 +1952,10 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
   return {
     /**
      * Fire 1 発を処理する（Promise を返す・テストが await 可能）。
-     * @param {{ vision?: boolean | "preferred"; instruction?: string; cause?: object }} [fireOptions]  省略/未指定時は従来どおり通常 Fire（完全不変）。
+     * @param {{ vision?: boolean | "preferred"; instruction?: string; cause?: object } & import("./visual-intuition-input.mjs").IntuitionOptions} [fireOptions]  省略/未指定時は従来どおり通常 Fire（完全不変）。
+     *   intuition は保留から取り出した一回分の画像。通常の会話にはそのまま合流する。
+     *   intuitionOnly は会話窓をここで確定し、通常会話のための音声や資料を消費しない。
+     *   単独で声を出すには canSpeakForIntuition が生成後と再生開始前も true であること。
      *   `cause` はきっかけ（結線層が作る本文なしの小さなオブジェクト・受理・棄却・遅延の通知にそのまま載る）。
      *   `instruction` はこの 1 発だけ ask の先頭に付ける内部指示（コメント反応でどのコメントかを明示する・
      *   会話ログには残らない）。vision の各モードと併用できる。
@@ -1935,14 +1988,18 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
         return { fired: false, reason: "ears-not-running" };
       }
 
+      const intuition = fireOptions?.intuition || fireOptions?.intuitionOnly
+        ? claimIntuition(fireOptions, () => getBuffer() === buffer && !cancellationReason()) : null;
+      const frozenEntries = intuition?.only ? injectionEntries(buffer) : null;
       fireClaimed = true;
       const fire = {
+        intuition, frozenEntries,
         fireId: /** @type {number | null} */ (null),
         cause,
         vision: false,
         body: defaultBody,
         cancelled: false,
-        audio: options.getDirectAudioInput || options.getWindowAudioInput
+        audio: !intuition?.only && (options.getDirectAudioInput || options.getWindowAudioInput)
           ? acquireFireAudio(
               options.getDirectAudioInput ? () => options.getDirectAudioInput(buffer) : undefined,
               options.getWindowAudioInput ? () => options.getWindowAudioInput(buffer) : undefined)
@@ -1967,7 +2024,7 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
         const visionMode = fireOptions != null ? fireOptions.vision : undefined;
         /** @type {any} */
         let result;
-        if (visionMode === true) {
+        if (intuition || visionMode === true) {
           result = await fireVision(buffer);
         } else if (visionMode === "preferred") {
           result = await firePreferred(buffer);

@@ -12,6 +12,7 @@
 
 | Path | Content |
 |---|---|
+| [research/tts-expression-updates-2026-12.md](research/tts-expression-updates-2026-12.md) | 2026-12-18。感情表現に関する公式更新と10月からの差。声の設計、音声タグの付与、チャッピーの日本語読み上げへの影響を区別 |
 | [research/tts-controls-2026-10.md](research/tts-controls-2026-10.md) | TTS で設定・制御できる要素(モデル、voice_settings、音声タグ、料金)。サブエージェント調査 |
 | [research/stt-plans-and-realtime-2026-10.md](research/stt-plans-and-realtime-2026-10.md) | STT のプラン差(Free から API で使える、差は同梱量・同時接続・優先度・商用可否)、リアルタイムの確定制御・接続維持・課金・再接続 |
 | [research/lipsync-inputs-2026-10.md](research/lipsync-inputs-2026-10.md) | 口パクの入力を ElevenLabs でどう作るか。今の口パク(文を均等割り・母音だけ)、ElevenLabs の文字時刻(入力 1 文字に 1 組・80ms 刻み・タグも文字として入る)、読みの取り方の選択肢。読みは AivisSpeech、区間で区切って今より良く、開き量は今のまま(2026-10-18 合意) |

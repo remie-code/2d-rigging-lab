@@ -61,6 +61,7 @@ export function FeedRow({ row }) {
     case "self-fire-marker":
     case "judgment-marker":
     case "neutral-marker":
+    case "intuition-marker":
     case "recall-marker":
       // addFireMarkerRow :448-461 / addBargeInMarkerRow :512-525 / addSelfFireMarkerRow :531-543 同値。
       return html`<div class=${"row " + row.kind}>

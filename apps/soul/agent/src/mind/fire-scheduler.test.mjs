@@ -66,6 +66,39 @@ function makeFakeClock() {
   return { setTimeoutImpl, clearTimeoutImpl, advance, now: () => now, pending: () => timers.size };
 }
 
+test("scheduler: 相槌を見送った思考は直前の会話からの沈黙タイマーを張り直さない", async () => {
+  const { createFireOrchestrator } = await import("./fire-orchestrator.mjs");
+  const { createTranscriptBuffer } = await import("../ears/transcript-buffer.mjs");
+  const clock = makeFakeClock();
+  const requests = [];
+  const buffer = createTranscriptBuffer({ nowImpl: clock.now });
+  const orch = createFireOrchestrator({
+    nowImpl: clock.now, getBuffer: () => buffer, body: false,
+    session: { ask: async () => ({ replyText: "<silent>" }) }
+  });
+  const scheduler = createFireScheduler({
+    enabled: true, speakNowMode: true, silenceBaseMs: 10_000, silenceJitterMs: 0, silenceBudget: 1,
+    nowImpl: clock.now, setTimeoutImpl: clock.setTimeoutImpl, clearTimeoutImpl: clock.clearTimeoutImpl,
+    isBusy: () => orch.getState() !== "idle", onFireRequest: ({ kind }) => requests.push(kind)
+  });
+  buffer.onAppend(scheduler.handleTranscript);
+  try {
+    buffer.append({ startMs: 0, endMs: 1, speaker: "you", text: "さてと。" });
+    clock.advance(4_000);
+    const result = await orch.fire({ cause: { type: "speak-now", choice: "backchannel" } });
+    assert.equal(result.reason, "intentional-silence");
+    clock.advance(5_999);
+    assert.deepEqual(requests, []);
+    assert.equal(scheduler.silenceBudgetRemaining(), 1);
+    clock.advance(1);
+    assert.deepEqual(requests, ["silence"]);
+    assert.equal(scheduler.silenceBudgetRemaining(), 0);
+  } finally {
+    scheduler.dispose();
+    orch.dispose();
+  }
+});
+
 /** 定数の rng（区切り確率・沈黙ジッターの分岐を固定する）。 */
 const rngHit = () => 0.0; // 区切り確率 < prob → 命中 / ジッター 0。
 const rngMiss = () => 0.99; // 区切り確率 >= prob → 外れ。

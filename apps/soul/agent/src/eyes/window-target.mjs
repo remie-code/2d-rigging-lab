@@ -26,6 +26,9 @@ export function parseWindowTargetStdout(stdout, title) {
 export async function resolveWindowTarget(title, options = {}) {
   if (typeof title !== "string" || !title) throw new TypeError("Expected a non-empty window title");
   const encodedTitle = Buffer.from(title, "utf8").toString("base64");
+  const { selection } = options;
+  const processName = Buffer.from(selection?.processName ?? "", "utf8").toString("base64");
+  const pin = isWindowTarget(selection) ? [selection.pid, selection.hwnd, selection.processStartedAt].join(":") : "";
   const script = [
     "$ErrorActionPreference = 'Stop'",
     `$title = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedTitle}'))`,
@@ -55,6 +58,22 @@ export async function resolveWindowTarget(title, options = {}) {
     "'@",
     "Add-Type -TypeDefinition $sig",
     "$matchesByTitle = @([EyesNative]::FindVisibleWindows($title))",
+    `$wanted = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${processName}'))`,
+    `$pin = '${pin}'`,
+    "if ($wanted) {",
+    "  $filtered = @()",
+    "  foreach ($candidate in $matchesByTitle) {",
+    "    [uint32]$idOfWindow = 0",
+    "    [void][EyesNative]::GetWindowThreadProcessId($candidate, [ref]$idOfWindow)",
+    "    $p = Get-Process -Id $idOfWindow -ErrorAction SilentlyContinue",
+    "    if ($p -and $p.ProcessName -eq $wanted) {",
+    "      $key = @($p.Id,$candidate.ToInt64(),$p.StartTime.ToFileTimeUtc()) -join ':'",
+    "      if ($key -eq $pin) { $filtered = @($candidate); break }",
+    "      $filtered += $candidate",
+    "    }",
+    "  }",
+    "  $matchesByTitle = $filtered",
+    "}",
     "if ($matchesByTitle.Count -eq 0) { Write-Output 'TARGET_MISSING'; exit }",
     "if ($matchesByTitle.Count -gt 1) { Write-Output 'TARGET_AMBIGUOUS'; exit }",
     "$window = $matchesByTitle[0]",
@@ -62,7 +81,7 @@ export async function resolveWindowTarget(title, options = {}) {
     "[void][EyesNative]::GetWindowThreadProcessId($window, [ref]$ownerId)",
     "if ($ownerId -eq 0) { Write-Output 'TARGET_MISSING'; exit }",
     "$proc = Get-Process -Id $ownerId -ErrorAction SilentlyContinue",
-    "if (-not $proc) { Write-Output 'TARGET_MISSING'; exit }",
+    "if (-not $proc -or ($wanted -and $proc.ProcessName -ne $wanted)) { Write-Output 'TARGET_MISSING'; exit }",
     "$hwnd = $window.ToInt64()",
     "$startedAt = $proc.StartTime.ToFileTimeUtc()",
     "Write-Output 'TARGET_OK'",
