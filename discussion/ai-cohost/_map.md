@@ -33,7 +33,7 @@ Editor本体のauthoring UX、モデル制作そのもの(model-authoring)、Run
 | [soul/](soul/) | S系列の前提討議・モデル/記憶判断・残るゲート | Created(2026-07-12)。①②は裁定済みクローズ(主経路=Max 20x+Agent SDK/パイプラインAccepted)。現行registryは4頭。brain-swap/stream-memoryの最終人間ゲートとpersona/S9声確定が残る。 |
 | [experiments/](experiments/) | 魂の実測(枠消費・レイテンシ・会話品質)。S系列の常設計器 | **Created(2026-07-12、S1 Domain C)**。初回=[experiments/s1-first-light.md](experiments/s1-first-light.md)(tools:[]無効実証・apiKeySource=none・常駐初期化≈1.9s・warm ask~3.2s・synthesis~1s) |
 | [decisions/](decisions/_map.md) | 子トピック群: OpenAI Decisions API 等で知覚・演出を判定する(視線注視先・反応判定・音声タグ選び) | **Created(2026-10-12)**。gaze-target は一区切り(4x3粒度で推定可)、reaction-trigger は合意済み・未着手 |
-| [elevenlabs/](elevenlabs/_map.md) | 子トピック: ElevenLabs 一式(STT/TTS)への差し替え評価。発端は STT 確定遅延の短縮 | **Created(2026-10-12)**。TTS 調査のみ。STT 調査と全体構想の合意は後日 |
+| [elevenlabs/](elevenlabs/_map.md) | チャッピーの文字起こし・読み上げの調査と評価 | 10月のSTT・TTS実験、声の差し替え、12月の感情表現に関する更新調査（2026-12-18） |
 | [memory/](memory/_map.md) | 子トピック: 配信をまたぐ記憶(構造化・オンデマンドの思い出し・きっかけで思い出す・記憶の整理) | **2026-11-06 確認**。思い出す流れは人間ゲート合格。整理役 A〜D は実装・マージ済み、Domain D 後の自然実行と目次の確認を来週へ残す |
 | [discord-vc/](discord-vc/_map.md) | 子トピック: 配信の外で、仲間内の Discord VC にチャッピーが Bot として参加する | **Created(2026-10-30)**。調査と体験の整理(配信モードの組み直しを含む)は一区切り。進め方は受信の試し → 配信の組み直し → Discord(scope §15)。受信の試しは合格(2026-10-31)、次は組み直しの設計 |
 
