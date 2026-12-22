@@ -96,6 +96,7 @@ export function contextCompactionGhostLabel(d) {
  * @returns {string}
  */
 export function selfFireGhostLabel(d) {
+  if (d?.reason === "intentional-silence") return "(黙って見守る)";
   return "(self-fire: " + ((d && d.kind) || "?") + " not fired — " + ((d && d.reason) || "?") + ")";
 }
 

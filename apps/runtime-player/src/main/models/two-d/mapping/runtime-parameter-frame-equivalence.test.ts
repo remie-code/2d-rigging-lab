@@ -17,12 +17,9 @@ import { RuntimePlayerVowelLipsyncState } from "../../../controllers/tracking/vo
 import { createRuntimeParameterFrame } from "./runtime-parameter-frame";
 import vowelCaptures from "../../../../../../../test_data/iFaceMocap/vowels/vowel-captures.json";
 
-// Equivalence guard for the C2 Domain A headless-resolver extraction. The golden
-// map below is captured (UPDATE_RESOLVER_GOLDEN=1) from the PRE-refactor
-// implementation of createRuntimeParameterFrame; after the transform stage is
-// lifted into the shared headless resolver, this battery must reproduce byte-for
-// -byte identical `parameterValues` for every representative tracking input.
-// A single deviation here means the non-destructive extraction changed behavior.
+// The original headless-resolver extraction golden is unchanged outside
+// vowel-blend-enabled-{a,i-with-strength-boost}. Those two snapshots now
+// include the first 1/60 s step of the tracking-only facial response.
 const goldenPath = fileURLToPath(
   new URL("./runtime-parameter-frame-equivalence.golden.json", import.meta.url)
 );

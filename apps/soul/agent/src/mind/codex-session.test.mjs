@@ -668,6 +668,169 @@ test("codex-session: initialize/initialized once, one persistent process/thread,
   });
 });
 
+test("codex-session: 画像を黙って見た後、同じ thread に既読より後の会話だけを渡す", async () => {
+  const { createFireOrchestrator } = await import("./fire-orchestrator.mjs");
+  const { createTranscriptBuffer } = await import("../ears/transcript-buffer.mjs");
+  await withScratch(async (scratch) => {
+    const harness = makeSpawnHarness(() => ({
+      onTurn(request, api) {
+        successfulTurn(api, request, harness.turnRequests.length === 1 ? "<silent>" : "うん、見たよ。");
+      }
+    }));
+    const session = createTestSession(harness, scratch);
+    const buffer = createTranscriptBuffer();
+    const spoken = [], records = [];
+    const orch = createFireOrchestrator({
+      getBuffer: () => buffer, session, body: false,
+      getVisionTarget: () => "ゲーム",
+      captureImpl: async () => ({ jpegBase64: "AAAA", width: 1, height: 1, elapsedMs: 1 }),
+      speakImpl: async (text) => { spoken.push(text); return { timeline: [] }; },
+      onAskRecord: (r) => records.push(r)
+    });
+    try {
+      buffer.append({ startMs: 0, endMs: 1, text: "来るよ。" });
+      const silent = await orch.fire({ vision: true });
+      assert.equal(silent.reason, "intentional-silence");
+      assert.equal(silent.vision, true);
+      assert.deepEqual(spoken, []);
+      assert.equal(buffer.all().length, 1);
+      const key = session.conversationKey();
+      buffer.append({ startMs: 2, endMs: 3, text: "あの攻撃さ。" });
+      assert.equal((await orch.fire()).fired, true);
+      assert.deepEqual(spoken, ["うん、見たよ。"]);
+      assert.ok(key);
+      assert.equal(session.conversationKey(), key);
+      assert.equal(harness.threadRequests.length, 1);
+      const [first, second] = harness.turnRequests.map(({ params }) => params);
+      assert.equal(first.threadId, second.threadId);
+      assert.equal(first.input[0].type, "localImage");
+      assert.match(first.input.at(-1).text, /来るよ/);
+      assert.deepEqual(second.input, [{ type: "text", text: "you: あの攻撃さ。" }]);
+      assert.deepEqual(records.map((r) => r.windowMode), ["full", "delta"]);
+      assert.deepEqual(records.map((r) => r.windowSeqs), buffer.all().slice(0, 2).map(({ seq }) => [seq]));
+    } finally {
+      orch.dispose();
+      await session.dispose();
+    }
+  });
+});
+
+test("codex-session: <silent> の後に turn が中断されたら既読に進めず、失敗とも区別する", async () => {
+  const { createFireOrchestrator } = await import("./fire-orchestrator.mjs");
+  const { createTranscriptBuffer } = await import("../ears/transcript-buffer.mjs");
+  const { createFakeStreamPlayer } = await import("../test-support/fake-stream-player.mjs");
+  const { createFakeVoiceEngine } = await import("../test-support/fake-voice-engine.mjs");
+  await withScratch(async (scratch) => {
+    const harness = makeSpawnHarness(() => ({
+      onTurn(request, api) {
+        successfulTurn({
+          ...api,
+          notification(method, params) {
+            if (method === "turn/completed") params.turn.status = "interrupted";
+            api.notification(method, params);
+          }
+        }, request, "<silent>");
+      }
+    }));
+    const session = createTestSession(harness, scratch);
+    const buffer = createTranscriptBuffer();
+    const records = [], terminals = [];
+    const engine = createFakeVoiceEngine();
+    const orch = createFireOrchestrator({
+      getBuffer: () => buffer, session, body: false, engine, progressivePlayback: true,
+      player: createFakeStreamPlayer({ autoStart: true, autoEnd: true }),
+      onAskRecord: (r) => records.push(r), onProgressiveTerminal: (t) => terminals.push(t)
+    });
+    try {
+      buffer.append({ startMs: 0, endMs: 1, text: "来るよ。" });
+      assert.equal((await orch.fire()).reason, "turn-interrupted");
+      assert.deepEqual(engine.requests, []);
+      assert.equal(buffer.all().length, 1);
+      assert.deepEqual(records, []);
+      assert.deepEqual(terminals.map(({ status, terminalCause }) => [status, terminalCause]), [["cancelled", "turn-interrupted"]]);
+      assert.equal(session.conversationKey(), null);
+    } finally {
+      orch.dispose();
+      await session.dispose();
+    }
+  });
+});
+
+for (const mode of ["standalone", "merged", "muted", "spoken"]) {
+  test("codex-session: 直感の初回 turn/start 直前に画像と発話許可を再確認 " + mode, async () => {
+    const { createFireOrchestrator } = await import("./fire-orchestrator.mjs");
+    const { createTranscriptBuffer } = await import("../ears/transcript-buffer.mjs");
+    await withScratch(async (scratch) => {
+      let current = true, allowed = true;
+      const inputs = [], records = [], spoken = [];
+      const harness = makeSpawnHarness(() => ({
+        onThread(request, api) {
+          current = mode === "muted" || mode === "spoken";
+          allowed = mode === "spoken";
+          api.response(request, { thread: { id: "intuition" } });
+        },
+        onTurn(request, api) {
+          inputs.push(request.params.input.map((item) => item.type === "localImage"
+            ? readFileSync(item.path, "utf8") : item.text));
+          successfulTurn(api, request, "返事。");
+        }
+      }));
+      const session = createTestSession(harness, scratch, { systemPrompt: "人格" });
+      const buffer = createTranscriptBuffer();
+      const orch = createFireOrchestrator({
+        getBuffer: () => buffer, session, body: false,
+        speakImpl: async (text) => { spoken.push(text); return { timeline: [] }; },
+        onAskRecord: (r) => records.push(r)
+      });
+      try {
+        buffer.append({ startMs: 0, endMs: 1, text: "先の話" });
+        const intuition = {
+          frames: ["起点", "その後"].map((label, i) => ({
+            tick: i * 20, jpegBase64: Buffer.from(label).toString("base64"),
+            width: 1, height: 1, capturedAtMs: 1 + i * 2000, offsetMs: (i - 1) * 2000
+          })),
+          isCurrent: () => current
+        };
+        const result = await orch.fire({ intuition, intuitionOnly: mode !== "merged", canSpeakForIntuition: () => allowed });
+        if (mode === "standalone") {
+          assert.equal(result.reason, "intuition-stale");
+          assert.equal(harness.turnRequests.length, 0);
+          assert.deepEqual(records, []);
+          await orch.fire();
+          assert.deepEqual(inputs, [["人格\n\nyou: 先の話"]]);
+        } else if (mode === "merged") {
+          assert.equal(result.vision, false);
+          assert.deepEqual(inputs, [["人格\n\nyou: 先の話"]]);
+          assert.deepEqual(spoken, ["返事。"]);
+        } else {
+          assert.deepEqual(inputs[0].slice(0, 2), ["起点", "その後"]);
+          assert.match(inputs[0][2], /先の話\n.*あなた自身の直感/);
+          if (mode === "muted") {
+            assert.equal(result.reason, "intuition-muted");
+            assert.match(inputs[0][2], /声に出さず/);
+            assert.deepEqual(spoken, []);
+          } else {
+            assert.equal(result.fired, true);
+            assert.deepEqual(spoken, ["返事。"]);
+          }
+          buffer.append({ startMs: 2, endMs: 3, text: "あの攻撃さ。" });
+          await orch.fire();
+          assert.equal(harness.threadRequests.length, 1);
+          assert.equal(harness.turnRequests[0].params.threadId, harness.turnRequests[1].params.threadId);
+          assert.match(inputs[1][0], /あの攻撃さ/);
+          assert.doesNotMatch(inputs[1][0], /先の話/);
+          assert.equal(inputs[1][0].includes("soul: 返事。"), mode === "spoken");
+          assert.equal(inputs[1][0].includes("声に出ていません"), mode === "muted");
+          assert.equal(records[1].windowMode, "delta");
+        }
+      } finally {
+        orch.dispose();
+        await session.dispose();
+      }
+    });
+  });
+}
+
 test("codex-session: initialize-only accepts the observed 0.144.5 envelope and creates no thread or turn", async () => {
   await withScratch(async (scratch) => {
     const harness = makeSpawnHarness();
@@ -1322,6 +1485,7 @@ test("codex-session: 配信と Discord の会話指示は作成時も圧縮後�
     const systemPrompt = buildRoleSessionSystemPrompt(undefined, "会話の指示", skills?.map(({ body }) => body).join("\n\n"));
     assert.doesNotMatch(systemPrompt, /表情タグ|<intent|<smile>|<nod>|<look-|<troubled>|<surprised>/);
     assert.match(systemPrompt, /<recall 頼みごと>/);
+    assert.match(systemPrompt, /<silent>/);
     assert.equal(systemPrompt.includes("<local_task "), discord);
     await withScratch(async (scratch) => {
       const harness = makeSpawnHarness(() => ({ onCompact: (request, api) => successfulCompaction(api, request) }));

@@ -71,6 +71,27 @@ static class FormatTests
             Bad(source.Replace("1.33", number), "Invalid JSON token");
     }
 
+    static void BlinkSensitivity()
+    {
+        var existing = Read();
+        if (existing.motion.face.blinkSensitivity != 1.15f) throw new Exception("Default blink sensitivity");
+        var model = JObject.Parse(fixture);
+        var face = model["motion"]["face"];
+        face["blinkSensitivity"] = .75;
+        var adjusted = StageFormat.Parse(model.ToString());
+        if (StageFormat.Parse(StageFormat.Serialize(adjusted)).motion.face.blinkSensitivity != .75f ||
+            Read().motion.face.blinkSensitivity != 1.15f || existing.motion.face.blinkSensitivity != 1.15f)
+            throw new Exception("Model-specific blink sensitivity");
+        foreach (var value in new JToken[] { -0.1, 2.1, "1.15", JValue.CreateNull() })
+        {
+            face["blinkSensitivity"] = value;
+            Reject("blinkSensitivity", () => StageFormat.Parse(model.ToString()));
+        }
+        face["blinkSensitivity"] = 1;
+        face["extra"] = 0;
+        Reject("Unexpected manifest fields", () => StageFormat.Parse(model.ToString()));
+    }
+
     static void ParseMotionAndMigration()
     {
         var current = JObject.Parse(fixture);
@@ -306,6 +327,7 @@ static class FormatTests
     {
         fixture = File.ReadAllText(args[0]);
         ParseManifest();
+        BlinkSensitivity();
         ParseMotionAndMigration();
         ValidateManifest();
         BindScene();

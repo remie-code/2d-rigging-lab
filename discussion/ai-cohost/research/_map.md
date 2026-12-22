@@ -14,6 +14,8 @@
 
 | Path | Content | Status |
 |---|---|---|
+| [visual-habituation-2026-12.md](visual-habituation-2026-12.md) | 回っていた風車が止まったとき、チャッピーが気づくには。視覚的注意、慣れと予測、配信中のローカル処理 | 2026-12-22 先行研究を調査。実配信での検出頻度と負荷は未測定 |
+| [openai-skydive-2026-12.md](openai-skydive-2026-12.md) | Skydive が操作中も見聞きする仕組みと、チャッピーが返事に使う映像・音声の違い | 2026-12-22 公式資料と実装を照合。[応用案](../architecture/skydive-cohost-options.md)は未採用 |
 | [vision-video-input-2026-12.md](vision-video-input-2026-12.md) | 発話時の視覚を静止画から直前の動画に変えられるか。GPT-6.3 Astra、Codex App Server、Soul の接続条件 | 2026-12-12 公式資料・入力仕様を確認。実配信の遅延と会話への効果は未測定 |
 | [embarrassed-smile-2026-11-16.md](embarrassed-smile-2026-11-16.md) | 照れ笑いの笑顔抑制・顔をそらす順序、認識の条件依存。既存モデルでの改善候補を分離 | 本人が顔をそらすv2を採用。新規表情は追加せず、相方向けに登録 |
 | [human-conversational-motion-2026-11.md](human-conversational-motion-2026-11.md) | 人間の呼吸・瞬き・姿勢・視線と会話の関係、行動実現と連続軌跡生成の研究10本。「自然な動きと反応の重ね合わせ」の足場と限界 | Recorded(2026-11-10)。一次研究の調査。2Dへの転用・合成方式は未決 |

@@ -166,14 +166,20 @@ function parseInputProfileCalibration(
   // Vowels are optional and non-fatal: a missing section is the backward-compat
   // path, and malformed vowels are dropped (rather than failing the whole
   // profile) so the rest of the calibration survives (wave107 Domain B).
-  const vowels = parseVowelCalibration(value.vowels);
+  // Migrate in memory only. A read never replaces the user's file, and the
+  // next ordinary save preserves the original samples alongside any new ones.
+  const captures = parseVowelCalibration(value.vowels);
+  const vowels = value.vowelReferenceVersion === 2 ? captures : undefined;
+  const legacyVowels = parseVowelCalibration(value.legacyVowels) ??
+    (value.vowelReferenceVersion === 2 ? undefined : captures);
 
   return {
     headRotationEulerDeg,
     ...(headPositionRaw === undefined ? {} : { headPositionRaw }),
     eyes,
     mouth,
-    ...(vowels === undefined ? {} : { vowels })
+    ...(legacyVowels === undefined ? {} : { legacyVowels }),
+    ...(vowels === undefined ? {} : { vowels, vowelReferenceVersion: 2 })
   };
 }
 

@@ -24,7 +24,10 @@ import { RuntimePlayerLiveMappingState } from "./live-mapping-state";
 import { createModelMappingRuntimeExportIdentity } from "./profiles/model-mapping-export-identity";
 import type { ModelMappingProfileDocument } from "./profiles/model-mapping-profile-document";
 import { ModelMappingProfileStore } from "./profiles/model-mapping-profile-store";
-import { createModelMappingProfileTestPayload } from "./profiles/model-mapping-profile-test-fixtures.test-support";
+import {
+  createModelMappingProfileTestParameter,
+  createModelMappingProfileTestPayload
+} from "./profiles/model-mapping-profile-test-fixtures.test-support";
 import { registerModelMappingBridgeHandlers } from "./model-mapping-bridge-handlers";
 import { createTemporaryDefaultInputProfile } from "../../../controllers/tracking/input-profiles/input-profile-defaults";
 import type { InputProfile } from "../../../controllers/tracking/input-profiles/input-profile-document";
@@ -47,6 +50,42 @@ beforeEach(() => {
 });
 
 describe("registerModelMappingBridgeHandlers", () => {
+  it("keeps lip history across packets but clears it on toggle, loss of profile, reset and switch", async () => {
+    const { bridge, readProfile, observe, live } = createFrameHarness();
+    const parameters = [
+      createModelMappingProfileTestParameter("open", "Mouth Open", "mouth.open", { min: 0, max: 1 }),
+      createModelMappingProfileTestParameter("a", "Mouth Vowel A", "mouth.vowel.a", { min: 0, max: 1 })
+    ];
+    await bridge.setRuntimeExportPayload(createModelMappingProfileTestPayload({ parameters }));
+    const profile = createTemporaryDefaultInputProfile();
+    readProfile.mockResolvedValue(profile);
+    const latest = () => vi.mocked(live.publishFrame).mock.lastCall![0].parameterValues;
+    const publish = async (timestampMs: number) => {
+      observe.mockReturnValue({ ...trackingSample(timestampMs), blendshapes: { jawOpen: 0.4 } });
+      await bridge.publishLatestParameterFrame();
+      return latest();
+    };
+    const first = await publish(0);
+    expect(first.a).toBeGreaterThan(0);
+    expect((await publish(50)).open).toBeGreaterThan(first.open!);
+    await invokeHandler(modelMappingBridgeChannels.setVowelLipsyncEnabled, { enabled: false });
+    expect(latest()).toEqual({ open: 0.5 });
+    await invokeHandler(modelMappingBridgeChannels.setVowelLipsyncEnabled, { enabled: true });
+    expect(latest()).toEqual(first);
+
+    await publish(100);
+    readProfile.mockResolvedValue(null);
+    await bridge.publishLatestParameterFrame();
+    readProfile.mockResolvedValue(profile);
+    expect(await publish(150)).toEqual(first);
+    await publish(200);
+    bridge.clearLiveParameterFrame();
+    expect(await publish(250)).toEqual(first);
+    await publish(300);
+    await bridge.setRuntimeExportPayload(createModelMappingProfileTestPayload({ parameters, packageId: "other" }));
+    expect(await publish(350)).toEqual(first);
+  });
+
   it("blocks every write after a failed read and leaves the original file intact", async () => {
     const userDataPath = await mkdtemp(path.join(os.tmpdir(), "motion-model-mapping-"));
     const profileStore = new ModelMappingProfileStore({ userDataPath });

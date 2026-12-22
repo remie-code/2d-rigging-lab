@@ -54,7 +54,13 @@ static class TransportTests
         m["observedMs"] = seq * 10;
         m["ageMs"] = 0;
         m["tracked"] = true;
-        if (seq == 5) m["motionMirror"] = true;
+        if (seq == 5)
+        {
+            m["motionMirror"] = true;
+            m["blinkCalibration"] = new JObject {
+                ["leftMin"] = .01, ["leftMax"] = .95, ["rightMin"] = .03, ["rightMax"] = .8
+            };
+        }
         var calibration = new JObject { ["revision"] = seq, ["valid"] = true };
         foreach (var key in new[] { "headDeg", "positionM", "leftEyeDeg", "rightEyeDeg" })
         {
@@ -164,6 +170,9 @@ static class TransportTests
             input.Sample.Calibration.Revision == 5 &&
             input.ReceivedMs >= 0 && input.ReceivedMs <= c.child.NowMs, "latest input and calibration");
         Check(!c.child.ReadInput().IsNewSample, "duplicate input");
+        var eyes = input.Sample.BlinkCalibration;
+        Check(eyes.LeftMin == .01f && eyes.LeftMax == .95f && eyes.RightMin == .03f && eyes.RightMax == .8f,
+            "asymmetric blink calibration with motion mirror");
         c.Control("preview");
         Check((int)c.Control("ping")["seq"] == 4, "main-thread heartbeat");
         c.child.Send(new JObject { ["type"] = "pong", ["replyTo"] = 4 });
@@ -216,6 +225,9 @@ static class TransportTests
         var frame = c.child.ReadInput();
         Check(frame.IsNewSample && frame.Sample.SampleSeq == 101 && frame.Sample.Calibration.Revision == 101,
             "latest input after 100 ACKs");
+        var eyes = frame.Sample.BlinkCalibration;
+        Check(eyes.LeftMin == 0 && eyes.LeftMax == 1 && eyes.RightMin == 0 && eyes.RightMax == 1,
+            "legacy input did not reset blink calibration");
         foreach (JToken value in new JToken[] { double.NaN, double.PositiveInfinity, new string('a', StageWire.MaxBytes) })
         {
             try { c.child.Send(new JObject { ["type"] = "test", ["invalid"] = value }); }
@@ -300,6 +312,17 @@ static class TransportTests
         var invalidDirection = Input(2);
         invalidDirection["motionMirror"] = "true";
         Reject(c => c.Send(Line(invalidDirection)), "INPUT_INVALID", true);
+        foreach (var value in new JToken[] { .01, .01001, 1.1, "0.95", JValue.CreateNull() })
+        {
+            var badBlink = Input(2);
+            badBlink["blinkCalibration"] = Input(5)["blinkCalibration"];
+            badBlink["blinkCalibration"]["leftMax"] = value;
+            Reject(c => c.Send(Line(badBlink)), "INPUT_INVALID", true);
+        }
+        var unknown = Input(2);
+        unknown["blinkCalibration"] = Input(5)["blinkCalibration"];
+        unknown["blinkCalibration"]["unexpected"] = .2;
+        Reject(c => c.Send(Line(unknown)), "INPUT_INVALID", true);
         Console.WriteLine($"PASS: loopback, input/ACK, render heartbeat, stop, EOF, shutdown fallback and {rejected} rejections.");
     }
 }

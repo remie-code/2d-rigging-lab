@@ -91,7 +91,8 @@ export function parseConversationInstructionResponse(body, roleId) {
  */
 export const SOUL_SKILL_LABELS = Object.freeze({
   screen: "画面の教え",
-  recall: "思い出す教え"
+  recall: "思い出す教え",
+  silence: "黙る選択の教え"
 });
 
 /**

@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 import { existsSync } from "node:fs";
 import { acquireDiscordGuildLease } from "../../discord/discord-guild-lease.mjs";
 import { remoteVenueLedgerPath, reserveRemoteVenuePort, writeRemoteVenueReceipt } from "../remote-discord-venue.mjs";
+import { createVisualExperience } from "../../visual-intuition/visual-experience.mjs";
 import { createCockpitServer, DEFAULT_COCKPIT_PORT } from "../cockpit-server.mjs";
 import { createFileSettingsStore, DEFAULT_SETTINGS_PATH } from "../cockpit-settings-store.mjs";
 import { resolveDirectAudioMaxSeconds } from "../cockpit-direct-audio-settings.mjs";
@@ -1038,6 +1039,7 @@ export async function runCockpit(args, remoteVenueId) {
       onSessionRequiredChange: conversationAudioMode.onSessionRequiredChange
     },
     windowCapture,
+    visualExperienceFactory: hooks => createVisualExperience({ ...hooks, captureImpl: windowCapture.captureForObservation }),
     // Discord モード Domain B: 場に入るロールの一覧（最初の的では今のロールの束 1 つ・§createVenueRoleBundle）。名前（whisper・
     // 呼びかけの照合・判定・snapshot）・場の口・声の engine と再生器・④はこの束から引く。束の口は呼んだ時点の今のロールを読む
     // （ロールの切り替えで耳や予定を作り直さない）。

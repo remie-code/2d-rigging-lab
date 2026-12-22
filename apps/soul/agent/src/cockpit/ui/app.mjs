@@ -75,6 +75,7 @@ export const SSE_EVENT_NAMES = [
   "soul", //           soul 状態（状態のピル・手動の発火の disable）
   "fire", //           受理マーカー行（ログ）+ fire-note + きっかけ（cause）を fireId で覚える
   "visionCaptured", // 視覚マーカー行（ログ）
+  "visualIntuition", // 直感の起点・保留・思考と結果（ログのみ）
   "usage", //          usage 表示（ログ）
   "selfFire", //       自発マーカー行 / ゴースト行（ログ）・判定の札 / 相槌の間隔の薄い行（会話）
   "chatStatus", //     chat 表示状態（設定）
@@ -106,6 +107,8 @@ export function settingsFromSnapshot(s) {
     windowCapture: s?.windowCapture ?? null,
     windowCaptureRevision: s?.windowCaptureRevision ?? null,
     visionHistory: (s && s.visionHistory) ?? null,
+    visualIntuition: s?.visualIntuition ?? null,
+    visualIntuitionRevision: s?.visualIntuitionRevision ?? null,
     selfFire: (s && s.selfFire) ?? null,
     verbosity: (s && s.verbosity) ?? null,
     // 話し始めの方式（"classic" | "speak-now"・scheduler 未生成なら null・verbosity と同型・speak-now 合意 §5）。
@@ -150,9 +153,18 @@ export function settingsFromSnapshot(s) {
 /**
  * 準備設定 POST と SSE に共通の版を見て、準備設定と音声入力の対応可否を更新する。
  * @param {ReturnType<typeof settingsFromSnapshot>} current
- * @param {{ streamPrep?: any; streamPrepRevision?: number | null; directAudioSupported?: boolean | null }} incoming
+ * @param {{ streamPrep?: any; streamPrepRevision?: number | null; directAudioSupported?: boolean | null;
+ *   visualIntuition?: any; visualIntuitionRevision?: number | null }} incoming
  */
 export function mergeStreamPrepSnapshot(current, incoming) {
+  // 直感は音声・OCR と版が独立。片方だけの保存応答でも、もう片方を巻き戻さない。
+  if (incoming.visualIntuition && (incoming.visualIntuitionRevision ?? -1) >= (current.visualIntuitionRevision ?? -1)) {
+    current = {
+      ...current,
+      visualIntuition: incoming.visualIntuition,
+      visualIntuitionRevision: incoming.visualIntuitionRevision ?? null
+    };
+  }
   if (!incoming.streamPrep || (incoming.streamPrepRevision ?? -1) < (current.streamPrepRevision ?? -1)) return current;
   return {
     ...current,
@@ -174,6 +186,8 @@ export function mergeSettingsSnapshot(previous, next) {
     visionTarget: capture.visionTarget,
     windowCapture: capture.windowCapture,
     windowCaptureRevision: capture.windowCaptureRevision,
+    visualIntuition: previous.visualIntuition,
+    visualIntuitionRevision: previous.visualIntuitionRevision,
     streamPrep: previous.streamPrep,
     streamPrepRevision: previous.streamPrepRevision,
     directAudioSupported: previous.directAudioSupported

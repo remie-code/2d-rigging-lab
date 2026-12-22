@@ -4,6 +4,7 @@
 
 | Path | Content | Status |
 |---|---|---|
+| [skydive-cohost-options.md](skydive-cohost-options.md) | 返答を考える間の状況変化と、声より先に出せる反応の検証候補 | 2026-12-22 仮説・未実施。[調査根拠](../research/openai-skydive-2026-12.md) |
 | [cockpit-settings-redesign.md](cockpit-settings-redesign.md) | 準備・設定の6タブ、位置の安定性、通知とログ | 2026-12-13 合意 |
 | [window-audio.md](window-audio.md) | マイク・VCと見る窓の音を同じ区間で渡す | 2026-12-13 配信と Discord で合意 |
 | [direct-audio.md](direct-audio.md) | 文字起こしに声と間を加え、普段の会話で試す | 2026-12-12 配信と Discord で合意 |

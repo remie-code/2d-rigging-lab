@@ -52,7 +52,7 @@ export const DEFAULT_PLAYBACK_COMPLETION_MARGIN_MS = 750;
 export const SPEECH_STREAM_APPEND_MAX_ITEMS = 512;
 
 /** 意図した中止（失敗ではない）。 */
-const CANCEL_CAUSES = new Set(["killed", "barge-in", "disposed"]);
+const CANCEL_CAUSES = new Set(["killed", "barge-in", "disposed", "turn-interrupted", "intuition-muted"]);
 
 let nextStreamerSerial = 0;
 let nextGenerationNumber = 0;
@@ -89,6 +89,7 @@ let nextGenerationNumber = 0;
  * @param {(info: { cause: string; jobId: string; playbackId: string }) => unknown | Promise<unknown>} [options.releaseMouth]
  *   口の release（既定: channel.sendSet で mouth-open=0・ttl 400ms）。失敗は握る。器が無い（体なし）ときは呼ばない。
  * @param {(event: string, fields?: Record<string, unknown>) => void} [options.onTrace]  診断（本文なし）。
+ * @param {() => boolean} [options.canStartPlayback]  合成待ちの間に自発の声が取り消されたら再生しない。
  * @param {(info: { jobId: string; index: number; playbackId: string; atMs: number }) => void} [options.onPlaybackStarted]
  * @param {(info: { jobId: string; index: number; playbackId: string }) => void} [options.onPlaybackActivated]
  * @param {(info: { index: number; playbackId: string; cause: string; started: boolean; ended: boolean; playerOpened: boolean }) => void} [options.onJobTerminal]
@@ -461,6 +462,10 @@ export function createSpeechStreamer(options) {
   };
 
   const activate = async (/** @type {any} */ job) => {
+    if (!hasAudiblyStarted && options.canStartPlayback?.() === false) {
+      abort("intuition-muted");
+      return;
+    }
     job.phase = "opening";
     job.openAttempted = true;
     trace("speech.playback.activating", {
@@ -494,6 +499,10 @@ export function createSpeechStreamer(options) {
     if (!outcome || outcome.result !== "accepted") {
       trace("speech.channel.rejected", { jobId: job.jobId, op: "open", result: outcome?.result ?? null });
       abort("play-failed", rejectionError("open", outcome));
+      return;
+    }
+    if (!hasAudiblyStarted && options.canStartPlayback?.() === false) {
+      abort("intuition-muted");
       return;
     }
     // 口の t=0 = 器の受理。声はこの後に鳴り始める（今と同じ流儀）。

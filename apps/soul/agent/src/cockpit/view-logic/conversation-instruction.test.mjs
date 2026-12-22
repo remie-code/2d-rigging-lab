@@ -279,6 +279,7 @@ test("soul skills: 応答の soulSkills を読み、案内文を作る（配列�
     [{ name: "recall", path: "skills/recall.md", body: "本文" }]
   );
   assert.equal(SOUL_SKILL_LABELS.recall, "思い出す教え");
+  assert.equal(SOUL_SKILL_LABELS.silence, "黙る選択の教え");
   assert.equal("expression" in SOUL_SKILL_LABELS, false);
   assert.equal(SOUL_SKILL_LABELS.screen, "画面の教え");
   assert.equal(

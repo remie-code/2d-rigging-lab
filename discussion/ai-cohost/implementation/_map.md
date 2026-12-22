@@ -1,5 +1,11 @@
 # AI Cohost Implementation Map
 
+- [視覚の直感と黙る選択の実装](orchestration/visual-intuition-live-wave-plan.md)　録画実験から配信・Discordへ。4 Waveの進捗。
+
+- [経験による慣れの実験](orchestration/visual-habituation-wave-plan.md)　2秒の経験、類似映像、しきい値4条件での減衰比較。
+
+- [視覚の直感を録画で試す3 Wave](orchestration/visual-intuition-wave-plan.md)　既存の配信経路から独立した実験。
+
 > `ai-cohost/implementation/` の地図。実装フェーズの計画・実行成果物を保持する(runtime-player方式)。
 
 ## 現在の到達と残るゲート

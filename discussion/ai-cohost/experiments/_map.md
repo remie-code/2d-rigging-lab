@@ -1,5 +1,8 @@
 # AI Cohost Experiments Map
 
+- [経験による慣れ](visual-habituation.md)　3本各5分、検出4条件と類似度2条件。[二人が選んだ16・0.38・0.7の再計測](visual-habituation.md#二人が選んだ設定での追加測定)も収録。
+- [視覚の直感を3本の録画で比較](visual-intuition.md)　方式B、各5分。初回各30秒との比較、カード、一時停止、ボス戦の時刻と再現方法。
+
 - 資産の配置・Git管理: [モデルと演技の構成管理規約](../../model-authoring/asset-versioning-policy.md)（2026-11-14合意。再現できる動画・フレーム列等は追跡しない）。
 
 > AI Cohostの実サービス・実器・会話経路を用いた観測記録の入口。各ファイルの事実、推論、未確認事項を混同しない。

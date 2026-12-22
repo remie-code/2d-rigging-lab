@@ -53,9 +53,10 @@ namespace RiggingLab.Stage3D.Motion
             if (tracked)
             {
                 var offset = (sample.LeftEyeDeg + sample.RightEyeDeg) * .5f - center;
-                face.Advance(true, dt + carry, offset.x, sample.MotionMirror ? -offset.y : offset.y, sample.Weights);
+                face.Advance(true, dt + carry, offset.x, sample.MotionMirror ? -offset.y : offset.y,
+                    sample.Weights, sample.BlinkCalibration);
             }
-            else face.Advance(false, dt + carry, 0, 0, null);
+            else face.Advance(false, dt + carry, 0, 0, null, null);
             portrait.SetBlendShapeWeight(blink, 100 * face.Blink);
             portrait.SetBlendShapeWeight(smile, 100 * face.EyeSmile);
             for (int i = 0; i < vowels.Length; i++) portrait.SetBlendShapeWeight(vowels[i], 100 * face.Vowels[i]);

@@ -68,6 +68,24 @@ function accept(opts, fallback = null, replyText = "") {
   return { replyText, audioInput, serviceTier: "priority" };
 }
 
+test("直感単独は音声を消費せず、次の通常応答に合流したときは画像と音声を一緒に渡す", async () => {
+  const h = setup({ ask: (_, opts) => accept(opts, null, "<silent>") });
+  const intuition = { frames: [{ tick: 0, jpegBase64: "AAAA", width: 1, height: 1, capturedAtMs: 10, offsetMs: 0 }],
+    isCurrent: () => true };
+  h.push(1000);
+  try {
+    await h.fire.fire({ intuition, intuitionOnly: true, canSpeakForIntuition: () => false });
+    assert.equal("audioClips" in h.calls[0].opts, false);
+    assert.equal(h.source.snapshot().segments.length, 1);
+    await h.fire.fire({ intuition, vision: "preferred" });
+    assert.equal(h.calls[1].content[0].type, "image");
+    assert.equal(h.calls[1].opts.audioClips.length, 1);
+    assert.equal(wavDurationSec(h.calls[1].opts.audioClips[0].wav), 1);
+    assert.deepEqual(h.outcomes, ["acknowledged"]);
+    assert.equal(h.source.snapshot().segments.length, 0);
+  } finally { h.fire.dispose(); }
+});
+
 test("手動と自発 Fire の差分が2分の連続音声を含み、新着は次の Fire へ進む", { timeout: 5000 }, async () => {
   const waiting = Promise.withResolvers();
   const release = Promise.withResolvers();

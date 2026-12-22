@@ -3,11 +3,13 @@ import type {
   RuntimePlayerThreeDCalibrationStatus
 } from "../../../../preload/input-profile-bridge-contract";
 import { ThreeDTracking, type LookForwardResult } from "./three-d-tracking";
+import type { InputProfileCalibration } from "../input-profiles/input-profile-document";
 
 /** Connect a Stage binding and its selected input profile to the existing Control IPC. */
 export class ThreeDCalibrationController {
   private readonly tracking: ThreeDTracking;
   private readonly getProfile: () => Promise<RuntimePlayerInputProfileStatus>;
+  private readonly getProfileEyes: (id: string) => InputProfileCalibration["eyes"] | undefined;
   private readonly publish: () => void;
   private binding = 0;
   private generation = 0;
@@ -19,11 +21,13 @@ export class ThreeDCalibrationController {
   constructor(options: {
     userDataPath: string;
     getProfile: () => Promise<RuntimePlayerInputProfileStatus>;
+    getProfileEyes: (id: string) => InputProfileCalibration["eyes"] | undefined;
     getMotionMirror?: () => boolean;
     publish: () => void;
   }) {
     this.tracking = new ThreeDTracking(options);
     this.getProfile = options.getProfile;
+    this.getProfileEyes = options.getProfileEyes;
     this.publish = options.publish;
   }
 
@@ -61,7 +65,7 @@ export class ThreeDCalibrationController {
       this.generation++;
       this.clearSilence();
     }
-    const loading = this.tracking.setProfile(id);
+    const loading = this.tracking.setProfile(id, id === null ? undefined : this.getProfileEyes(id));
     this.notify();
     await loading;
     this.notify();

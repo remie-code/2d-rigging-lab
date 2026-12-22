@@ -1,5 +1,7 @@
 # Runtime Player Map
 
+2026-12-21　[表情の採用条件](architecture/facial-response-decisions.md)・[2Dの口と3Dの目の実装計画](implementation/orchestration/facial-response-plan.md)
+
 > Editor外のRuntime Player / Capture Host appに関する外部記憶の入口地図。
 
 ## 1. Scope

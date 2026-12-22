@@ -56,20 +56,20 @@
     "param_body_angle_x": 1.75
   },
   "vowel-blend-enabled-a": {
-    "param_mouth_open": 0.9999141351200291,
-    "param_mouth_vowel_a": 0.9234442540521833,
-    "param_mouth_vowel_i": 0.01799698262387763,
-    "param_mouth_vowel_u": 0.004707908122581513,
-    "param_mouth_vowel_e": 0.03487793993109122,
-    "param_mouth_vowel_o": 0.018887050390295403
+    "param_mouth_open": 0.3964908563195631,
+    "param_mouth_vowel_a": 0.3661686440792033,
+    "param_mouth_vowel_i": 0.007136251805114233,
+    "param_mouth_vowel_u": 0.00186680281579588,
+    "param_mouth_vowel_e": 0.01382997177880744,
+    "param_mouth_vowel_o": 0.007489185840642249
   },
   "vowel-blend-enabled-i-with-strength-boost": {
-    "param_mouth_open": 0.9997276073003802,
-    "param_mouth_vowel_a": 0.006212813633885314,
-    "param_mouth_vowel_i": 0.956070905916557,
-    "param_mouth_vowel_u": 0.007408479663783434,
+    "param_mouth_open": 0.3964168933938053,
+    "param_mouth_vowel_a": 0.002463535329018378,
+    "param_mouth_vowel_i": 0.37910592407374294,
+    "param_mouth_vowel_u": 0.0029376466865997045,
     "param_mouth_vowel_e": 0,
-    "param_mouth_vowel_o": 0.030035408086154493
+    "param_mouth_vowel_o": 0.0119097873044443
   },
   "vowel-gate-closed-neutral": {
     "param_mouth_open": 0,

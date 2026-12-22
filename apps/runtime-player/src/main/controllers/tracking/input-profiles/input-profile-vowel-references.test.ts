@@ -14,6 +14,7 @@ import { convertInputProfileVowelCalibrationToReferences } from "./input-profile
 // Primary capture (2026-07-06). resolveJsonModule is enabled in tsconfig; the
 // per-label blendshape means are the raw persisted vectors the adapter reduces.
 import vowelCaptures from "../../../../../../../test_data/iFaceMocap/vowels/vowel-captures.json";
+import motion from "../../../../../../../experiments/player-stage-phase3/motion/profile/motion.json";
 
 type CaptureBlendshape = { readonly mean: number };
 type CaptureLabel = {
@@ -67,6 +68,12 @@ function calibrationFromCaptures(): InputProfileVowelCalibration {
 }
 
 describe("convertInputProfileVowelCalibrationToReferences", () => {
+  it("uses the 3D face profile's 48 default coefficients in a/i/u/e/o/rest order", () => {
+    const rows = [...vowelLabels, "neutral" as const];
+    expect(rows.flatMap(label => featureKeys.map(key => defaultVowelReferenceVectors[label][key])))
+      .toEqual(motion.face.vowelReferences);
+  });
+
   it("reduces raw capture means to the same 8-dim references as the Domain A default fixtures", () => {
     const references = convertInputProfileVowelCalibrationToReferences(
       calibrationFromCaptures()

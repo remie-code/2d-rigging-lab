@@ -77,9 +77,12 @@ export type InputProfileCalibration = {
    * Optional per-user vowel reference poses for lipsync (design §4). Vowel
    * references are a property of the user's face, so they live in the input
    * profile alongside the other calibration. When absent the estimator falls
-   * back to the bundled default reference vectors.
+   * back to legacy captures, then to the bundled default reference vectors.
    */
   readonly vowels?: InputProfileVowelCalibration;
+  /** 2D uses these earlier captures until the user records a newer set. */
+  readonly legacyVowels?: InputProfileVowelCalibration;
+  readonly vowelReferenceVersion?: 2;
 };
 
 /**

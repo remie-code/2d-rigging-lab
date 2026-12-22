@@ -46,6 +46,8 @@ export type ModelMappingProfileDocument = {
   readonly exportIdentity: ModelMappingProfileExportIdentity;
   readonly autoMappingVersion: typeof modelMappingProfileAutoMappingVersion;
   readonly slots: readonly ModelMappingProfileSlot[];
+  /** Retained for compatibility. Both versions preserve the saved strengths. */
+  readonly vowelStrengthVersion?: 2;
   /**
    * Per-model vowel lipsync toggle (design §3.2). Optional so profiles written
    * before this field load unchanged; a missing value resolves to the default

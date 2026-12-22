@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { RuntimeExportLoadedPayload } from "../../../../preload/runtime-export-bridge-contract";
@@ -537,10 +539,7 @@ describe("Runtime Player parameter frame mapping", () => {
     expect(others).toBeCloseTo(frame.parameterValues.param_mouth_open ?? 0, 6);
   });
 
-  it("drives mouth-open from the blend intensity s when vowel lipsync is enabled", () => {
-    // For every vowel the capture-mean frame reproduces that vowel's reference, so
-    // d_min ≈ 0 and s ≈ 1. The box therefore opens fully even for the closed vowel
-    // "i" (jawOpen ≈ 0.11) — mouth_open = s (design vowel-lipsync-shape-blend §2.4).
+  it("approaches full opening for both captured vowels even with just the mouth-open slot", () => {
     for (const label of ["a", "i"] as const) {
       const frame = createRuntimeParameterFrame({
         runtimeExportPayload: createPayload(),
@@ -554,9 +553,8 @@ describe("Runtime Player parameter frame mapping", () => {
         vowelLipsyncState: new RuntimePlayerVowelLipsyncState()
       });
 
-      // s ≈ 1 for the capture mean; assert it clearly opens (well above the raw
-      // jawOpen normalization the fallback would produce, see the "i" case below).
-      expect(frame.parameterValues.param_mouth_open).toBeGreaterThan(0.9);
+      // A fresh stream takes one 60Hz step toward the capture mean.
+      expect(frame.parameterValues.param_mouth_open).toBeCloseTo(1 - Math.exp(-1000 / 60 / 33), 3);
     }
   });
 
@@ -588,8 +586,7 @@ describe("Runtime Player parameter frame mapping", () => {
       vowelLipsyncState: new RuntimePlayerVowelLipsyncState()
     });
 
-    // Enabled: s-driven → box wide open.
-    expect(enabled.parameterValues.param_mouth_open).toBeGreaterThan(0.5);
+    expect(enabled.parameterValues.param_mouth_open).toBeCloseTo(1 - Math.exp(-1000 / 60 / 33), 3);
     // Disabled: legacy jawOpen normalization → (jawOpen - jawOpenMin) / (max - min)
     // = 0.1102 / 0.8, box nearly closed. This gap is the whole point of Wave22.
     const jawOpenMean = readVowelJawOpenMean("i");
@@ -633,13 +630,9 @@ describe("Runtime Player parameter frame mapping", () => {
       vowelLipsyncState: new RuntimePlayerVowelLipsyncState()
     });
 
-    // neutral activity (~0.0001) is below the gate → { s: 0, weightByVowel: 0… } →
-    // activation 0. mouth-open never returns null, so a finite 0 is emitted.
+    // The neutral pose on a fresh stream emits a finite zero on all six slots.
     expect(frame.parameterValues.param_mouth_open).toBe(0);
 
-    // cp17 lifted: with the gate closed the five vowel params must still each be
-    // emitted as a finite 0 (not undefined). s = 0 → every activation 0 →
-    // target.min (= 0). This pins that output-contract change at the mapping layer.
     for (const key of [
       "param_mouth_vowel_a",
       "param_mouth_vowel_i",
@@ -652,77 +645,143 @@ describe("Runtime Player parameter frame mapping", () => {
     }
   });
 
-  it("shifts the dominant vowel immediately when the input vowel changes (no hysteresis)", () => {
-    const state = new RuntimePlayerVowelLipsyncState();
-    const inputProfile = createTemporaryDefaultInputProfile();
-    const slots = [
-      createSlot("mouth-open", target("param_mouth_open", 0, 1, 0)),
-      ...createVowelSlots()
-    ];
-    let sequence = 30;
-    const runFrame = (label: string) =>
-      createRuntimeParameterFrame({
-        runtimeExportPayload: createPayload(),
-        trackingFrame: createVowelTrackingFrame(label),
-        sessionNeutral: null,
-        inputProfile,
-        slots,
-        sequence: sequence++,
-        producedAtMs: 3000 + sequence,
-        vowelLipsyncEnabled: true,
-        vowelLipsyncState: state
-      });
-
-    // "i" input → "i" dominates the blend.
-    const iFrame = runFrame("i");
-    const iValue = iFrame.parameterValues.param_mouth_vowel_i ?? 0;
-    expect(iValue).toBeGreaterThan(iFrame.parameterValues.param_mouth_vowel_a ?? 0);
-    expect(iFrame.parameterValues.param_mouth_open).toBeGreaterThan(0.9);
-
-    // A single "a" frame flips dominance immediately — no hysteresis debounce.
-    const aFrame = runFrame("a");
-    const aValue = aFrame.parameterValues.param_mouth_vowel_a ?? 0;
-    expect(aValue).toBeGreaterThan(aFrame.parameterValues.param_mouth_vowel_i ?? 0);
-    expect(aFrame.parameterValues.param_mouth_open).toBeGreaterThan(0.9);
-  });
-
-  it("emits mouth-open and the full vowel blend together (Σ vowels = s)", () => {
-    const frame = createRuntimeParameterFrame({
-      runtimeExportPayload: createPayload(),
-      trackingFrame: createVowelTrackingFrame("a"),
-      sessionNeutral: null,
-      inputProfile: createTemporaryDefaultInputProfile(),
-      slots: [
-        createSlot("mouth-open", target("param_mouth_open", 0, 1, 0)),
-        ...createVowelSlots()
-      ],
-      sequence: 40,
-      producedAtMs: 3200,
-      vowelLipsyncEnabled: true,
-      vowelLipsyncState: new RuntimePlayerVowelLipsyncState()
-    });
-
-    // Box opens (s-driven); "a" dominates and every vowel is published (blend).
-    expect(frame.parameterValues.param_mouth_open).toBeGreaterThan(0.9);
-    const aValue = frame.parameterValues.param_mouth_vowel_a ?? 0;
-    expect(aValue).toBeGreaterThan(0.5);
-    const vowelSum = [
-      "param_mouth_vowel_a",
-      "param_mouth_vowel_i",
-      "param_mouth_vowel_u",
-      "param_mouth_vowel_e",
-      "param_mouth_vowel_o"
-    ].reduce((total, key) => total + (frame.parameterValues[key] ?? 0), 0);
-    for (const key of [
-      "param_mouth_vowel_i",
-      "param_mouth_vowel_u",
-      "param_mouth_vowel_e",
-      "param_mouth_vowel_o"
-    ]) {
-      expect(aValue).toBeGreaterThan(frame.parameterValues[key] ?? 0);
+  it("smooths a transition by observation time, even on irregular or repeated publishes", () => {
+    const run = createMouthStream();
+    const initial = run("i", 0);
+    const steady = run("i", 95);
+    expect(initial.param_mouth_open).toBeLessThan(steady.param_mouth_open!);
+    expect(steady.param_mouth_open).toBeGreaterThan(0.95);
+    expect(run("a", 95)).toEqual(steady);
+    const transition = run("a", 100);
+    expect(transition.param_mouth_vowel_i).toBeGreaterThan(transition.param_mouth_vowel_a!);
+    expect(transition.param_mouth_vowel_a).toBeGreaterThan(steady.param_mouth_vowel_a!);
+    const settled = run("a", 170);
+    expect(settled.param_mouth_vowel_a).toBeGreaterThan(0.8);
+    for (const values of [initial, steady, transition, settled, run("neutral", 220)]) {
+      const sum = Object.entries(values).filter(([key]) => key.startsWith("param_mouth_vowel_"))
+        .reduce((total, [, value]) => total + value, 0);
+      expect(sum).toBeCloseTo(values.param_mouth_open!, 12);
     }
-    expect(vowelSum).toBeCloseTo(frame.parameterValues.param_mouth_open ?? 0, 6);
   });
+
+  it("ignores stale mouth samples, then resumes with fresh shapes", () => {
+    const run = createMouthStream();
+    const first = run("a", 100);
+    expect(run("i", 180, 0)).toEqual(first);
+    const released = run("i", 320, 0);
+    expect(released.param_mouth_open).toBeCloseTo(first.param_mouth_open! / Math.E, 12);
+    const resumed = run("i", 340, 0.01);
+    expect(resumed.param_mouth_vowel_i).toBeGreaterThan(released.param_mouth_vowel_i!);
+    expect(resumed.param_mouth_open).toBeLessThan(first.param_mouth_open!);
+  });
+
+  it("uses recalibrated vowels in preference to default and archived samples", () => {
+    const shape = (label: string) => createVowelTrackingFrame(label).blendshapes;
+    const samples = {
+      neutral: shape("neutral"), a: shape("a"), i: shape("i"),
+      u: shape("u"), e: shape("e"), o: shape("o")
+    };
+    const profile = createTemporaryDefaultInputProfile();
+    const remapped = { samples: { ...samples, a: samples.i, i: samples.a } };
+    const archived = { ...profile.calibration, legacyVowels: remapped };
+    const baseline = createMouthStream({ ...profile, calibration: archived })("a", 0);
+    const current = createMouthStream({
+      ...profile, calibration: { ...archived, vowels: { samples } }
+    })("a", 0);
+    expect(baseline.param_mouth_vowel_i).toBeGreaterThan(0.3);
+    expect(current.param_mouth_vowel_a).toBeGreaterThan(0.3);
+  });
+
+  it("leaves both eyelids and the smile slot unchanged when enabling vowel blending", () => {
+    const input = {
+      runtimeExportPayload: createPayload(), inputProfile: createTemporaryDefaultInputProfile(),
+      sessionNeutral: null, sequence: 1,
+      trackingFrame: {
+        timestampMs: 1, head: {}, blendshapes: {
+          mouthSmile_L: 0.6, mouthSmile_R: 0.8, mouthLowerDown_L: 0.7, mouthLowerDown_R: 0.8,
+          eyeBlink_L: 0.3, eyeBlink_R: 0.85, jawOpen: 0.4
+        }
+      },
+      slots: [
+        createSlot("eye-blink-left", target("left", 0, 1, 1), { invert: true }),
+        createSlot("eye-blink-right", target("right", 0, 1, 1), { invert: true }),
+        createSlot("mouth-smile", target("smile", 0, 1, 0)),
+        createSlot("mouth-open", target("box", 0, 1, 0)), ...createVowelSlots()
+      ]
+    };
+    const disabled = createRuntimeParameterFrame(input).parameterValues;
+    const enabled = createRuntimeParameterFrame({ ...input, vowelLipsyncEnabled: true }).parameterValues;
+    for (const key of ["left", "right", "smile"]) {
+      expect(enabled[key]).toBeGreaterThan(0);
+      expect(enabled[key]).toBe(disabled[key]);
+    }
+    expect(disabled.box).toBe(0.5);
+    expect(enabled.box).toBeGreaterThan(0);
+    expect(enabled.box).toBeLessThan(1 - Math.exp(-1000 / 60 / 33));
+  });
+});
+
+function createMouthStream(inputProfile = createTemporaryDefaultInputProfile()) {
+  const vowelLipsyncState = new RuntimePlayerVowelLipsyncState();
+  const runtimeExportPayload = createPayload();
+  const slots = [createSlot("mouth-open", target("param_mouth_open", 0, 1, 0)), ...createVowelSlots()];
+  let sequence = 0;
+  return (label: string, timestampMs: number, trackingStatus = 0.01) => {
+    const blendshapes = { ...createVowelTrackingFrame(label).blendshapes, trackingStatus };
+    return createRuntimeParameterFrame({
+      runtimeExportPayload, slots, inputProfile, sequence: ++sequence, sessionNeutral: null,
+      trackingFrame: { timestampMs, head: {}, blendshapes }, vowelLipsyncEnabled: true, vowelLipsyncState
+    }).parameterValues;
+  };
+}
+
+// Optional local replay. Keep captures and prototype output out of git and
+// assertion diffs. The input clock alone drives the 2D mapping.
+const replay = process.env.PLAYER_HYBRID_LIP_REPLAY_DIR;
+it.skipIf(!replay)("matches all 840 hybrid prototype samples for the five vowels and their sum", () => {
+  const rows = (file: string) => {
+    const lines = readFileSync(join(replay!, file), "utf8").trim().split(/\r?\n/);
+    const keys = lines.shift()!.split(",");
+    return lines.map(line => {
+      const values = line.split(",").map(Number);
+      return Object.fromEntries(keys.map((key, i) => [key, values[i]!])) as Record<string, number>;
+    });
+  };
+  const inputs = rows("input.csv");
+  const reference = rows("samples.csv");
+  const calibration = JSON.parse(readFileSync(join(replay!, "calibration.json"), "utf8"));
+  expect(inputs).toHaveLength(840);
+  expect(reference).toHaveLength(inputs.length);
+  const profile = createTemporaryDefaultInputProfile();
+  const inputProfile = { ...profile, calibration: { ...profile.calibration, legacyVowels: calibration } };
+  const runtimeExportPayload = createPayload();
+  const slots = [createSlot("mouth-open", target("box", 0, 1, 0)), ...createVowelSlots().map(slot =>
+    slot.slotId === "mouth-vowel-a" ? { ...slot, strength: .85 } : slot)];
+  const vowelLipsyncState = new RuntimePlayerVowelLipsyncState();
+  const peak = { a: 0, i: 0, u: 0, e: 0, o: 0, box: 0 };
+  for (const [index, input] of inputs.entries()) {
+    const expected = reference[index]!;
+    if (input.segment !== inputs[index - 1]?.segment) vowelLipsyncState.reset();
+    expect(expected.segment).toBe(input.segment);
+    expect(expected.time).toBe(input.time);
+    const values = createRuntimeParameterFrame({
+      runtimeExportPayload, slots, inputProfile, sequence: index, sessionNeutral: null,
+      trackingFrame: {
+        timestampMs: input.time! * 1000, head: {},
+        blendshapes: { ...input, trackingStatus: input.tracked! / 100 }
+      },
+      vowelLipsyncEnabled: true, vowelLipsyncState
+    }).parameterValues;
+    let box = 0;
+    for (const label of ["a", "i", "u", "e", "o"] as const) {
+      const value = expected[`face_${label}`]!;
+      box += value;
+      peak[label] = Math.max(peak[label], Math.abs(values[`param_mouth_vowel_${label}`]! - value));
+    }
+    peak.box = Math.max(peak.box, Math.abs(values.box! - box));
+  }
+  console.info("Maximum absolute tracking lip error", peak);
+  for (const error of Object.values(peak)) expect(error).toBeLessThan(1e-10);
 });
 
 function createVowelTrackingFrame(label: string): TrackingFrame {

@@ -1,5 +1,7 @@
 # Runtime Player Orchestration Map
 
+2026-12-21　[2Dのリップシンクと3Dの閉眼感度](facial-response-plan.md)
+
 > Runtime Player implementation wave plans.
 
 ## Files

@@ -186,6 +186,9 @@ namespace RiggingLab.Stage3D.Format
         public float openTauSec;
         public float[] smileRange;
         public float[] blinkRange;
+        // Model expression gain after per-eye input calibration. Existing v1/v2
+        // manifests omit this field and do not need to be exported again.
+        public float blinkSensitivity = 1.15f;
         public float smileRelease;
         public float[] gazeFadeRange;
         public float pitchLimitDeg;
@@ -208,6 +211,7 @@ namespace RiggingLab.Stage3D.Format
             check.Range(nameof(openTauSec), openTauSec, 0.0001f, 60);
             check.Interval(nameof(smileRange), smileRange, 0, 1);
             check.Interval(nameof(blinkRange), blinkRange, 0, 1);
+            check.Range(nameof(blinkSensitivity), blinkSensitivity, 0, 2);
             check.Range(nameof(smileRelease), smileRelease, 0, 1);
             check.Interval(nameof(gazeFadeRange), gazeFadeRange, 0, 1);
             check.Range(nameof(pitchLimitDeg), pitchLimitDeg, 0.0001f, 180);

@@ -1,6 +1,8 @@
 # チャッピーの認知と自発的な思考
 
-[共演配信の地図](../_map.md) ／ 2026-12-20 夜。まず[配信をまたぐ会話](conversation-continuity.md)を継続し、数日過ごしてから絵日記や直感を再検討する。[実装と独立検証が完了](../implementation/waves/cohost-short-term-memory/wave-4-completion.md)。本人確認待ち。
+- [黙っている間にも世界を見る](visual-intuition-live.md)　配信とDiscordでの思考・沈黙と、60〜90分の慣れの回復。
+
+[共演配信の地図](../_map.md) ／ 2026-12-22。[短期記憶の実装と独立検証](../implementation/waves/cohost-short-term-memory/wave-4-completion.md)後、配信者は昨日の話が自然に続くことを確認。[3本の実測](../experiments/visual-intuition.md)を見返し、[経験による慣れ](visual-intuition-experience.md)を[4段階の検出しきい値で比較した](../experiments/visual-habituation.md)。
 
 | 読む順 | 内容 | 状態 |
 |---|---|---|
@@ -12,6 +14,12 @@
 | [6. 引き継ぎの実験](../experiments/conversation-continuity-2026-12-20.md) | APIの制約・画像除去・圧縮項目の有無・容量 | 3区間で確認。長期は未検証 |
 
 [実装計画](../implementation/orchestration/cohost-short-term-memory-wave-plan.md)を起動。保存失敗時には前の正常な記録を守り、復元時点を本人にも伝える。
+
+## 視覚から考え始める
+
+**録画での判断**　[実配信で試す初期値と二人の評価](visual-intuition-experience.md#実配信で試す初期値)。16・0.38・0.7を支持。[録画実験計画](../implementation/orchestration/visual-habituation-wave-plan.md)。
+
+[二人で黙っている時間と直感](visual-intuition.md) ／ [風車の停止と慣れの研究](../research/visual-habituation-2026-12.md) ／ [Bの録画実験と進捗](../implementation/orchestration/visual-intuition-wave-plan.md)。
 
 ## 次に議論するなら
 

@@ -145,6 +145,8 @@ export const CONVERSATION_INSTRUCTIONS_SETTINGS_KEY = "conversationInstructions"
  *   getLastChannelUrl: () => string | null;
  *   setLastChannelUrl: (url: string | null) => void;
  *   getVisionTarget: () => string | null;
+ *   getVisualIntuitionSettings: () => { stream: boolean; discord: boolean };
+ *   setVisualIntuitionEnabled: (venue: "stream" | "discord", enabled: boolean) => boolean;
  *   getVisionHistory: () => ReturnType<typeof normalizeVisionHistorySettings>;
  *   setVisionHistory: (value: unknown) => void;
  *   getWindowProcess: (kind: "stream" | "discord") => string | null;
@@ -233,7 +235,7 @@ export function createFileSettingsStore(options = {}) {
   }
 
   /** @param {Record<string, boolean>} patch */
-  function writeAudioPreference(patch) {
+  function writeBooleanPreference(patch) {
     let existing = {};
     try {
       existing = JSON.parse(readFileSync(filePath, "utf8"));
@@ -317,6 +319,16 @@ export function createFileSettingsStore(options = {}) {
     /** @param {string | null} url */
     setLastChannelUrl(url) {
       writeMerged({ lastChannelUrl: url ?? null });
+    },
+    getVisualIntuitionSettings() {
+      const all = readAll();
+      return { stream: all.streamVisualIntuitionEnabled !== false, discord: all.discordVisualIntuitionEnabled !== false };
+    },
+    setVisualIntuitionEnabled(venue, enabled) {
+      if ((venue !== "stream" && venue !== "discord") || typeof enabled !== "boolean") {
+        throw new TypeError("invalid visual intuition preference");
+      }
+      return writeBooleanPreference({ [venue + "VisualIntuitionEnabled"]: enabled });
     },
     getVisionHistory() {
       return normalizeVisionHistorySettings(readAll().visionHistory);
@@ -414,7 +426,7 @@ export function createFileSettingsStore(options = {}) {
         throw new TypeError("invalid direct audio preference");
       }
       const key = experience === "stream" ? "streamDirectAudioEnabled" : "discordDirectAudioEnabled";
-      return writeAudioPreference({ [key]: enabled });
+      return writeBooleanPreference({ [key]: enabled });
     },
     getWindowAudioSettings() {
       const all = readAll();
@@ -425,7 +437,7 @@ export function createFileSettingsStore(options = {}) {
         throw new TypeError("invalid window audio preference");
       }
       const key = experience === "stream" ? "streamWindowAudioEnabled" : "discordWindowAudioEnabled";
-      return writeAudioPreference({ [key]: enabled });
+      return writeBooleanPreference({ [key]: enabled });
     },
     getTtsEngine() {
       return asStringOrNull(readAll().ttsEngine);

@@ -48,13 +48,6 @@ export function createRuntimeParameterFrame<T extends CreateRuntimeParameterFram
 ): RuntimePlayerLiveParameterFrame {
   const vowelLipsyncEnabled = input.vowelLipsyncEnabled ?? false;
 
-  // Per-vowel strength is a normalization-stage bias (design §2.3): gather the
-  // five mouth-vowel slots' strengths once so the estimator can fold them into
-  // the blend BEFORE normalizing. Applied here means it must NOT be reapplied at
-  // the tail (see the resolver's createVowelTargetValue) — that would
-  // double-count strength.
-  const vowelStrengthByVowel = collectVowelStrengths(input.slots);
-
   // Shared vowel estimator: run at most once per frame and memoize, so the five
   // vowel slots read a single classification result (design §3 "共有推定器").
   // When disabled the estimator is never invoked (short-circuit, zero cost).
@@ -62,15 +55,17 @@ export function createRuntimeParameterFrame<T extends CreateRuntimeParameterFram
   const readVowelEstimate = (): VowelEstimate => {
     if (vowelEstimate === null) {
       const state = input.vowelLipsyncState ?? new RuntimePlayerVowelLipsyncState();
+      const calibration = input.inputProfile.calibration;
+      const samples = calibration.vowels ?? calibration.legacyVowels;
       vowelEstimate = state.estimate({
+        timestampMs: input.trackingFrame.timestampMs,
+        // Older senders omit trackingStatus. A zero can repeat stale shapes.
+        tracked: input.trackingFrame.blendshapes.trackingStatus !== 0,
         features: extractVowelFeatureVector(input.trackingFrame),
-        references:
-          input.inputProfile.calibration.vowels === undefined
-            ? defaultVowelReferenceVectors
-            : convertInputProfileVowelCalibrationToReferences(
-                input.inputProfile.calibration.vowels
-              ),
-        strengthByVowel: vowelStrengthByVowel
+        references: samples === undefined
+          ? defaultVowelReferenceVectors
+          : convertInputProfileVowelCalibrationToReferences(samples),
+        strengthByVowel: collectVowelStrengths(input.slots)
       });
     }
 
@@ -177,16 +172,9 @@ function computeSlotActivation(input: {
         input.calibration.eyes.blinkRightMax
       );
     case "mouth-open":
-      // Design vowel-lipsync-shape-blend §2.4 (generalizes Wave22): when vowel
-      // lipsync is enabled+supported (signalled by readVowelEstimate being wired
-      // in for this case), the box opening is driven by the blend intensity s so
-      // it matches how the vowel shapes are authored ("開き切り前提"). A closed
-      // vowel like "い" (low jawOpen) still opens the box because s ≈ 1 for a
-      // well-formed vowel. When the gate is closed the activation is 0 (box
-      // closes, s = 0). Otherwise (disabled/unsupported) keep the legacy jawOpen
-      // normalization as a fallback.
+      // Filter opening alongside the five shapes, even when all strengths are zero.
       if (input.readVowelEstimate !== undefined) {
-        return input.readVowelEstimate().s;
+        return input.readVowelEstimate().mouthOpen;
       }
       return readRangeActivation(
         input.trackingFrame.blendshapes.jawOpen,
@@ -277,14 +265,8 @@ function computeVowelActivation(input: {
     return null;
   }
 
-  const estimate = input.readVowelEstimate();
-
-  // Convex-blend structure (design vowel-lipsync-shape-blend §2.1, cp17 lifted):
-  // every vowel emits `s × normalized weight` (Σ over vowels = s). Per-vowel
-  // strength was already folded into weightByVowel as a pre-normalization bias,
-  // so it is NOT reapplied here (that would double-count strength — invariant
-  // §3.2 C). The resolver maps this activation linearly across target.min..max.
-  return estimate.s * estimate.weightByVowel[vowelLabel];
+  // Strength is already folded into the blend. The resolver only maps its range.
+  return input.readVowelEstimate().vowels[vowelLabel];
 }
 
 function computeBodyZNormalized(input: {
@@ -352,12 +334,8 @@ function readCenteredNormalizedValue(input: {
 }
 
 /**
- * Gather the per-vowel strength bias from the five mouth-vowel slots so the
- * estimator can apply it once, before normalizing the blend (design §2.3). A
- * vowel with no enabled/targeted slot defaults to strength 1 (neutral bias);
- * `strength = 0` drops that vowel from the blend. This must run before any
- * readVowelEstimate() call, since mouth-open may trigger the estimate before the
- * vowel slots are reached in the main loop.
+ * Use neutral bias for disabled or missing slots. Strength is applied once
+ * when the estimator normalizes the filtered channels for this model.
  */
 function collectVowelStrengths(
   slots: readonly RuntimePlayerMappingSlot[]

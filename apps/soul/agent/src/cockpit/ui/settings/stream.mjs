@@ -26,7 +26,7 @@ import { DISCORD_CHAT_HIDDEN_NOTE, DISCORD_OPEN_NOTE_IN_STREAM_PREP } from "../.
 import { CommentBusySelect } from "../control-bar.mjs";
 import { SettingsSelect } from "./select.mjs";
 import { DrawerStatus } from "./shared.mjs";
-import { DirectAudioToggle, WindowCaptureStatus, PREPARATION_CSS, readPreparationResponse } from "./preparation.mjs";
+import { DirectAudioToggle, VisualIntuitionToggle, WindowCaptureStatus, PREPARATION_CSS, readPreparationResponse } from "./preparation.mjs";
 
 /** @param {import("./shared.mjs").PreparationProps & { preparation: ReturnType<typeof import("./preparation.mjs").usePreparation>, chatDisplay: any }} props */
 export function StreamTab({
@@ -395,6 +395,8 @@ export function StreamTab({
           ${savedWindow}
         </span>
       </div>
+      <${VisualIntuitionToggle} venue="stream" enabled=${settings?.visualIntuition?.stream}
+        saving=${streamPrepSaving} onSave=${preparation.saveVisualIntuition} />
       <${VisionHistorySettings} settings=${settings?.visionHistory} fetchImpl=${fetchImpl} report=${report} experience="stream" />
       <div class="drawer-row">
         <label for="stream-ocr-enabled">画面の文字起こし</label>
