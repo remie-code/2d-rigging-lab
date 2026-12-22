@@ -88,6 +88,7 @@ import { isLocalSttEngine, checkLocalSttModel, LOCAL_STT_ENGINE_TITLES } from ".
 import { createHaasSttPool } from "../ears/local-stt/haas-local-stt.mjs";
 import { resolveFfmpegPath } from "../ears/ffmpeg-capture.mjs";
 import { normalizeDevice } from "../cli/ears-cli.mjs";
+import { isWindowTarget } from "../eyes/window-target.mjs";
 import { listWindows as defaultListWindows } from "../eyes/window-list.mjs";
 import { normalizeVisionHistorySettings } from "../eyes/vision-history.mjs";
 import { createGameDialogueOcrScheduler } from "../eyes/game-dialogue-ocr-scheduler.mjs";
@@ -327,7 +328,7 @@ export function normalizeVenueExperience(kind, mouth) {
       mouth.visionTarget && typeof mouth.visionTarget.get === "function" && typeof mouth.visionTarget.set === "function"
         ? Object.freeze({
             get: () => mouth.visionTarget.get(),
-            set: (/** @type {unknown} */ value) => mouth.visionTarget.set(value)
+            set: (/** @type {unknown} */ value, processName) => mouth.visionTarget.set(value, processName)
           })
         : null,
     // Discord モード Domain G（設計 §4.3 の 7「見る窓は体験の準備で選んだもの。選んでいなければ起こさない」）: 場の目を起こすか。
@@ -647,6 +648,7 @@ const MAX_PORT_REROLLS = 50;
  * @param {number} [options.transcriptHistory=DEFAULT_TRANSCRIPT_HISTORY]  状態に載せる直近転写件数。
  * @param {{ getLastDevice: () => any; setLastDevice: (d: any) => any; getStreamOcrEnabled?: () => boolean; setStreamOcrEnabled?: (enabled: boolean) => void; getVisionHistory?: () => unknown; setVisionHistory?: (settings: unknown) => void;
  *   getDirectAudioSettings?: () => { stream: boolean; discord: boolean }; setDirectAudioEnabled?: (experience: "stream" | "discord", enabled: boolean) => boolean;
+ *   getWindowProcess?: (kind: "stream" | "discord") => string | null;
  *   getWindowAudioSettings?: () => { stream: boolean; discord: boolean }; setWindowAudioEnabled?: (experience: "stream" | "discord", enabled: boolean) => boolean }} [options.settingsStore]
  *   既定は in-memory。get/set は同期でも Promise でもよい（await する）。
  *   音声の直接入力の設定は同期で読み、保存できたら true を返す。
@@ -668,7 +670,7 @@ const MAX_PORT_REROLLS = 50;
  * @param {() => (object | null)} [options.channelStatus]
  *   Channel の現況（redact 済み・{ configured, url, connection } 等）を返す。state snapshot に載せる。
  *   **token を平文で含めないこと**（Domain B が redactToken を通した値を返す）。未注入なら channel:null。
- * @param {(title: string | null) => void | Promise<void>} [options.onSetVisionTarget]
+ * @param {(title: string | null, processName?: string) => void | Promise<void>} [options.onSetVisionTarget]
  *   視覚発火の対象ウインドウ設定フック（S5「目が開く」・POST /api/channel の写経）。POST /api/vision-target
  *   が受けた title（前後の空白を保持・空白だけならクリア=null）を渡す。**cockpit-server は対象タイトルの永続化実体を
  *   知らない**（責務境界: Channel URL と同型・実体は cockpit.mjs が settings へ橋渡しする）。未注入なら
@@ -1088,6 +1090,23 @@ export function createCockpitServer(options = {}) {
   let visionHistorySettings = normalizeVisionHistorySettings(settings.getVisionHistory?.());
   const visionHistory = options.windowCapture?.visionHistory ?? options.visionHistory;
   const windowAudio = options.windowCapture?.windowAudio ?? options.windowAudio;
+  // Only process names survive restart. Keep the exact identity for this run.
+  function restoreSelection(kind) {
+    const processName = settings.getWindowProcess?.(kind);
+    return processName ? { processName } : null;
+  }
+  let streamSelection = restoreSelection("stream");
+  let discordSelection = restoreSelection("discord");
+  const currentDiscordSelection = () => discordVenueOptions ? discordVenueOptions.selection : discordSelection;
+
+  function readSelection(body) {
+    if (body.selection == null) return null;
+    const { processName, pid, hwnd, processStartedAt } = body.selection;
+    if (!normalizeWindowTitle(body.title) || typeof processName !== "string" ||
+        !processName.trim() || processName.length > 512) return false;
+    if (pid == null && hwnd == null && processStartedAt == null) return { processName };
+    return isWindowTarget(body.selection) ? { processName, pid, hwnd, processStartedAt } : false;
+  }
   let visionSourceKey = null;
 
   function syncVisionHistory() {
@@ -1107,9 +1126,10 @@ export function createCockpitServer(options = {}) {
       return;
     }
     const fixed = windowAudioSessionRequired(venueExperience?.kind);
+    const selection = discord ? currentDiscordSelection() : streamSelection;
     if (visionSourceKey?.generation !== venueLifecycle.generation ||
-        visionSourceKey.vc !== vc || visionSourceKey.connection !== connection) {
-      visionSourceKey = { generation: venueLifecycle.generation, vc, connection };
+        visionSourceKey.selection !== selection || visionSourceKey.vc !== vc || visionSourceKey.connection !== connection) {
+      visionSourceKey = { generation: venueLifecycle.generation, vc, connection, selection };
     }
     // Disconnected manual Fire already allows a fresh capture. Isolate it
     // from both connections and keep its background sampler off.
@@ -1146,6 +1166,7 @@ export function createCockpitServer(options = {}) {
     const channel = discord ? venueExperience.voiceChannelKey() : null;
     const connection = discord ? venueConnectionStatus() : null;
     windowAudio.sync(active ? {
+      selection: discord ? currentDiscordSelection() : streamSelection,
       buffer: venueTranscript,
       title: discord ? discordVisionTitle() : visionTargetStatusImpl?.()?.title ?? null,
       live: !discord || (connection === "joined" && channel !== null),
@@ -1583,7 +1604,7 @@ export function createCockpitServer(options = {}) {
   let venueExperience = null;
   /** 場の間だけ固めたロールの一覧（始める 1 で固め、閉じたら null）。 @type {ReadonlyArray<any> | null} */
   let venueRoles = null;
-  /** @type {{ selfFire: boolean; visionTarget: string | null; voicePrepared: boolean; role: import("../roles/role-store.mjs").Role | null } | null} */
+  /** @type {{ selfFire: boolean; visionTarget: string | null; selection?: object | null; voicePrepared: boolean; role: import("../roles/role-store.mjs").Role | null } | null} */
   let discordVenueOptions = null;
   const effectiveSelfFire = () => discordVenueOptions?.selfFire ?? fireScheduler?.isEnabled() ?? false;
   const effectiveVerbosity = () => discordVenueOptions?.role?.verbosity ?? fireScheduler?.getVerbosity() ?? "normal";
@@ -1719,7 +1740,8 @@ export function createCockpitServer(options = {}) {
   let windowCaptureRevision = Date.now();
   let previousCapture;
   function windowCaptureSnapshot() {
-    const visionTarget = visionTargetStatusImpl?.() ?? null;
+    const statusTarget = visionTargetStatusImpl?.() ?? null;
+    const visionTarget = statusTarget && streamSelection ? { ...statusTarget, selection: streamSelection } : statusTarget;
     const streamTitle = visionTarget?.title ?? null;
     let discordTitle = null;
     try { discordTitle = discordVisionTitle(); } catch { /* unavailable settings */ }
@@ -1733,13 +1755,13 @@ export function createCockpitServer(options = {}) {
     const windowCapture = { stream: state("stream", streamTitle), discord: state("discord", discordTitle) };
     // POST, GET and SSE may reach a client in a different order. Track only the
     // capture fields, including a title change that leaves the state unchanged.
-    if (previousCapture && (previousCapture.streamTitle !== streamTitle ||
+    if (previousCapture && (previousCapture.streamSelection !== streamSelection || previousCapture.streamTitle !== streamTitle ||
         previousCapture.discordTitle !== discordTitle ||
         previousCapture.stream !== windowCapture.stream.state ||
         previousCapture.discord !== windowCapture.discord.state)) {
       windowCaptureRevision = Math.max(Date.now(), windowCaptureRevision + 1);
     }
-    previousCapture = { streamTitle, discordTitle, stream: windowCapture.stream.state, discord: windowCapture.discord.state };
+    previousCapture = { streamSelection, streamTitle, discordTitle, stream: windowCapture.stream.state, discord: windowCapture.discord.state };
     return { visionTarget, windowCapture, windowCaptureRevision };
   }
 
@@ -3496,7 +3518,7 @@ export function createCockpitServer(options = {}) {
       } catch {
         title = null;
       }
-      sendJson(res, 200, { visionTarget: { title: typeof title === "string" ? title : null } });
+      sendJson(res, 200, { visionTarget: { title: typeof title === "string" ? title : null, selection: currentDiscordSelection() ?? undefined } });
       return;
     }
     const scope = discordVenueOptions;
@@ -3505,6 +3527,8 @@ export function createCockpitServer(options = {}) {
       sendJson(res, 409, { error: "操作中に場が切り替わりました" });
       return;
     }
+    const selection = readSelection(body);
+    if (selection === false) return sendJson(res, 400, { error: "窓の識別情報が不正です" });
     /** @type {any} */
     let result;
     try {
@@ -3512,7 +3536,7 @@ export function createCockpitServer(options = {}) {
         result = checkDiscordVisionTarget(body.title);
         if (result.ok) discordVenueOptions.visionTarget = result.title;
       } else {
-        result = store.set(body.title);
+        result = store.set(body.title, selection?.processName);
       }
     } catch {
       result = { ok: false, reason: "見る窓を保存できない" };
@@ -3521,10 +3545,12 @@ export function createCockpitServer(options = {}) {
       sendJson(res, 400, { error: (result && typeof result.reason === "string" && result.reason) || "見る窓の形が違う" });
       return;
     }
+    if (scope) scope.selection = selection;
+    else discordSelection = selection;
     syncDiscordVenueEyes();
     syncVisualSources();
     broadcastCaptureChange();
-    sendJson(res, 200, { visionTarget: { title: typeof result.title === "string" ? result.title : null } });
+    sendJson(res, 200, { visionTarget: { title: result.title ?? null, selection: selection ?? undefined } });
   }
 
   /**
@@ -3978,7 +4004,11 @@ export function createCockpitServer(options = {}) {
     const title = normalizeWindowTitle(body.title);
     // タイトル自体はここに保持/ログしない。フックへ橋渡しし、state は visionTargetStatus() だけを載せる
     // （責務境界: cockpit-server は永続化実体を知らない・Channel URL と同型）。
-    await onSetVisionTarget(title);
+    const selection = readSelection(body);
+    if (selection === false) return sendJson(res, 400, { error: "窓の識別情報が不正です" });
+    await onSetVisionTarget(title, selection?.processName);
+    if (streamSelection !== selection) gameDialogueOcr?.setSource(null, null, false);
+    streamSelection = selection;
     syncVisualSources();
     broadcastState();
     sendJson(res, 200, snapshot());

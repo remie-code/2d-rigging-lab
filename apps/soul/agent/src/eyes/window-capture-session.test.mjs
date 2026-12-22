@@ -133,7 +133,7 @@ test("ambiguity fails closed, keeps retries bounded and re-resolves after loss o
   s.setSource(1, title);
   h.resolve = () => ({ error: { kind: "ambiguous" } });
   assert.equal((await s.capture(title)).error.kind, "notFound");
-  assert.equal(s.status().state, "notFound");
+  assert.equal(s.status().state, "ambiguous");
   assert.equal(h.cameras.length, 0);
   await s.capture(title, { background: true });
   await s.capture(title, { maxSide: 1474 });

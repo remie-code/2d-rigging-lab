@@ -200,7 +200,7 @@ test("DiscordPanel（ソース）: 一覧は GET /api/discord/vc・操作は POS
   const src = read("discord-panel.mjs");
   assert.match(src, /doFetch\("\/api\/discord\/vc"\)/);
   assert.match(src, /doFetch\("\/api\/discord\/vc", \{\n\s+method: "POST",[\s\S]*?body: JSON\.stringify\(channelId \? \{ action, channelId \} : \{ action \}\)/);
-  assert.match(src, /doFetch\("\/api\/discord\/vision-target", \{\n\s+method: "POST",[\s\S]*?body: JSON\.stringify\(\{ title: title \|\| null \}\)/);
+  assert.match(src, /doFetch\("\/api\/discord\/vision-target", \{\n\s+method: "POST",[\s\S]*?body: JSON\.stringify\(windowChoice\(restored\.options, title \|\| null\)\)/);
   assert.match(src, /const drive = useDriveControls\(\{ setSoul, setFireNote, applySnapshot, fetchImpl \}\);/);
   assert.match(src, /onFire=\$\{\(\) => drive\.fireWith\("\/api\/fire", "fire"\)\}/);
   assert.match(src, /onVisionFire=\$\{\(\) => drive\.fireWith\("\/api\/vision-fire", "vision"\)\}/);

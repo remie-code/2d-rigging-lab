@@ -1445,7 +1445,7 @@ function windowHarness() {
     } },
     cameraOptions: {
       now: () => h.now,
-      resolveTarget(title) { lookups.push(title); return { target: pin(title, 42) }; },
+      resolveTarget(title, { selection }) { lookups.push(title); return { target: pin(title, selection?.pid ?? 42) }; },
       createCamera(target, { onEvent }) {
         const closed = Promise.withResolvers();
         const camera = {
@@ -1482,6 +1482,35 @@ function visualFire(h) {
 
 const sentImages = content => Array.isArray(content)
   ? content.filter(item => item.type === "image").map(item => item.source.data) : [];
+
+test("同名の別プロセスに切り替えると撮影を更新し、プロセス名だけをタイトルと共に保存する", async () => {
+  const probe = windowHarness();
+  const h = await startServer(probe);
+  const title = "同じ名前";
+  const choose = (pid, processName) => ({ title, selection: { pid, processName, hwnd: "44", processStartedAt: "55" } });
+  try {
+    const game = choose(23420, "Game");
+    const launcher = choose(2348, "Launcher");
+    const set = await post(h.url, "/api/vision-target", game);
+    assert.deepEqual(set.json.visionTarget, game);
+    assert.equal((await post(h.url, "/api/stream/start", { device: "Mic" })).status, 200);
+    await waitUntil(() => probe.cameras.length === 1);
+    assert.equal(probe.cameras[0].target.pid, game.selection.pid);
+    await post(h.url, "/api/vision-target", launcher);
+    await waitUntil(() => probe.cameras.length === 2);
+    assert.ok(probe.cameras[0].stopped);
+    assert.equal(probe.cameras[1].target.pid, launcher.selection.pid);
+    assert.equal((await post(h.url, "/api/discord/vision-target", game)).status, 200);
+    const saved = createFileSettingsStore({ path: h.settingsPath });
+    assert.equal(saved.getWindowProcess("stream"), "Launcher");
+    assert.equal(saved.getWindowProcess("discord"), "Game");
+    assert.doesNotMatch(readFileSync(h.settingsPath, "utf8"), /processStartedAt|hwnd/);
+    assert.equal((await post(h.url, "/api/vision-target", { title, selection: { pid: 123 } })).status, 400);
+    await post(h.url, "/api/vision-target", { title });
+    assert.equal(saved.getWindowProcess("stream"), null);
+    await post(h.url, "/api/stream/stop");
+  } finally { await h.cleanup(); }
+});
 
 test("WGC 配信で履歴・OCR・発話を共有し、状態遷移と実際の送信画像だけを通知する", async () => {
   const probe = windowHarness();

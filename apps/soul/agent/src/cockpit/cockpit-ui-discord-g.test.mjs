@@ -206,7 +206,7 @@ test("Discord の準備のタブ: サーバー（読み込む）→ ボイスチ
   // 選択肢は view-logic（名前で出す・id は value だけ）。表示に id を直書きしない。
   assert.match(panel, /options=\$\{discordGuildOptions\(discordCatalog, discordPrep\.guildId\)\}/);
   assert.match(panel, /options=\$\{discordChannelOptions\(discordCatalog, discordPrep\.guildId, discordPrep\.channelId\)\}/);
-  assert.match(panel, /options=\$\{visionNotice \? \[\{ value: "", label: visionNotice \}\] : discordVisionOptions\(winOptions, discordVision\)\}/);
+  assert.match(panel, /options=\$\{visionNotice \? \[\{ value: "", label: visionNotice \}\] : discordVisionOptions\(restored\.options, restored\.value\)\}/);
   assert.match(panel, /options=\$\{STT_ENGINE_OPTIONS\}/);
   assert.doesNotMatch(panel, /\$\{discordPrep\.(guildId|channelId)\}<\/|>\$\{discordPrep\./, "id を文字として描かない");
   // Discord の場の間は替えられない（サーバも 409）・入口が無ければ案内だけ。
@@ -221,7 +221,7 @@ test("Discord の準備のタブの API: 準備は GET / POST /api/discord/prep�
   assert.match(src, /doFetch\("\/api\/discord\/vision-target"\)/);
   assert.match(src, /postJson\("\/api\/discord\/prep", patch\)/);
   assert.match(src, /postJson\("\/api\/discord\/catalog", \{\}\)/);
-  assert.match(src, /postJson\("\/api\/discord\/vision-target", \{ title: title \|\| null \}\)/);
+  assert.match(src, /postJson\("\/api\/discord\/vision-target", windowChoice\(restored\.options, title \|\| null\)\)/);
   assert.match(src, /postJson\("\/api\/stream\/start", \{ experience: "discord" \}\)/);
   // 保存は選び直したときに（サーバーを替えるとチャンネルはサーバ側で消える）。
   assert.match(src, /saveDiscordPrep\(\{ guildId: /);

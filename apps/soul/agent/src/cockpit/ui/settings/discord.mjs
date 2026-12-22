@@ -1,4 +1,5 @@
 // @ts-check
+import { restoreWindowChoice, windowChoice } from "../../view-logic/settings.mjs";
 import { VisionHistorySettings } from "../vision-history-settings.mjs";
 import { WindowAudioSettings } from "../window-audio-settings.mjs";
 import { html, useState, useEffect, useLayoutEffect, useRef } from "../../vendor/htm.preact.standalone.mjs";
@@ -31,6 +32,7 @@ export function DiscordTab({
   const [discordPrep, setDiscordPrep] = useState(
     /** @type {{ guildId: string | null; channelId: string | null; sttEngine: string | null }} */ ({ guildId: null, channelId: null, sttEngine: null })
   );
+  const [selection, setSelection] = useState(null);
   const [discordVision, setDiscordVision] = useState(/** @type {string | null} */ (null));
   const [discordCatalog, setDiscordCatalog] = useState(/** @type {any} */ (null));
   const [discordCatalogBusy, setDiscordCatalogBusy] = useState(false);
@@ -68,6 +70,7 @@ export function DiscordTab({
         if (!current) return;
         const title = j?.visionTarget?.title;
         if (title !== null && typeof title !== "string") throw new Error("Invalid vision target");
+        setSelection(j.visionTarget.selection ?? null);
         setDiscordVision(title);
         setVisionRead("ready");
       } catch (error) {
@@ -140,16 +143,18 @@ export function DiscordTab({
       .finally(() => setPrepSaving(false));
   };
 
+  const restored = restoreWindowChoice(winOptions, discordVision, selection);
   /** Discord の場の見る窓（目）を保存する（POST /api/discord/vision-target・"" は使わない = 目を起こさない）。 @param {string} title */
   const saveDiscordVision = (title) => {
     setVisionSaving(true);
-    visionPost.current = postJson("/api/discord/vision-target", { title: title || null })
+    visionPost.current = postJson("/api/discord/vision-target", windowChoice(restored.options, title || null))
       .then((/** @type {any} */ res) => {
         const err = discordPrepPostErrorText(res);
         if (err != null) {
           report("visionTarget", res);
           return;
         }
+        setSelection(res.j?.visionTarget?.selection ?? null);
         setDiscordVision(res.j && res.j.visionTarget && typeof res.j.visionTarget.title === "string" ? res.j.visionTarget.title : null);
       })
       .catch((/** @type {unknown} */ e) => report("visionTarget", e))
@@ -198,8 +203,8 @@ export function DiscordTab({
           <${SettingsSelect}
             id="discord-vision-select"
             className="drawer-select discord-vision-select"
-            options=${visionNotice ? [{ value: "", label: visionNotice }] : discordVisionOptions(winOptions, discordVision)}
-            value=${visionNotice ? "" : discordVision ?? ""}
+            options=${visionNotice ? [{ value: "", label: visionNotice }] : discordVisionOptions(restored.options, restored.value)}
+            value=${visionNotice ? "" : restored.value}
             disabled=${discordLocked || !!visionNotice || visionSaving}
             onChange=${(/** @type {any} */ ev) => saveDiscordVision(ev && ev.target ? ev.target.value : "")}
           />

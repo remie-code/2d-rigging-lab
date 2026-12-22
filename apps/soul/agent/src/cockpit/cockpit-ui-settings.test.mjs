@@ -375,7 +375,7 @@ test("配信の準備: 毎回見るもの（YouTube → 体があるときだけ
 test("配信の準備: ゲームの窓・声の出力先の select は保存した値を選んだ状態で出す（savedDeviceSelection・選び直したら上書きしない）", () => {
   const source = settingsSource().replaceAll("/** @type {string} */ ", "");
   assert.match(source, /const savedWindow = settings && settings\.visionTarget \? settings\.visionTarget\.title \?\? null : null;/);
-  assert.match(source, /setWinSelected\(\(current\) => savedDeviceSelection\(winOptions, savedWindow, current, winEditedRef\.current\)\);\n\s+\}, \[winOptions, savedWindow\]\);/);
+  assert.match(source, /setWinSelected\(\(current\) => savedDeviceSelection\(winOptions, savedValue, current, winEditedRef\.current\)\);\n\s+\}, \[winOptions, savedValue\]\);/);
   assert.match(source, /const savedAudioDevice = settings && settings\.audioDevice \? settings\.audioDevice\.name \?\? null : null;/);
   assert.match(source, /setAudioSelected\(\(current\) => savedDeviceSelection\(audioOptions, savedAudioDevice, current, audioEditedRef\.current\)\);\n\s+\}, \[audioOptions, savedAudioDevice\]\);/);
   assert.match(source, /onChange=\$\{\(\/\*\* @type \{any\} \*\/ ev\) => \{\n\s+winEditedRef\.current = true;/);

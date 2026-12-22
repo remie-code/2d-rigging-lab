@@ -1,6 +1,6 @@
 // @ts-check
 import { html, useState, useEffect, useLayoutEffect, useMemo, useRef } from "../../vendor/htm.preact.standalone.mjs";
-import { windowListView, withSavedWindow, savedDeviceSelection, directAudioToggleView } from "../../view-logic/settings.mjs";
+import { windowListView, restoreWindowChoice, savedDeviceSelection, directAudioToggleView } from "../../view-logic/settings.mjs";
 import { isDiscordVenue } from "../../view-logic/discord.mjs";
 
 /**
@@ -36,7 +36,7 @@ export function DirectAudioToggle({ experience, enabled, supported, saving, erro
 
 const captureLabels = new Map([
   ["unset", "未設定"], ["waiting", "待機中"], ["capturing", "取得中"],
-  ["minimized", "最小化中"], ["notFound", "対象なし"], ["failed", "取得失敗"]
+  ["minimized", "最小化中"], ["notFound", "対象なし"], ["ambiguous", "候補が複数"], ["failed", "取得失敗"]
 ]);
 
 /** @param {{ state?: string; title?: string | null }} props */
@@ -89,10 +89,12 @@ export function usePreparation({ settings, doFetch, postJson, saveStreamPrep, no
       .catch((/** @type {unknown} */ e) => report("windows", e)));
 
   const savedWindow = settings && settings.visionTarget ? settings.visionTarget.title ?? null : null;
-  const winOptions = useMemo(() => withSavedWindow(listedWindows, savedWindow), [listedWindows, savedWindow]);
+  const savedSelection = settings?.visionTarget?.selection;
+  const { options: winOptions, value: savedValue } = useMemo(() =>
+    restoreWindowChoice(listedWindows, savedWindow, savedSelection), [listedWindows, savedWindow, savedSelection]);
   useLayoutEffect(() => {
-    setWinSelected((/** @type {string} */ current) => savedDeviceSelection(winOptions, savedWindow, current, winEditedRef.current));
-  }, [winOptions, savedWindow]);
+    setWinSelected((/** @type {string} */ current) => savedDeviceSelection(winOptions, savedValue, current, winEditedRef.current));
+  }, [winOptions, savedValue]);
   const streamPrep = settings?.streamPrep;
   /** @param {"stream" | "discord"} experience @param {boolean} enabled */
   const saveDirectAudio = async (experience, enabled) => {
@@ -142,7 +144,7 @@ export const PREPARATION_CSS = `
   display: inline-block; width: 5em; white-space: nowrap; font-weight: 600; color: var(--muted);
 }
 .prep-panel .capture-status[data-state=capturing] { color: var(--teal); }
-.prep-panel .capture-status:is([data-state=minimized],[data-state=notFound],[data-state=failed]) { color: var(--amber); }
+.prep-panel .capture-status:is([data-state=minimized],[data-state=notFound],[data-state=ambiguous],[data-state=failed]) { color: var(--amber); }
 .prep-panel .prep-toggle-state { color: var(--muted); font-size: 12px; font-weight: 600; }
 .prep-panel input:checked + .prep-toggle-state { color: var(--teal); }
 .prep-panel .prepare-more { margin: 12px 0 0; border-top: 1px solid var(--border); padding: 0; }

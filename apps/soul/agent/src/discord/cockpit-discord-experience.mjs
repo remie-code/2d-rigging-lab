@@ -14,7 +14,7 @@ import { createDiscordExperience } from "./discord-experience.mjs";
  *
  * @param {object} deps
  * @param {{ getDiscordPrep: () => any; setDiscordPrep: (patch: object) => void;
- *   getDiscordVisionTarget?: () => (string | null); setDiscordVisionTarget?: (title: string | null) => void }} deps.settings
+ *   getDiscordVisionTarget?: () => (string | null); setDiscordVisionTarget?: (title: string | null, processName?: string) => void }} deps.settings
  * @param {() => string} deps.currentKeyFile
  * @param {() => boolean} [deps.currentKeyFileRefused]
  * @param {(line: string) => void} deps.write
@@ -34,9 +34,9 @@ export function createDiscordVenueExperience(deps) {
       // Discord モード Domain G: Discord の場の見る窓（目）。置き場が無ければ「選んでいない」（目を起こさない）。
       getDiscordVisionTarget: () =>
         typeof deps.settings.getDiscordVisionTarget === "function" ? deps.settings.getDiscordVisionTarget() : null,
-      setDiscordVisionTarget: (/** @type {string | null} */ title) => {
+      setDiscordVisionTarget: (/** @type {string | null} */ title, processName) => {
         if (typeof deps.settings.setDiscordVisionTarget !== "function") throw new Error("no place to keep the Discord vision target");
-        deps.settings.setDiscordVisionTarget(title);
+        deps.settings.setDiscordVisionTarget(title, processName);
       }
     },
     currentKeyFile: () => deps.currentKeyFile(),

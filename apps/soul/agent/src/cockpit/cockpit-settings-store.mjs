@@ -147,7 +147,8 @@ export const CONVERSATION_INSTRUCTIONS_SETTINGS_KEY = "conversationInstructions"
  *   getVisionTarget: () => string | null;
  *   getVisionHistory: () => ReturnType<typeof normalizeVisionHistorySettings>;
  *   setVisionHistory: (value: unknown) => void;
- *   setVisionTarget: (title: string | null) => void;
+ *   getWindowProcess: (kind: "stream" | "discord") => string | null;
+ *   setVisionTarget: (title: string | null, processName?: string | null) => void;
  *   getAudioDevice: () => string | null;
  *   setAudioDevice: (name: string | null) => void;
  *   getSelfFireEnabled: () => boolean | null;
@@ -186,7 +187,7 @@ export const CONVERSATION_INSTRUCTIONS_SETTINGS_KEY = "conversationInstructions"
  *   getDiscordPrep: () => { guildId: string | null; channelId: string | null; sttEngine: string | null };
  *   setDiscordPrep: (patch: { guildId?: string | null; channelId?: string | null; sttEngine?: string | null }) => void;
  *   getDiscordVisionTarget: () => string | null;
- *   setDiscordVisionTarget: (title: string | null) => void;
+ *   setDiscordVisionTarget: (title: string | null, processName?: string | null) => void;
  *   getLocalStt: () => { threads: number; preRollMs: number; silencePadMs: number; hotwords: string[]; hotwordsScore: number; coughMaxChars: number; coughSpeechThreshold: number };
  *   getConversationInstructionOverrides: () => Record<string, string>;
  *   getConversationInstruction: (brainId: string) => string | null;
@@ -324,12 +325,15 @@ export function createFileSettingsStore(options = {}) {
       writeMergedStrict({ visionHistory: normalizeVisionHistorySettings(value) });
     },
 
+    getWindowProcess(kind) {
+      return asStringOrNull(readAll()[kind === "discord" ? "discordVisionProcess" : "visionProcess"]);
+    },
     getVisionTarget() {
       return normalizeWindowTitle(readAll().visionTarget);
     },
     /** @param {string | null} title */
-    setVisionTarget(title) {
-      writeMerged({ visionTarget: normalizeWindowTitle(title) });
+    setVisionTarget(title, processName = null) {
+      writeMerged({ visionTarget: normalizeWindowTitle(title), visionProcess: title ? processName : null });
     },
     getAudioDevice() {
       return asStringOrNull(readAll().audioDevice);
@@ -506,8 +510,8 @@ export function createFileSettingsStore(options = {}) {
       return normalizeWindowTitle(readAll().discordVisionTarget);
     },
     /** @param {string | null} title */
-    setDiscordVisionTarget(title) {
-      writeMerged({ discordVisionTarget: normalizeWindowTitle(title) });
+    setDiscordVisionTarget(title, processName = null) {
+      writeMerged({ discordVisionTarget: normalizeWindowTitle(title), discordVisionProcess: title ? processName : null });
     },
     getDiscordChatChannel() {
       const channel = readAll().discordChatChannel;

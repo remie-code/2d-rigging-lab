@@ -1,4 +1,5 @@
 // @ts-check
+import { windowChoice } from "../../view-logic/settings.mjs";
 import { VisionHistorySettings } from "../vision-history-settings.mjs";
 import { WindowAudioSettings } from "../window-audio-settings.mjs";
 import { html, useState, useEffect, useRef } from "../../vendor/htm.preact.standalone.mjs";
@@ -244,7 +245,7 @@ export function StreamTab({
   /** ゲームの窓の Set target。 */
   const onVisionSet = () => runOnce("visionTarget", () => {
     const revision = winRevision.current;
-    return postJson("/api/vision-target", { title: winSelected || "" })
+    return postJson("/api/vision-target", windowChoice(winOptions, winSelected || ""))
       .then((/** @type {any} */ res) => {
         const err = visionTargetPostErrorText(res);
         if (err != null) {

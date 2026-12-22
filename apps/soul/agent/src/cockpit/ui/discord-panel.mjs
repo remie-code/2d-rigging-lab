@@ -28,7 +28,7 @@ import {
   bargeInToggleView,
   manualFireStreamView
 } from "../view-logic/control.mjs";
-import { windowListView } from "../view-logic/settings.mjs";
+import { windowListView, restoreWindowChoice, windowChoice } from "../view-logic/settings.mjs";
 import {
   discordPanelView,
   discordVcPostErrorText,
@@ -270,6 +270,7 @@ export function DiscordPanel(props) {
   const [vcBusy, setVcBusy] = useState(false);
   const [vcError, setVcError] = useState("");
   // 見る窓（GET /api/discord/vision-target）と窓の一覧（GET /api/windows）。
+  const [visionSelection, setVisionSelection] = useState(null);
   const [visionTitle, setVisionTitle] = useState(/** @type {string | null} */ (null));
   const [winOptions, setWinOptions] = useState(/** @type {Array<{ value: string; label: string }>} */ ([]));
   const [visionError, setVisionError] = useState("");
@@ -320,7 +321,10 @@ export function DiscordPanel(props) {
     doFetch("/api/discord/vision-target")
       .then((/** @type {any} */ r) => r.json())
       .then((/** @type {any} */ j) => {
-        if (aliveRef.current && j && j.visionTarget) setVisionTitle(typeof j.visionTarget.title === "string" ? j.visionTarget.title : null);
+        if (aliveRef.current && j && j.visionTarget) {
+          setVisionSelection(j.visionTarget.selection ?? null);
+          setVisionTitle(typeof j.visionTarget.title === "string" ? j.visionTarget.title : null);
+        }
       })
       .catch(() => {
         /* 読めなくても選び直せば保存される。 */
@@ -376,6 +380,7 @@ export function DiscordPanel(props) {
       });
   };
 
+  const restored = restoreWindowChoice(winOptions, visionTitle, visionSelection);
   /** 見る窓を選び直す（"" = 使わない）。 @param {any} ev */
   const onVisionChange = (ev) => {
     const title = ev && ev.target ? ev.target.value : "";
@@ -383,7 +388,7 @@ export function DiscordPanel(props) {
     doFetch("/api/discord/vision-target", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ title: title || null })
+      body: JSON.stringify(windowChoice(restored.options, title || null))
     })
       .then((/** @type {any} */ r) => r.json().then((/** @type {any} */ j) => ({ ok: r.ok, status: r.status, j })))
       .then((/** @type {any} */ res) => {
@@ -393,6 +398,7 @@ export function DiscordPanel(props) {
           setVisionError(err);
           return;
         }
+        setVisionSelection(res.j?.visionTarget?.selection ?? null);
         setVisionTitle(res.j && res.j.visionTarget && typeof res.j.visionTarget.title === "string" ? res.j.visionTarget.title : null);
       })
       .catch((/** @type {unknown} */ e) => {
@@ -432,8 +438,8 @@ export function DiscordPanel(props) {
           controlError=${drive.controlError}
         />
         <${DiscordVisionSection}
-          options=${discordVisionOptions(winOptions, visionTitle)}
-          value=${visionTitle ?? ""}
+          options=${discordVisionOptions(restored.options, restored.value)}
+          value=${restored.value}
           onChange=${onVisionChange}
           onRefresh=${loadWindows}
           statusText=${discordVisionLabel(visionTitle)}

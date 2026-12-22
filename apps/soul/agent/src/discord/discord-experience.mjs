@@ -1786,12 +1786,12 @@ export function createDiscordExperience(deps) {
      * @param {unknown} value  窓の名前（null / "" は消す）。
      * @returns {{ ok: true; title: string | null } | { ok: false; reason: string }}
      */
-    set(value) {
+    set(value, processName) {
       const checked = checkDiscordVisionTarget(value);
       if (!checked.ok) return checked;
       const put = /** @type {any} */ (settings).setDiscordVisionTarget;
       if (typeof put !== "function") return { ok: false, reason: "見る窓を保存できない" };
-      put.call(settings, checked.title);
+      put.call(settings, checked.title, processName);
       return { ok: true, title: readVisionTarget() };
     }
   });

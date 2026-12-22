@@ -14,7 +14,7 @@ const identity = (target) => isWindowTarget(target)
  * source accepts only the selected audio window. No timer takes pictures here.
  * Requests already sent to the helper are never reused for a later utterance.
  *
- * @typedef {"unset"|"waiting"|"capturing"|"minimized"|"notFound"|"failed"} CaptureState
+ * @typedef {"unset"|"waiting"|"capturing"|"minimized"|"notFound"|"ambiguous"|"failed"} CaptureState
  */
 export function createWindowCaptureSession({
   resolveTarget = resolveWindowTarget, createCamera = createWgcCapture,
@@ -65,7 +65,7 @@ export function createWindowCaptureSession({
   }
 
   // A pin change has its own generation even when a process used the same title.
-  function setAudioTarget(target) {
+  function setAudioTarget(target, reason) {
     if (!source?.fixed) return;
     const { venueKey, title } = source;
     const pin = identity(target) && (target.title == null || target.title === title) ? target : null;
@@ -74,15 +74,16 @@ export function createWindowCaptureSession({
       setSource(venueKey, title, true);
       source.pin = pin;
     }
-    if (!pin) publish("notFound");
+    source.ambiguous = reason === "ambiguous";
+    if (!pin) publish(source.ambiguous ? "ambiguous" : "notFound");
   }
 
-  function failed(owner, result) {
+  function failed(owner, result, kind = result.error.kind) {
     release(owner);
     owner.retryAfter = now() + retryMs;
     owner.failure = result;
     for (const job of owner.jobs) job.finish(result);
-    publish(result.error.kind === "notFound" ? "notFound" : "failed");
+    publish(kind === "ambiguous" ? kind : result.error.kind === "notFound" ? "notFound" : "failed");
   }
 
   function attach(owner, target) {
@@ -115,11 +116,11 @@ export function createWindowCaptureSession({
           await closing;
           if (source !== owner || !owner.jobs.size) return;
           const resolved = owner.fixed ? { target: owner.pin }
-            : await resolveTarget(owner.title, { signal: owner.controller.signal });
+            : await resolveTarget(owner.title, { selection: owner.venueKey.selection, signal: owner.controller.signal });
           if (source !== owner || !owner.jobs.size) return;
           if (!identity(resolved.target)) {
             const kind = resolved.error?.kind;
-            failed(owner, !kind || kind === "notFound" || kind === "ambiguous" ? missing() : resolved);
+            failed(owner, !kind || kind === "notFound" || kind === "ambiguous" ? missing() : resolved, kind);
             return;
           }
           attach(owner, resolved.target);
@@ -175,7 +176,7 @@ export function createWindowCaptureSession({
     if (source.fixed) {
       if (target !== undefined && (!source.pin || identity(target) !== identity(source.pin))) return stale();
       if (!source.pin) {
-        publish("notFound");
+        publish(source.ambiguous ? "ambiguous" : "notFound");
         return missing();
       }
     } else if (target) return stale();
