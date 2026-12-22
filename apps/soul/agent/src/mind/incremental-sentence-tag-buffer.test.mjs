@@ -16,7 +16,7 @@ test("普通の本文、比較、旧語、未知語、壊れた山括弧に制�
     "日本語。これは 3 > 2、a<b！", "<smile><troubled><surprised><nod><look-away><look-camera>",
     "<intent 何かしたい>一文目。二文目。<intent>", "< intent>< సintent なにか><i\u200bntent>",
     "<s\u200bmile><\ufeffnod><unknown arg><未知語>。", "a<>b>c< これは >ですよ",
-    "途中まで<smile", "<intent 未完", "<int", "<rec", "<local_", "<recallx><recall-x><local_tasks>"
+    "a<s", "1 <", "途中まで<smile", "<silently><silent-mode>今日の Silent Hill。", "<intent 未完", "<int", "<rec", "<local_", "<recallx><recall-x><local_tasks>"
   ]) {
     assert.deepEqual(parseConversationReply(text), { speechText: text, requests: [] });
     assert.equal(stream(text.split("")).sentences.join(""), text);
@@ -54,6 +54,22 @@ test("どの2分割、1文字ずつ、分割なしでも本文、文の区切り
     for (let i = 0; i <= text.length; i += 1) {
       assert.deepEqual(stream([text.slice(0, i), text.slice(i)]), expected, text + " / " + i);
     }
+  }
+});
+
+test("沈黙の目印だけを取り除き、本文と既存の依頼の順序・原文の位置を保つ", () => {
+  const reply = "先に<silent><recall 前回>聞くよ。<s\u200bi len t><local_task 資料>最後";
+  const expected = {
+    speechText: "先に聞くよ。最後",
+    requests: [
+      { word: "recall", request: "前回", position: reply.indexOf("<recall") },
+      { word: "local_task", request: "資料", position: reply.indexOf("<local_task") }
+    ]
+  };
+  assert.deepEqual(parseConversationReply(reply), expected);
+  for (let i = 0; i <= reply.length; i++) {
+    const { sentences, requests } = stream([reply.slice(0, i), reply.slice(i)]);
+    assert.deepEqual({ speechText: sentences.join(""), requests }, expected);
   }
 });
 

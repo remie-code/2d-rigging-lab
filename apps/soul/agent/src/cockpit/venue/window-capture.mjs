@@ -62,6 +62,10 @@ export function createVenueWindowCapture({ cameraOptions, historyOptions, audioO
     visionHistory: { setSource, stop, capture: history.capture },
     windowAudio,
     captureForOcr: captureLive,
+    captureForObservation(title, { signal } = {}) {
+      if (disconnected) return Promise.resolve({ error: { kind: "notFound", message: "No live connection" } });
+      return captureLive(title, { observe: true, background: true, signal });
+    },
     status: live.status,
     onChange(listener) { notify = listener; }
   };

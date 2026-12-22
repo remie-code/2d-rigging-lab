@@ -31,7 +31,7 @@ test("fire refusals use fixed labels only in the corresponding operation", () =>
   const cause = (operation, code, status) => notifications.report({ operation, code, status, silent: true }).cause;
   for (const operation of ["fire", "fireVision"]) {
     for (const code of ["empty-window", "ears-not-running", "killed", "disposed", "killed-inflight", "error",
-      "empty-reply", "ng-blocked", "stream-not-open", "not-in-vc"]) {
+      "empty-reply", "turn-interrupted", "ng-blocked", "stream-not-open", "not-in-vc"]) {
       assert.notEqual(cause(operation, code, 200), "原因の情報なし");
     }
     assert.equal(cause(operation, "fire not available", 503), "返事の機能を利用できません ・ HTTP 503");

@@ -66,6 +66,7 @@ test("selfFireGhostLabel: (self-fire: kind not fired — reason)（cockpit.html:
     "(self-fire: silence not fired — busy)"
   );
   assert.equal(selfFireGhostLabel({}), "(self-fire: ? not fired — ?)");
+  assert.equal(selfFireGhostLabel({ kind: "speak-now", reason: "intentional-silence" }), "(黙って見守る)");
 });
 
 test("chatDiagnosticGhostLabel: 取得死分類のみ表示・観測補助は null（cockpit.html:888-897）", () => {

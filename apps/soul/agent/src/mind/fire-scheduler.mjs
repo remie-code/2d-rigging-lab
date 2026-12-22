@@ -393,6 +393,7 @@ function isValidVerbosityMode(mode) {
  *
  * @param {object} options
  * @param {(request: FireRequest) => void} options.onFireRequest  発火要求の通知（結線層が対応する fire を呼ぶ）。
+ * @param {() => boolean} [options.canDeferResponse]  直感だけが進行中で、呼びかけ・区切り応答を結線層へ預けられるか。
  * @param {() => boolean} [options.isBusy]  orchestrator が busy（thinking/speaking）か。既定 () => false。
  * @param {boolean} [options.enabled=false]  自発発火の初期 ON/OFF。既定 OFF（Domain D が永続トグルで制御）。
  * @param {() => number} [options.nowImpl=Date.now]  現在時刻（不応期・活動時刻の基点。注入可）。
@@ -456,6 +457,7 @@ export function createFireScheduler(options) {
     throw new TypeError("createFireScheduler: options.onFireRequest must be a function.");
   }
   const isBusy = typeof options.isBusy === "function" ? options.isBusy : () => false;
+  const canRespond = () => !isBusy() || options.canDeferResponse?.() === true;
   const nowImpl = options.nowImpl ?? Date.now;
   const rng = typeof options.rng === "function" ? options.rng : Math.random;
   const setTimeoutImpl = options.setTimeoutImpl ?? setTimeout;
@@ -681,7 +683,7 @@ export function createFireScheduler(options) {
     turnEndTimer = null;
     if (disposed || !enabled) return;
     const now = nowImpl();
-    if (isBusy()) return; // busy 中は要求を出さない。
+    if (!canRespond()) return;
     if (now - lastFireAtMs < turnEndRefractoryMs) return; // 不応期内。
     if (clamp01(rng()) >= turnEndProbability) return; // 確率外れ。
     // 判定通過 → 即 emitFire せず armed（構え）へ。その発話の転写（handleTranscript の you）到着で
@@ -759,7 +761,7 @@ export function createFireScheduler(options) {
     if (speakNowMode) return;
     // 呼びかけ照合（命中即発火・不応期/確率は掛けない = 裁定 4）。OFF/busy 中は出さない。
     let calledOut = false;
-    if (enabled && !isBusy() && typeof entry.text === "string" && entry.text.length > 0) {
+    if (enabled && canRespond() && typeof entry.text === "string" && entry.text.length > 0) {
       if (textMatchesName(entry.text, readNameNeedles(nameVariantsProvider, nameVariants, staticNameNeedles))) {
         lastFireAtMs = now;
         emitFire("call");
@@ -772,7 +774,7 @@ export function createFireScheduler(options) {
     // call 判定と同様に静かに諦める（fire-orchestrator 側の busy 無視でも二重に保護される）。
     if (turnEndArmed) {
       disarmTurnEnd();
-      if (!calledOut && enabled && !isBusy()) {
+      if (!calledOut && enabled && canRespond()) {
         lastFireAtMs = now;
         emitFire("turn-end");
       }

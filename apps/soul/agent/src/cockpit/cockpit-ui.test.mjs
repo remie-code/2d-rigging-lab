@@ -100,10 +100,10 @@ test("ui 構造: ui/*.mjs の import は ../vendor/・../view-logic/・./（ui �
 test("SSE_EVENT_NAMES: 購読するイベントの名前と順序を固定", () => {
   assert.deepEqual(SSE_EVENT_NAMES, [
     "state", "vad", "transcript", "discard", "diagnostic", "soul",
-    "fire", "visionCaptured", "usage", "selfFire", "chatStatus", "chatDiagnostic",
+    "fire", "visionCaptured", "visualIntuition", "usage", "selfFire", "chatStatus", "chatDiagnostic",
     "fireAsk", "latency", "quota", "warnings"
   ]);
-  assert.equal(SSE_EVENT_NAMES.length, 16);
+  assert.equal(SSE_EVENT_NAMES.length, 17);
 });
 
 // ── (4) rows fixture: 現 cockpit.html と機能同値の行レコード ──
@@ -397,7 +397,8 @@ test("isStuckToBottom: 末尾近傍のみ true（閾値 STICK_THRESHOLD_PX）", 
 
 test("settingsFromSnapshot: 設定系現況の取り出し（欠落は null・applyState :279-283 の入力）", () => {
   assert.deepEqual(settingsFromSnapshot(null), {
-    channel: null, visionTarget: null, windowCapture: null, windowCaptureRevision: null, visionHistory: null, selfFire: null, verbosity: null, audioDevice: null, chat: null,
+    channel: null, visionTarget: null, windowCapture: null, windowCaptureRevision: null, visionHistory: null,
+    visualIntuition: null, visualIntuitionRevision: null, selfFire: null, verbosity: null, audioDevice: null, chat: null,
     bargeIn: null, // 「朗読と合いの手」: gate 未生成なら null（selfFire と同型）。
     speakStart: null, // speak-now 合意 §5: scheduler 未生成なら null（verbosity と同型）。
     commentBusy: null, // コメント反応の合意 §2: scheduler 未生成なら null（speakStart と同型）。
@@ -419,6 +420,7 @@ test("settingsFromSnapshot: 設定系現況の取り出し（欠落は null・ap
     windowCapture: { stream: { state: "capturing" }, discord: { state: "notFound" } },
     windowCaptureRevision: 42,
     visionHistory: { frameCount: 3, intervalMs: 500 },
+    visualIntuition: { stream: false, discord: true }, visualIntuitionRevision: 7,
     selfFire: { enabled: true },
     verbosity: "chatty",
     speakStart: "speak-now",

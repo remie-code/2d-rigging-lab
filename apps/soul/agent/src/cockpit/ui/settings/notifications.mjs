@@ -7,7 +7,7 @@ export const notificationOperations = Object.freeze({
   streamStop: "配信終了", discordCatalog: "Discord 一覧の取得", discordPrep: "Discord 設定の保存",
   discordJoin: "VC 参加", discordMove: "VC 移動", discordLeave: "VC 退出", discordChat: "チャット選択",
   windows: "窓の一覧取得", visionTarget: "窓の適用", visionHistory: "画面履歴の保存",
-  screenOcr: "画面の文字起こし", windowAudio: "窓の音の保存", directAudio: "直接入力の保存",
+  visualIntuition: "画面の直感の保存", screenOcr: "画面の文字起こし", windowAudio: "窓の音の保存", directAudio: "直接入力の保存",
   audioDevice: "音声デバイス選択", channel: "チャンネル設定", stt: "文字起こし設定",
   roleSelect: "ロール切替", roleCreate: "ロール作成", roleEdit: "ロール保存",
   instructionLoad: "性格の読込", instructionSave: "性格の保存", instructionReset: "性格のリセット",
@@ -27,6 +27,7 @@ const fireCauses = {
   "ears-not-running": "聞き取りが動作していません", killed: "停止中です",
   disposed: "処理は終了しています", "killed-inflight": "返事の途中で停止しました",
   error: "返事の処理でエラーが発生しました", "empty-reply": "返事が空です",
+  "turn-interrupted": "モデルが返事の途中で中断しました",
   "ng-blocked": "NG 判定で返事を止めました"
 };
 const causes = {

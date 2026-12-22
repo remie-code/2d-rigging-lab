@@ -284,7 +284,7 @@ test("Domain C ①の教えの名前: 決まりは `venue-<体験の種類>`（�
 test("Domain C ①の教えの口: 配信（教え無し）では共通の名前と同じもの・教えは最後（思い出すの教えのあと）に 1 つ", () => {
   assert.equal(soulSkillNamesForVenue({ teaching: null }), SOUL_SKILL_NAMES);
   assert.equal(soulSkillNamesForVenue(), SOUL_SKILL_NAMES);
-  assert.deepEqual([...soulSkillNamesForVenue({ teaching: "venue-discord" })], ["screen", "recall", "venue-discord"]);
+  assert.deepEqual([...soulSkillNamesForVenue({ teaching: "venue-discord" })], ["screen", "recall", "silence", "venue-discord"]);
   assert.throws(() => soulSkillNamesForVenue({ teaching: "../secret" }), TypeError);
   assert.throws(() => soulSkillNamesForVenue({ teaching: "recall" }), TypeError);
 });
@@ -309,9 +309,10 @@ test("Domain C ①の教えの口: 一時フォルダの仮の教え（skills/ve
   assert.deepEqual(list.map((s) => [s.name, s.path]), [
     ["screen", "skills/screen.md"],
     ["recall", "skills/recall.md"],
+    ["silence", "skills/silence.md"],
     ["venue-fakevenue", "skills/venue-fakevenue.md"]
   ]);
-  assert.equal(list[2].body, "今は仮の〈仮の場〉にいる（仮の教え）。");
+  assert.equal(list[3].body, "今は仮の〈仮の場〉にいる（仮の教え）。");
   const text = loadSoulSkills({ dir, names, wording: FAKE_WORDING });
   assert.ok(text.endsWith("\n\n今は仮の〈仮の場〉にいる（仮の教え）。"), "教えは最後");
   assert.ok(text.includes("〈仮の記録〉を思い出したいときは"));

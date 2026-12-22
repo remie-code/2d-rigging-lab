@@ -1,6 +1,55 @@
 // @ts-check
 import { scanControlTag, normalizeRecallRequest } from "./recall-tag.mjs";
 
+// 空白・ゼロ幅文字だけの断片を発話の文にしない。通常の本文と依頼の位置は原文のまま。
+const GAP = /[\s\p{Default_Ignorable_Code_Point}]/u;
+const SILENCE_MARKER = "<silent>";
+
+/** UTF-16 の位置を維持しつつ、未着の下位サロゲートは次の断片まで待つ。
+ * @param {string} input @param {number} at @param {boolean} final */
+function readCharacter(input, at, final) {
+  const code = input.codePointAt(at);
+  if (code == null || (!final && at + 1 === input.length && code >= 0xd800 && code <= 0xdbff)) return "";
+  return String.fromCodePoint(code);
+}
+
+/** @param {string} text */
+export function hasSpeechContent(text) {
+  return /[^\s\p{Default_Ignorable_Code_Point}]/u.test(text);
+}
+
+/**
+ * 目印の候補だけを文字ごとに照合する。異なる語（<smile> や <silent-mode>）と判明した時点で
+ * 本文の処理に戻す。未完のまま応答が終われば断片は読まず、沈黙の成功にも数えない。
+ * @param {string} input @param {number} start @param {boolean} final
+ */
+function scanSilence(input, start, final) {
+  let matched = 0;
+  let slash = false;
+  for (let i = start; i < input.length;) {
+    const ch = readCharacter(input, i, final);
+    if (!ch) break;
+    i += ch.length;
+    if (GAP.test(ch)) continue;
+    const normalized = ch.normalize("NFKC").toLowerCase();
+    // XML 風の書き間違い（<silent/>、</silent>）も読まないが、成功扱いにはしない。
+    if (normalized === "/" && !slash && (matched === 1 || matched === SILENCE_MARKER.length - 1)) {
+      slash = true;
+      continue;
+    }
+    if (normalized !== SILENCE_MARKER[matched]) return null;
+    if (++matched === SILENCE_MARKER.length) return { end: i, complete: !slash };
+  }
+  if (!final) return { end: start, complete: false };
+  return { end: input.length, complete: false, matched };
+}
+
+/** 前後に本文も依頼もない、応答全体で一つの合図だけが成功。 @param {string} text */
+export function isIntentionalSilence(text) {
+  const marker = scanSilence(text, 0, true);
+  return marker?.complete === true && !hasSpeechContent(text.slice(marker.end));
+}
+
 /** @typedef {{word: string; request: string; position: number}} ConversationRequest */
 /** @typedef {{sentences: string[]; requests: ConversationRequest[]}} ReplyDelta */
 
@@ -19,6 +68,8 @@ export function createIncrementalSentenceTagBuffer() {
   let plain = "";
   let source = "";
   let sourceStart = 0;
+  let hasBody = false;
+  let sawSilence = false;
 
   /** @param {string} delta @param {boolean} final @returns {ReplyDelta} */
   const drain = (delta, final) => {
@@ -32,12 +83,29 @@ export function createIncrementalSentenceTagBuffer() {
     };
     let cursor = 0;
     while (cursor < source.length) {
-      const ch = source[cursor];
+      const ch = readCharacter(source, cursor, final);
+      if (!ch) break;
+      if (ch === "<" || ch === "＜" || ch === "﹤") {
+        const marker = scanSilence(source, cursor, final);
+        if (marker) {
+          if (marker.end === cursor) break;
+          // 末尾の比較「a<s」「1 <」は本文。単独で途切れた記号は発話しない。
+          const shortTail = marker.matched != null && marker.matched <= 2;
+          if (!shortTail || !hasBody) {
+            sawSilence = true;
+            cursor = marker.end;
+            continue;
+          }
+        }
+      }
       const tag = ch === "<" ? scanControlTag(source, cursor, final) : null;
       if (!tag) {
         plain += ch;
-        if (/[。！？!?]/.test(ch)) emitSentence();
-        cursor += 1;
+        // 目印しかない返事に付いた句読点を独立した発話にしない。
+        // 通常の本文が一度でもあれば、文の区切りも末尾の比較も従来どおり扱う。
+        if (!hasBody && !GAP.test(ch) && !/\p{P}/u.test(ch)) hasBody = true;
+        if (hasBody && /[。！？!?]/.test(ch)) emitSentence();
+        cursor += ch.length;
         continue;
       }
 
@@ -55,7 +123,10 @@ export function createIncrementalSentenceTagBuffer() {
     }
     source = source.slice(cursor);
     sourceStart += cursor;
-    if (final && plain.length) emitSentence();
+    if (final && plain.length) {
+      if (sawSilence && !hasBody) plain = "";
+      else emitSentence();
+    }
     return out;
   };
 
@@ -65,7 +136,9 @@ export function createIncrementalSentenceTagBuffer() {
     // agentMessage の完了時点で確定済みの本文だけを先に出す。
     // source に残った依頼の候補は、次のメッセージとつなげて判定する。
     finishMessage() {
-      const sentences = plain ? [plain] : [];
+      // 空白だけで文を作らず、次の本文に含める。目印の前後の空白もここでは読まない。
+      if (!hasBody || !hasSpeechContent(plain)) return { sentences: [], requests: [] };
+      const sentences = [plain];
       plain = "";
       return { sentences, requests: [] };
     },

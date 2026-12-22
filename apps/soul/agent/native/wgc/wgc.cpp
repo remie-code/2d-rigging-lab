@@ -61,6 +61,7 @@ struct Target {
 
 struct Request {
     unsigned side, quality, secondary = 0;
+    bool gray = false, sample = false;
 };
 
 struct Jpeg {
@@ -68,9 +69,26 @@ struct Jpeg {
     std::vector<BYTE> bytes;
 };
 
+// Use the same window pixels as the JPEG. Area resampling before luma conversion
+// keeps thin moving lines from flickering when the window is much larger.
+std::vector<BYTE> grayscale(IWICImagingFactory* factory, IWICBitmapSource* source) {
+    constexpr UINT width = 320, height = 180;
+    com_ptr<IWICBitmapScaler> scaler;
+    check_hresult(factory->CreateBitmapScaler(scaler.put()));
+    check_hresult(scaler->Initialize(source, width, height, WICBitmapInterpolationModeFant));
+    std::vector<BYTE> pixels(width * height * 4);
+    check_hresult(scaler->CopyPixels(nullptr, width * 4, UINT(pixels.size()), pixels.data()));
+    std::vector<BYTE> gray(width * height);
+    for (size_t i = 0; i < gray.size(); i++) {
+        const BYTE* p = pixels.data() + 4 * i;
+        gray[i] = BYTE((299 * p[2] + 587 * p[1] + 114 * p[0] + 500) / 1000);
+    }
+    return gray;
+}
+
 // Work in memory, in the request path only. WIC can downsample before converting BGRA to BGR.
 Jpeg encode(IWICImagingFactory* factory, ID3D11DeviceContext* ctx, ID3D11Texture2D* staging,
-            SizeInt32 size, Request request) {
+            SizeInt32 size, Request request, std::vector<BYTE>* gray = nullptr) {
     auto scale = std::min(1., double(request.side) / std::max(size.Width, size.Height));
     Jpeg image{unsigned(std::max(1., std::round(size.Width * scale))),
                unsigned(std::max(1., std::round(size.Height * scale))), {}};
@@ -85,6 +103,7 @@ Jpeg encode(IWICImagingFactory* factory, ID3D11DeviceContext* ctx, ID3D11Texture
     com_ptr<IWICBitmap> source;
     check_hresult(factory->CreateBitmapFromMemory(size.Width, size.Height, GUID_WICPixelFormat32bppBGRA,
         pixels.RowPitch, pixels.RowPitch * size.Height, static_cast<BYTE*>(pixels.pData), source.put()));
+    if (gray) *gray = grayscale(factory, source.get());
     com_ptr<IWICBitmapScaler> scaler;
     check_hresult(factory->CreateBitmapScaler(scaler.put()));
     check_hresult(scaler->Initialize(source.get(), image.width, image.height, WICBitmapInterpolationModeLinear));
@@ -271,7 +290,7 @@ struct Camera {
             }
             return false;
         }
-        if (frameTime < since) {
+        if (!request->sample && frameTime < since) {
             // A redraw just before the request can take several compositor ticks
             // to arrive. Silence before the request cannot satisfy this wait.
             constexpr int64_t quietPeriod = 1000000; // 100 ms in QPC's 100 ns units
@@ -292,7 +311,8 @@ struct Camera {
         ctx->CopyResource(staging.get(), texture.get());
         texture = nullptr;
         access = nullptr;
-        auto image = encode(factory.get(), ctx.get(), staging.get(), size, *request);
+        std::vector<BYTE> gray;
+        auto image = encode(factory.get(), ctx.get(), staging.get(), size, *request, request->gray ? &gray : nullptr);
         std::optional<Jpeg> second;
         if (request->secondary) {
             second = encode(factory.get(), ctx.get(), staging.get(), size, {request->secondary, request->quality});
@@ -300,14 +320,15 @@ struct Camera {
         if (!target.valid() || IsIconic(target.hwnd) || closed->load() || bounds != windowSize(target.hwnd)) return false;
         // A change can arrive while scaling/encoding an otherwise static picture.
         // In that case discard this JPEG and use the newest WGC frame instead.
-        if (frameTime < since && drainFrames()) return false;
+        if (!request->sample && frameTime < since && drainFrames()) return false;
         if (qpc100ns() - frameTime >= maxAge) return false;
         reportMemory();
-        if (printf("OK %u %u %lld %zu", image.width, image.height, latestMs, image.bytes.size()) < 0 ||
+        if (printf("%s %u %u %lld %zu", request->gray ? "GRAY" : "OK", image.width, image.height, latestMs, image.bytes.size()) < 0 ||
             (second && printf(" %u %u %zu", second->width, second->height, second->bytes.size()) < 0) ||
             putchar('\n') == EOF ||
             fwrite(image.bytes.data(), 1, image.bytes.size(), stdout) != image.bytes.size() ||
-            (second && fwrite(second->bytes.data(), 1, second->bytes.size(), stdout) != second->bytes.size()))
+            (second && fwrite(second->bytes.data(), 1, second->bytes.size(), stdout) != second->bytes.size()) ||
+            (!gray.empty() && fwrite(gray.data(), 1, gray.size(), stdout) != gray.size()))
             throw BrokenPipe{};
         return true;
     }
@@ -354,6 +375,12 @@ void run(Inbox& inbox, Target target) {
                 }
                 if (!camera) camera.emplace(target.hwnd);
                 if (camera->poll(request ? &*request : nullptr, since, target, refreshed) || !request) break;
+                // A background observation must not hold up the next foreground
+                // request while waiting for a redraw or a refresh.
+                if (request->sample) {
+                    puts("ERR gap");
+                    break;
+                }
                 if (qpc100ns() - since > 15000000) {
                     camera.reset();
                     puts("ERR timeout");
@@ -398,11 +425,16 @@ int main(int argc, char** argv) try {
             std::string_view text(line);
             if (!text.ends_with('\n')) throw hresult_invalid_argument();
             text.remove_suffix(1);
+            bool sample = text.starts_with("S ");
+            bool gray = sample || text.starts_with("G ");
+            if (gray) text.remove_prefix(2);
             auto space = text.find(' ');
             if (space == text.npos) throw hresult_invalid_argument();
             auto rest = text.substr(space + 1);
             auto separator = rest.find(' ');
             Request request{number<unsigned>(text.substr(0, space)), number<unsigned>(rest.substr(0, separator))};
+            request.gray = gray;
+            request.sample = sample;
             if (separator != rest.npos) request.secondary = number<unsigned>(rest.substr(separator + 1));
             if (!request.side || request.side > 8192 || request.quality > 100 || request.secondary > 8192)
                 throw hresult_invalid_argument();

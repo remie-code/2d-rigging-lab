@@ -78,9 +78,10 @@ import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { assertSubscriptionAuthEnvOpenAI } from "./env-guard.mjs";
 import { DEFAULT_SYSTEM_PROMPT } from "./llm-session.mjs";
+import { TurnInterruptedError } from "./turn-interrupted.mjs";
 import { createCodexAudioDelivery, removeTempFiles } from "./codex-audio-input.mjs";
 import { createSessionMemory } from "./codex-session-memory.mjs";
-import { omitStaleScreen } from "./vision-input.mjs";
+import { prepareVisionInput } from "./vision-input.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -966,6 +967,7 @@ export function createCodexSession(options = {}) {
           const items = message.params.turn.items;
           active.rejected = items == null || (Array.isArray(items) && items.every((item) => ["userMessage", "reasoning"].includes(item?.type)));
         }
+        if (status === "interrupted") throw new TurnInterruptedError();
         if (status !== "completed") throw turnError(message.params?.turn?.error?.message ?? status);
         if (active.itemOrder.length === 0) throw turnError("completed turn has no agent message");
         const completedItems = active.itemOrder.map((id) => active.items.get(id)).map((item) => {
@@ -1257,8 +1259,7 @@ export function createCodexSession(options = {}) {
           const restoring = memory?.restoring(ready.threadId);
           const preparedAudio = audioDelivery.stage(supportsDirectAudioForCodexModel(ready.model), ready.ephemeral);
           const vision = askOptions.visionInput;
-          const includeScreen = vision?.isCurrent() !== false;
-          const currentInput = vision && !includeScreen ? omitStaleScreen(snapshotted, vision) : snapshotted;
+          const { input: currentInput, included: includeScreen } = prepareVisionInput(snapshotted, vision);
           const input = prompt === null ? [...currentInput] : withSystemPrompt(currentInput, prompt);
           input.push(...preparedAudio);
           if (disposed) throw new Error("codex-session disposed before turn.");
@@ -1309,7 +1310,7 @@ export function createCodexSession(options = {}) {
           try {
             result = await terminal;
           } catch (error) {
-            if (!restoring) throw error;
+            if (!restoring || error instanceof TurnInterruptedError) throw error;
             // 受理の成否が曖昧な通信断・出力開始後・音声を送った turn の再送は禁止。
             if (!retry && !closing && active.rejected && !active.produced && !preparedAudio.length) {
               activeAsk = null;

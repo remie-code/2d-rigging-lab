@@ -162,3 +162,40 @@ for (const event of ["resumed", "resized"]) {
     await closed;
   });
 }
+
+test("observations receive 320x180 gray after one or both JPEGs, gaps leave the pipe open", async () => {
+  const { child, camera } = setup();
+  const gap = camera.capture({ sample: true });
+  assert.equal(child.stdin.read().toString(), "S 1024 75\n");
+  child.stdout.write("ERR gap\n");
+  assert.equal((await gap).error.kind, "gap");
+  const jpeg = Buffer.from([255, 216, 10, 0, 255, 217]);
+  const gray = Buffer.alloc(320 * 180, 10);
+  gray[0] = 0;
+  gray[gray.length - 1] = 255;
+  for (const sample of [true, false]) {
+    const result = camera.capture({ sample, gray: true, secondarySide: sample ? undefined : 1474 });
+    assert.equal(child.stdin.read().toString(), sample ? "S 1024 75\n" : "G 1024 75 1474\n");
+    child.stdout.write(sample ? "GRAY 10 8 123456 6\n" : "GRAY 10 8 123456 6 20 16 6\n");
+    child.stdout.write(jpeg);
+    if (!sample) child.stdout.write(jpeg);
+    child.stdout.write(gray.subarray(0, 1000));
+    child.stdout.write(Buffer.concat([gray.subarray(1000), Buffer.from("EVENT refresh\n")]));
+    const frame = await result;
+    assert.deepEqual(frame.gray, new Uint8Array(gray));
+    assert.equal(frame.jpegBase64, jpeg.toString("base64"));
+    if (!sample) assert.equal(frame.secondary.jpegBase64, frame.jpegBase64);
+  }
+  child.emit("close", 0, null);
+});
+
+test("a missing or unrequested gray plane cannot desynchronize a later request", async () => {
+  for (const sample of [true, false]) {
+    const { child, camera } = setup();
+    const request = camera.capture({ sample });
+    child.stdout.write((sample ? "OK" : "GRAY") + " 10 8 123456 6\n");
+    assert.equal((await request).error.kind, "failed");
+    assert.equal(child.stdin.writableEnded, true);
+    child.emit("close", 0, null);
+  }
+});

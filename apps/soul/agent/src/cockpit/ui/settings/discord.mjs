@@ -17,7 +17,7 @@ import {
   discordVisionOptions
 } from "../../view-logic/discord.mjs";
 import { SettingsSelect } from "./select.mjs";
-import { DirectAudioToggle, WindowCaptureStatus, readPreparationResponse } from "./preparation.mjs";
+import { DirectAudioToggle, VisualIntuitionToggle, WindowCaptureStatus, readPreparationResponse } from "./preparation.mjs";
 
 /** @param {import("./shared.mjs").PreparationProps & { preparation: ReturnType<typeof import("./preparation.mjs").usePreparation>, discordAvailable: boolean, open?: boolean }} props */
 export function DiscordTab({
@@ -214,6 +214,8 @@ export function DiscordTab({
             選ぶと自動保存されます。共有しないときは「使わない」を選びます。
           </span>
         </div>
+        <${VisualIntuitionToggle} venue="discord" enabled=${settings?.visualIntuition?.discord}
+          saving=${streamPrepSaving} onSave=${preparation.saveVisualIntuition} />
         <${VisionHistorySettings} settings=${settings?.visionHistory} fetchImpl=${fetchImpl} report=${report} experience="discord" />
         <h3>通話の音声</h3>
         <div class="drawer-row">

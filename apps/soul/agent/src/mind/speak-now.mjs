@@ -360,6 +360,7 @@ function buildConversationWindow(entries, questions, nowMs, soulName) {
  *   notifyIdle: () => void;
  *   markBackchannelSpoken: () => void;
  *   reset: () => void;
+ *   acknowledgePending: (seqs: number[]) => void;
  *   pendingWhileBusy: () => number;
  *   inFlight: () => number;
  *   dispose: () => void;
@@ -385,8 +386,8 @@ export function createSpeakNowController(options) {
       : SPEAK_NOW_BACKCHANNEL_MIN_INTERVAL_MS;
 
   let disposed = false;
-  /** 忙しい間に積まれた you の転写の数（明けたときに 1 回判定するかの材料）。 */
-  let pending = 0;
+  /** 忙しい間の転写の seq だけを保持する。後続の手動応答で既読になった分だけ外せる。 @type {(number | null)[]} */
+  let pending = [];
   /** 返事待ちの判定の数（診断・テスト用）。 */
   let inFlight = 0;
   /** 前の相槌を喋り始めた時刻（nowImpl の時計・まだ無ければ null）。相槌どうしの歯止めの数え始め。 */
@@ -487,7 +488,7 @@ export function createSpeakNowController(options) {
       if ((entry.speaker ?? "you") !== "you") return;
       if (!isActive()) return;
       if (isBusy()) {
-        pending += 1;
+        pending.push(entry.seq ?? null);
         return;
       }
       runJudge("transcript", typeof entry.seq === "number" ? entry.seq : null);
@@ -502,11 +503,11 @@ export function createSpeakNowController(options) {
         // 相槌のあとは after-busy の判定をしない（backchannel.md §2: 相槌は短く、配信者は話し続けているので
         // 次の発言で判定が回る）。相槌を喋った忙しさの間の積み残しは捨てる。
         skipAfterBusy = false;
-        pending = 0;
+        pending.length = 0;
         return;
       }
-      if (pending === 0) return;
-      pending = 0;
+      if (pending.length === 0) return;
+      pending.length = 0;
       if (!isActive()) return;
       runJudge("after-busy");
     },
@@ -521,15 +522,20 @@ export function createSpeakNowController(options) {
     },
     /** 忙しい間の積み残しを捨てる（モード切替時）。 */
     reset() {
-      pending = 0;
+      pending.length = 0;
       skipAfterBusy = false;
     },
-    pendingWhileBusy: () => pending,
+    /** @param {number[]} seqs */
+    acknowledgePending(seqs) {
+      const handled = new Set(seqs);
+      pending = pending.filter(seq => seq === null || !handled.has(seq));
+    },
+    pendingWhileBusy: () => pending.length,
     inFlight: () => inFlight,
     /** 畳む（以後の入力・返ってきた結果は無視）。 */
     dispose() {
       disposed = true;
-      pending = 0;
+      pending.length = 0;
       skipAfterBusy = false;
     }
   };

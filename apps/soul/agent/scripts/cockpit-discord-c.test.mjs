@@ -135,10 +135,10 @@ test("listVenueSoulSkills: 共通の教えの最後に体験の教え・本文�
       return [];
     }
   });
-  assert.deepEqual([...calls[0].names], ["screen", "recall", "venue-discord"]);
+  assert.deepEqual([...calls[0].names], ["screen", "recall", "silence", "venue-discord"]);
   assert.equal(calls[0].wording, FAKE_WORDING);
   const real = listVenueSoulSkills({ venue: { wording: FAKE_WORDING, teaching: null } });
-  assert.deepEqual(real.map((s) => s.name), ["screen", "recall"]);
+  assert.deepEqual(real.map((s) => s.name), ["screen", "recall", "silence"]);
   assert.ok(real[1].body.startsWith("〈仮の記録〉を思い出したいときは"));
 });
 

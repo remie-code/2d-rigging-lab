@@ -37,9 +37,10 @@
  */
 
 import { performance } from "node:perf_hooks";
+import { TurnInterruptedError } from "./turn-interrupted.mjs";
 import { query as defaultQuery } from "@anthropic-ai/claude-agent-sdk";
 import { assertSubscriptionAuthEnv } from "./env-guard.mjs";
-import { omitStaleScreen } from "./vision-input.mjs";
+import { prepareVisionInput } from "./vision-input.mjs";
 
 /** 会話相手としての最小 systemPrompt（短い日本語・一文即答）。設定で差し替え可能。 */
 export const DEFAULT_SYSTEM_PROMPT =
@@ -224,11 +225,10 @@ export function createLlmSession(options = {}) {
 
       const askStart = performance.now();
       const vision = askOptions?.visionInput;
-      const includeScreen = vision?.isCurrent() !== false;
-      if (vision && !includeScreen && Array.isArray(content)) content = omitStaleScreen(content, vision);
+      const { input: currentInput, included: includeScreen } = prepareVisionInput(content, vision);
       input.push({
         type: "user",
-        message: { role: "user", content },
+        message: { role: "user", content: currentInput },
         parent_tool_use_id: null
       });
       try { vision?.onDispatch(includeScreen); } catch {}
@@ -272,8 +272,13 @@ export function createLlmSession(options = {}) {
           continue;
         }
         if (message.type === "result") {
-          if (askOptions?.redactProviderErrors && (providerFailed || message.is_error)) {
-            throw new Error("llm-session: provider request failed");
+          if (askOptions?.redactProviderErrors) {
+            const reason = message.terminal_reason;
+            if (reason === "aborted_streaming" || reason === "aborted_tools") throw new TurnInterruptedError();
+            if (providerFailed || message.is_error || message.subtype?.startsWith("error_") ||
+                (reason != null && reason !== "completed")) {
+              throw new Error("llm-session: provider request failed");
+            }
           }
           usage = message.usage ?? null;
           if (typeof message.ttft_ms === "number") {

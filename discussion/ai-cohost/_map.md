@@ -1,5 +1,7 @@
 # AI Cohost Map
 
+- [視覚の直感と黙る選択](cognition/visual-intuition-live.md)・[実配信に向けた4 Wave](implementation/orchestration/visual-intuition-live-wave-plan.md)
+
 - 会話本文とチャッピー自身の頼みごと（2026-12-13）　[表情タグ・旧意図タグを廃止する理由と境界](architecture/conversation-requests-only.md)・[2 Wave の計画と進行](implementation/orchestration/conversation-requests-only-wave-plan.md)
 
 - チャッピーのニュートラルと演技の余韻（2026-12-13）　[体験・責務の合意](architecture/contextual-neutral-motion.md)・[方式③の比較](experiments/neutral-continuity.md)・[3 Wave の計画と進行](implementation/orchestration/contextual-neutral-motion-wave-plan.md)
@@ -22,7 +24,7 @@ Editor本体のauthoring UX、モデル制作そのもの(model-authoring)、Run
 
 | Path | Role | Status |
 |---|---|---|
-| [cognition/](cognition/_map.md) | 経験・注意・想起・思考・表現と[場をまたぐ会話](cognition/conversation-continuity.md) | 短期記憶の[4 Wave](implementation/orchestration/cohost-short-term-memory-wave-plan.md)独立合格、本人確認待ち |
+| [cognition/](cognition/_map.md) | 経験・注意・想起・思考・表現と[場をまたぐ会話](cognition/conversation-continuity.md) | [直感の初期値と評価](cognition/visual-intuition-experience.md#実配信で試す初期値)・[録画実測](experiments/visual-habituation.md)。次は実配信への接続 |
 | [配信画面と準備（vmodel）](../../../vmodel/discussion/design/stream-overlay-editing.md) | 二人の配置、配信対象ごとの編集、OBSとの分担 | 設計と実装は vmodel で管理する |
 | [game-dialogue/](game-dialogue/_map.md) | 配信者が黙読で進めたゲームの台詞を、チャッピーも次の会話で踏まえられるようにする | 2026-11-21 配信の場と接続。録画・Windowsの隔離した場で確認済み、2026-11-22に配信者が文字起こしは概ね意図どおりと確認 |
 | [concept/](concept/) | 目標像、成功基準、非目標、4トラック/MVP境界との関係 | Created |
