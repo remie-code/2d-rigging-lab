@@ -59,7 +59,9 @@ import {
   buildRecallSilentFoundNote,
   decideRecallAvoid,
   recallAvoidQuestion,
+  recallDiagnostic,
   resolveRecallAvoidQuestions,
+  withoutPhotoIds,
   RECALL_AVOID_THRESHOLD
 } from "./recall.mjs";
 import { createTaskSessionScope } from "./task-session.mjs";
@@ -69,7 +71,9 @@ import { resolveVenueWording } from "./venue-wording.mjs";
 export const RECALL_REQUEST_MAX_CHARS = 200;
 
 /**
- * @typedef {{ request: string; found: boolean; failed: boolean; summary: string; requestedAtMs: number }} RecallDelivery
+ * @typedef {import("./recall.mjs").RecallPhotos} RecallPhotos
+ * @typedef {import("./recall.mjs").RecallResult} RecallResult
+ * @typedef {{ request: string; found: boolean; failed: boolean; summary: string; requestedAtMs: number; recallPhotos?: RecallPhotos }} RecallDelivery
  * @typedef {"started" | "queued" | "dropped" | "found" | "not-found" | "avoided" | "deferred" | "failed"} RecallPhase
  * @typedef {{ request: string; entries: ReadonlyArray<any>; nowMs: number; wording: unknown; taskSessions: import("./task-session.mjs").TaskSessionScope; onReply?: (reply: string) => void }} RecallJob
  * @typedef {{ phase: RecallPhase; request: string; avoidProbability?: number | null; judgeFailed?: boolean; reason?: string | null; silent?: boolean; failed?: boolean; atMs: number }} RecallEvent
@@ -78,17 +82,17 @@ export const RECALL_REQUEST_MAX_CHARS = 200;
 /**
  * 思い出しの係を作る。
  * @param {object} options
- * @param {(job: RecallJob) => Promise<{ found: boolean; summary: string }>} options.runRecall
+ * @param {(job: RecallJob) => Promise<RecallResult>} options.runRecall
  *   ④を 1 回走らせる（本番は recall.mjs の runRecall を Codex の頭で）。job.wording はこの係の語の組（null = 配信の語）。
- * @param {(job: RecallJob) => () => Promise<{ found: boolean; summary: string }>} [options.prepareRecall]
+ * @param {(job: RecallJob) => () => Promise<RecallResult>} [options.prepareRecall]
  * @param {(result: { request: string; reply: string }) => void} [options.onResult]
  * @param {(request: { input: string; questions: ReadonlyArray<any> }) => Promise<{ answers: Record<string, any>; latencyMs?: number }>} options.judge
  *   「避けるか」判定（本番は Decisions API の createDecisionsQuestionsJudge・タイムアウト 5 秒）。
  * @param {() => ReadonlyArray<any>} options.getEntries  転写バッファの全エントリ（耳未起動なら空）。
  * @param {() => boolean} options.isBusy  ①が考えて喋り終わるまでの間か（speak-now と同じ定義）。
- * @param {(fireOptions: { instruction: string; cause: object }) => Promise<any>} options.fire
+ * @param {(fireOptions: { instruction: string; cause: object; recallPhotos?: RecallPhotos }) => Promise<any>} options.fire
  *   ①を発火させる（結果の reason が "busy" なら拾い直す。受理されれば fireId が付く）。
- * @param {(text: string) => boolean | void} options.defer  次の ask の先頭に 1 回だけ黙って前置きする。
+ * @param {(text: string, recallPhotos?: RecallPhotos) => boolean | void} options.defer  次の ask の先頭に 1 回だけ黙って前置きする。
  * @param {() => string} options.getName  今の頭の名前（判定の問い用）。
  * @param {() => boolean} [options.isKilled]  キル中か（キル中は発火せず黙って渡す）。
  * @param {() => boolean} [options.isSelfFireOn]  自発の発火が ON か（偽なら結果はしゃべらせず黙って渡す・既定は常に ON・
@@ -99,7 +103,7 @@ export const RECALL_REQUEST_MAX_CHARS = 200;
  * @param {number} [options.avoidThreshold=RECALL_AVOID_THRESHOLD]
  * @param {() => number} [options.nowImpl=Date.now]
  * @param {unknown} [options.wording]  場の語の組（venue-wording.mjs・Discord モード Domain C）。null / undefined は配信の語の組。
- * @param {unknown} [options.recallAvoid]  「避けるか」の問いの組（recall.mjs の resolveRecallAvoidQuestions・Discord モード Domain F）。
+ * @param {unknown} [options.recallAvoid]  思い出したことを「避けるか」の問いの組（recall.mjs の resolveRecallAvoidQuestions・Discord モード Domain F）。
  *   null / undefined は配信の問い。作るときに 1 回だけ読む（場を開くたびに係を作り直すので、その場の体験の問いになる）。
  * @returns {{
  *   request: (request: string) => void;
@@ -136,7 +140,7 @@ export function createRecallDesk(options) {
   let disposed = false;
   /** @type {Promise<void> | null} */
   let runningJob = null;
-  /** @typedef {{ job: RecallJob; reply: () => string | undefined; run: () => Promise<{ found: boolean; summary: string }> }} AcceptedRecall */
+  /** @typedef {{ job: RecallJob; reply: () => string | undefined; run: () => Promise<RecallResult> }} AcceptedRecall */
   /** @type {string | null} 走っている④の頼みごと。 */
   let runningRequest = null;
   /** @type {AcceptedRecall | null} 待たせている 1 件。 */
@@ -156,7 +160,7 @@ export function createRecallDesk(options) {
   };
   /** @param {Omit<RecallEvent, "atMs">} event */
   const emit = (event) => safe(() => onEvent({ ...event, atMs: nowImpl() }));
-  const errText = (/** @type {unknown} */ e) => (e instanceof Error ? e.message : String(e));
+  const errText = (/** @type {unknown} */ e) => recallDiagnostic(e instanceof Error ? e.message : String(e));
   const busyNow = () => {
     try {
       return isBusy() === true;
@@ -203,7 +207,7 @@ export function createRecallDesk(options) {
   const start = ({ job: { request, nowMs }, reply, run }) => {
     runningRequest = request;
     if (!disposed) emit({ phase: "started", request });
-    /** @type {Promise<{ found: boolean; summary: string }>} */
+    /** @type {Promise<RecallResult>} */
     let p;
     try {
       p = Promise.resolve(run());
@@ -213,8 +217,11 @@ export function createRecallDesk(options) {
     runningJob = p.then(
       (result) => {
         const found = !!(result && result.found && typeof result.summary === "string" && result.summary.trim().length > 0);
-        const delivery = { request, found, failed: false, summary: found ? result.summary : "", requestedAtMs: nowMs };
-        safe(() => options.onResult?.({ request, reply: reply() ?? result?.summary ?? "" }));
+        const delivery = {
+          request, found, failed: false, summary: found ? withoutPhotoIds(result.summary) : "", requestedAtMs: nowMs,
+          ...(found && result.recallPhotos?.length ? { recallPhotos: result.recallPhotos } : {})
+        };
+        if (taskSessions.isOpen()) safe(() => options.onResult?.({ request, reply: withoutPhotoIds(reply() ?? result?.summary ?? "") }));
         if (!disposed) deliveries.push(delivery);
       },
       (error) => {
@@ -233,10 +240,11 @@ export function createRecallDesk(options) {
     });
   };
 
-  /** 黙って前置きで渡す（失敗しても係は止めない）。 @param {string} text */
-  const deferSafely = (text) => {
+  /** 黙って前置きで渡す（失敗しても係は止めない）。 @param {string} text @param {RecallPhotos} [photos] */
+  const deferSafely = (text, photos) => {
     try {
-      defer(text);
+      if (photos?.length) defer(text, photos);
+      else defer(text);
     } catch {
       // best-effort。
     }
@@ -262,7 +270,7 @@ export function createRecallDesk(options) {
    * @param {RecallDelivery} d  @param {"avoided" | "deferred"} phase  @param {{ avoidProbability?: number | null; reason?: string | null }} [extra]
    */
   const deferDelivery = (d, phase, extra = {}) => {
-    deferSafely(noteFor(d, false));
+    deferSafely(noteFor(d, false), d.recallPhotos);
     emit({ phase, request: d.request, ...failedMark(d), ...extra });
   };
 
@@ -271,7 +279,7 @@ export function createRecallDesk(options) {
    * @param {RecallDelivery} d  @param {{ avoidProbability?: number | null; judgeFailed?: boolean }} [extra]
    */
   const silentDelivery = (d, extra = {}) => {
-    deferSafely(noteFor(d, true));
+    deferSafely(noteFor(d, true), d.recallPhotos);
     emit({ phase: outcomePhase(d), request: d.request, silent: true, ...failedMark(d), ...extra });
   };
 
@@ -296,8 +304,9 @@ export function createRecallDesk(options) {
     if (d.found) {
       try {
         const name = getName();
+        const input = avoidQuestions.buildInput(getEntries() ?? [], { request: d.request, summary: d.summary, nowMs: nowImpl(), soulName: name });
         const result = await judge({
-          input: avoidQuestions.buildInput(getEntries() ?? [], { request: d.request, summary: d.summary, nowMs: nowImpl(), soulName: name }),
+          input: withoutPhotoIds(input),
           questions: [recallAvoidQuestion(name, avoidQuestions)]
         });
         const decision = decideRecallAvoid(result ? result.answers : null, avoidThreshold);
@@ -310,7 +319,7 @@ export function createRecallDesk(options) {
       } catch (error) {
         // 判定の失敗・タイムアウトは言う側に倒す（警告には載せる）。
         judgeFailed = true;
-        safe(() => onJudgeError(errText(error)));
+        safe(() => onJudgeError(d.recallPhotos ? "recall: photo summary judgement failed" : errText(error)));
       }
       if (disposed) return true;
       if (killedNow()) {
@@ -334,7 +343,10 @@ export function createRecallDesk(options) {
     /** @type {any} */
     let result;
     try {
-      result = await fire({ instruction, cause: { type: "recall", found: d.found, ...failedMark(d) } });
+      result = await fire({
+        instruction, cause: { type: "recall", found: d.found, ...failedMark(d) },
+        ...(d.recallPhotos ? { recallPhotos: d.recallPhotos } : {})
+      });
     } catch (error) {
       result = { fired: false, reason: "error", message: errText(error) };
     }
@@ -342,7 +354,7 @@ export function createRecallDesk(options) {
     if (result && result.reason === "busy") return false;
     const accepted = !!(result && (result.fired === true || typeof result.fireId === "number"));
     if (!accepted) {
-      deferDelivery(d, "deferred", { reason: result && typeof result.reason === "string" ? result.reason : null });
+      deferDelivery(d, "deferred", { reason: result && typeof result.reason === "string" ? recallDiagnostic(result.reason) : null });
       return true;
     }
     emit({
@@ -378,7 +390,7 @@ export function createRecallDesk(options) {
      */
     request(request) {
       if (disposed) return;
-      const text = typeof request === "string" ? request.replace(/\s+/g, " ").trim() : "";
+      const text = typeof request === "string" ? withoutPhotoIds(request).replace(/\s+/g, " ").trim() : "";
       if (text.length === 0) return;
       const req = text.length > RECALL_REQUEST_MAX_CHARS ? `${text.slice(0, RECALL_REQUEST_MAX_CHARS)}…` : text;
       if (runningRequest == null) {

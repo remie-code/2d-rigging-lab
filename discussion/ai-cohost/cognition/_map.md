@@ -1,5 +1,7 @@
 # チャッピーの認知と自発的な思考
 
+- [中期・長期の直観](medium-term-intuition.md)　12月26〜27日の対話と[先行研究](../research/intuition-2026-12/_map.md)。中期の追加実装と集中の制御は保留。長期の前に[振り返りと絵日記](../memory/reflection-and-photo-diary.md)へ。
+
 - [黙っている間にも世界を見る](visual-intuition-live.md)　配信とDiscordでの思考・沈黙と、60〜90分の慣れの回復。
 
 [共演配信の地図](../_map.md) ／ 2026-12-22。[短期記憶の実装と独立検証](../implementation/waves/cohost-short-term-memory/wave-4-completion.md)後、配信者は昨日の話が自然に続くことを確認。[3本の実測](../experiments/visual-intuition.md)を見返し、[経験による慣れ](visual-intuition-experience.md)を[4段階の検出しきい値で比較した](../experiments/visual-habituation.md)。

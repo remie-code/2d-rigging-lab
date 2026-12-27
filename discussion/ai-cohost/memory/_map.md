@@ -1,6 +1,6 @@
 # Memory Map
 
-日記から何が本人の知識や好みになり、配信中の気づきにどう働くかは [認知と自発的な思考](../cognition/_map.md) へ。[場をまたぐ会話の継続](../cognition/conversation-continuity.md)を先に試す。絵日記・画像を返すRecall・直感は構想段階。
+[チャッピー自身による一日の振り返りと絵日記](reflection-and-photo-diary.md)。[短期記憶の引き継ぎ](../cognition/conversation-continuity.md)後に本人が選び、後日写真も見返せることを[合成資料で確認](../implementation/waves/reflection-photo-diary/wave-5-c.md)。長期的直観は[認知と自発的な思考](../cognition/_map.md)へ。
 
 > ai-cohost の子トピック: チャッピーの**配信をまたぐ記憶**(何を残し、どう整理し、どう思い出すか)。
 > 配信中の記憶(頭の会話・圧縮)は [../research/context-growth-2026-10.md](../research/context-growth-2026-10.md) が受け持つ。ここは配信をまたぐ側。

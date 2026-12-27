@@ -71,6 +71,22 @@ test("無言の場でも直感を時系列で渡し、黙ったあと同じ会�
   assert.deepEqual(f.records.map((r) => r.windowSeqs), [[], [0]]);
 });
 
+test("単独の直感は保留中の日記写真を消費せず、次の会話だけに添付する", async (t) => {
+  const f = setup(t);
+  const bytes = Buffer.from("past-venue");
+  f.orch.deferInstruction("保留した思い出", "recall", [{ id: "photo:" + "a".repeat(64), bytes }]);
+  await f.think(() => false);
+  assert.equal(f.inputs[0].filter(block => block.type === "image").length, 3);
+  assert.doesNotMatch(JSON.stringify(f.inputs[0]), /保留した思い出|日記の写真/);
+  f.say("覚えてる？");
+  await f.orch.fire();
+  assert.match(f.inputs[1][0].text, /保留した思い出/);
+  assert.equal(f.inputs[1].at(-1).source.data, bytes.toString("base64"));
+  await f.orch.fire();
+  assert.equal(typeof f.inputs[2], "string");
+  assert.equal(f.sent.length, 1);
+});
+
 test("自発OFFは合図を強制し、指示に反する本文・依頼・発話モーションも外に出さない", async (t) => {
   const motion = [];
   const engine = createFakeVoiceEngine({ kind: "elevenlabs" });

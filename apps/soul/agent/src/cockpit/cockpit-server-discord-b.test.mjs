@@ -11,9 +11,12 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { createCockpitServer, DISCORD_EXPERIENCE_UNAVAILABLE_MESSAGE, VENUE_EXPERIENCES } from "./cockpit-server.mjs";
 import { MODEL_IDENTITIES } from "../mind/model-identity.mjs";
+import { createReflectionWorkspace } from "../mind/reflection-workspace.mjs";
 
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
@@ -635,6 +638,102 @@ function makeDiscordMouth(events, opts = {}) {
   };
   return { mouth, record };
 }
+
+test("reflection isolates stream and Discord venues and roles, including receipts while closing, and skips unsupported sessions", async t => {
+  const discord = makeDiscordMouth([]);
+  const rooms = [];
+  const recordings = [];
+  let identity = MODEL_IDENTITIES.chappy;
+  let brain = "codex-63-astra";
+  let lastReceipt;
+  const role = makeRole("fixture", []);
+  role.identity = () => identity;
+  role.hooks.closeSession = () => lastReceipt?.([Buffer.from("closing")]);
+  const h = await startServer({
+    roles: [role],
+    extra: {
+      brainStatus: () => ({ brain }),
+      experiences: { discord: discord.mouth },
+      reflectionWorkspaceFactory(options) {
+        const workspace = createReflectionWorkspace(options);
+        return {
+          ...workspace,
+          async prepare(transcript) {
+            const room = await workspace.prepare(transcript);
+            rooms.push(room);
+            const photos = await Promise.all(room.photos.map(p => room.readPhoto(p.id)));
+            recordings.push({
+              photos: photos.map(bytes => bytes.toString()),
+              conversation: readFileSync(join(room.root, "conversation.jsonl"), "utf8")
+            });
+            return room;
+          }
+        };
+      }
+    }
+  });
+  t.after(() => h.server.close());
+  const { getBuffer, getScreenRecorder } = h.orchestrator.record.hooks;
+  assert.equal((await h.server.startStream({ device: "Mic" })).ok, true);
+  const first = getBuffer();
+  first.append({ startMs: 0, endMs: 10, text: "配信の話" });
+  const firstReceipt = lastReceipt = getScreenRecorder(first);
+  firstReceipt([Buffer.from("stream")]);
+  assert.equal((await h.server.endStream()).stream.phase, "closed");
+  assert.equal(existsSync(rooms[0].root), false);
+  identity = MODEL_IDENTITIES.cody;
+  assert.equal((await h.server.startStream({ experience: "discord" })).ok, true);
+  discord.record.people.p1.hear("通話の話");
+  assert.equal(getScreenRecorder(first), undefined);
+  firstReceipt([Buffer.from("late")]);
+  lastReceipt = getScreenRecorder(getBuffer());
+  lastReceipt([Buffer.from("discord")]);
+  assert.equal((await h.server.endStream()).stream.phase, "closed");
+  assert.equal(existsSync(rooms[1].root), false);
+  assert.notEqual(rooms[0].venueId, rooms[1].venueId);
+  assert.notEqual(rooms[0].root, rooms[1].root);
+  assert.deepEqual(rooms.map(room => room.roleId), ["chappy", "cody"]);
+  assert.deepEqual(recordings.map(r => r.photos), [["stream", "closing"], ["discord", "closing"]]);
+  assert.match(recordings[0].conversation, /配信の話/);
+  assert.doesNotMatch(recordings[1].conversation, /配信の話|id-p1/);
+  assert.match(recordings[1].conversation, /たろう.*通話の話/);
+  lastReceipt = null;
+  brain = "claude";
+  assert.equal((await h.server.startStream({ device: "Mic" })).ok, true);
+  assert.equal(getScreenRecorder(getBuffer()), undefined);
+  await h.server.endStream();
+  assert.equal(rooms.length, 2);
+});
+
+test("reflection skips failed entrance, tolerates workspace errors and disposes on direct shutdown", async t => {
+  const role = makeRole("chappy", []);
+  const created = [];
+  const h = await startServer({
+    roles: [role],
+    extra: {
+      brainStatus: () => ({ brain: "codex-63-astra" }),
+      experiences: { discord: makeDiscordMouth([], { openFails: "unavailable" }).mouth },
+      reflectionWorkspaceFactory(options) {
+        const state = { disposed: false, attempted: false };
+        created.push(state);
+        return {
+          ...createReflectionWorkspace(options),
+          async prepare() { state.attempted = true; throw new Error("fixture disk full"); },
+          async dispose() { state.disposed = true; }
+        };
+      }
+    }
+  });
+  t.after(() => h.server.close());
+  assert.equal((await h.server.startStream({ experience: "discord" })).ok, false);
+  assert.deepEqual(created, []);
+  assert.equal((await h.server.startStream({ device: "Mic" })).ok, true);
+  assert.equal((await h.server.endStream()).stream.phase, "closed");
+  assert.equal(role.saved.length, 1);
+  assert.equal((await h.server.startStream({ device: "Mic" })).ok, true);
+  await h.server.close();
+  assert.deepEqual(created, [{ attempted: true, disposed: true }, { attempted: false, disposed: true }]);
+});
 
 test("Domain B 体験の口（Discord の偽物）: 同じ場の段で開いて閉じる・人ごとの耳は同じ正本と耳ごとの口で 1 行 1 回・耳の束の喋っているか", async () => {
   /** @type {string[]} */

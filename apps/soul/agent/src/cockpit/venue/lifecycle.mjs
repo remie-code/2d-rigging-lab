@@ -1,3 +1,16 @@
+// Only fixed notices may be copied into the remote receipt. Keep arbitrary errors separate.
+const CLOSE_NOTICES = Object.freeze({
+  handoff: "短期記憶を引き継げませんでした。",
+  reflection: "振り返りを完了できませんでした。",
+  selection: "振り返りの内容を一部または全部読み込めませんでした。",
+  photo: "一部の写真を振り返りに使えませんでした。",
+  workspace: "振り返りの作業部屋を用意できませんでした。",
+  recording: "日記を保存できませんでした。",
+  organising: "記憶の整理を完了できませんでした。",
+  memory: "日記の保存・整理を完了できませんでした。",
+  closing: "閉場処理の一部に失敗しました。"
+});
+
 /**
  * Holds the phase and generation of the current Cockpit venue.
  * The server supplies the role, conversation and device operations.
@@ -50,8 +63,28 @@ export function createVenueLifecycle({
   /** @type {Promise<any> | null} */
   let streamTransition = null;
   let streamGeneration = 0;
+  /** @type {"handoff" | "reflection" | "recording" | "failed" | null} */
+  let closeStage = null;
+  const closeWarnings = new Set();
+
+  function setCloseStage(stage) {
+    if (streamPhase !== "closing" || stage === closeStage) return;
+    closeStage = stage;
+    broadcastState();
+  }
+
+  // Keep failures visible after the venue has closed, until the next open.
+  /** @param {keyof typeof CLOSE_NOTICES} kind */
+  function warnOnClose(kind) {
+    if (!Object.hasOwn(CLOSE_NOTICES, kind)) return;
+    const message = CLOSE_NOTICES[kind];
+    if ((streamPhase !== "open" && streamPhase !== "closing") || closeWarnings.has(message)) return;
+    closeWarnings.add(message);
+    if (streamPhase === "closing") broadcastState();
+  }
 
   function markClosed() {
+    closeStage = null;
     streamPhase = "closed";
     streamOpenedAtMs = null;
     clearVenue();
@@ -88,6 +121,7 @@ export function createVenueLifecycle({
     request = checked.request;
     // 1. ロールの一覧を固める（ここから閉じるまで POST /api/role は断る・一覧も替えない）。
     streamPhase = "opening";
+    closeWarnings.clear();
     freezeVenue(experience);
     streamGeneration += 1;
     createTaskResources();
@@ -188,6 +222,7 @@ export function createVenueLifecycle({
     parkRecallDesk(true);
     broadcastState();
     const saveFinal = async (/** @type {ReadonlyArray<any>} */ transcript) => {
+      setCloseStage("recording");
       await drainVenueTasks(desk);
       await saveRecording(transcript);
     };
@@ -203,7 +238,7 @@ export function createVenueLifecycle({
         transcript = copyTranscript();
         // 2. YouTube・判定・発火の予定・目・耳・頭のセッション・器を畳む。後ろでつないでいる YouTube（始める 7）は待たない:
         //    器官はもう chatClient に入っているのでここで畳む。あとからつながっても場の世代で見分けて残さない（startChatForStream）。
-        await foldVenue();
+        await foldVenue(transcript);
         // 3. 受付済みの仕事を待ち、会話と資料・返答を記憶の保存と整理に渡す。
         finalSaveRequested = true;
         await saveFinal(transcript);
@@ -219,7 +254,7 @@ export function createVenueLifecycle({
           }
         }
         try {
-          await foldVenue();
+          await foldVenue(transcript);
         } catch {
           // best-effort
         }
@@ -232,6 +267,7 @@ export function createVenueLifecycle({
           }
         }
         outcome = { ok: false, status: 500, error: unexpectedVenueErrorMessage(currentExperience(), "closing", error) };
+        warnOnClose("closing");
       }
       try {
         // 4. 保存と整理の後で場の資料を解放する。
@@ -267,7 +303,15 @@ export function createVenueLifecycle({
 
   return {
     get phase() { return streamPhase; },
-    get error() { return streamError; },
+    get error() {
+      if (streamPhase === "open" || streamPhase === "opening") return streamError;
+      return [streamError, ...closeWarnings].filter(Boolean).join(" ") || null;
+    },
+    get closeStage() { return closeStage; },
+    get closeWarnings() { return [...closeWarnings]; },
+    setCloseStage,
+    warnOnClose,
+    trackTransition,
     get openedAtMs() { return streamOpenedAtMs; },
     get generation() { return streamGeneration; },
     setError(error) { streamError = error; },

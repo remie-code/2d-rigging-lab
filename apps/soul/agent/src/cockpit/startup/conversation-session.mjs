@@ -11,7 +11,10 @@ import { isCodexBrainId } from "../../mind/brains.mjs";
  */
 export function conversationMemoryOptions(memory, brain, roleId, ephemeral) {
   if (!isCodexBrainId(brain)) return {};
-  return { shortTermMemory: memory.forSession(roleId, ephemeral) };
+  return {
+    shortTermMemory: memory.forSession(roleId, ephemeral),
+    ...(brain === "codex-63-astra" ? { reflectionRoleId: roleId } : {})
+  };
 }
 
 /**

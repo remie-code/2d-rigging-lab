@@ -416,16 +416,20 @@ export async function runCockpit(args, remoteVenueId) {
       }
       // onInit は createCodexSession では余剰プロパティとして単に無視される（JS の余剰プロパティ・
       // Domain A 確認済み）。createLlmSession は従来どおり onInit/onWarning を使う。
+      const instructionBody = conversationInstructionHooks.getProfile(sessionIdentity.id).body;
       session = brainDef.create({
         ...(audioMode.ephemeral ? { ephemeral: true } : {}),
         ...conversationMemoryOptions(shortTermMemory, sessionBrain, sessionIdentity.id, audioMode.ephemeral),
+        ...(sessionBrain === "codex-63-astra" ? {
+          reflectionPersona: buildRoleSessionSystemPrompt(sessionIdentity, instructionBody, "")
+        } : {}),
         ...(remoteVenueId && isCodexBrainId(sessionBrain) ? { ledgerPath: remoteVenueLedgerPath } : {}),
         // 人格の指示は「名前 + 会話指示」+ 魂の教え（`<recall>` の使い方・skills/）。起動時の記憶の搭載は撤去
         // （記憶の作り直し Wave 2）。教えは会話指示とは別の固定の部分で、会話指示を書き換えても消えない（Wave 3）。
         // 配信の組み直し Domain A: 名前と性格の指示は今のロールから（§buildRoleSessionSystemPrompt）。
         systemPrompt: buildRoleSessionSystemPrompt(
           sessionIdentity,
-          conversationInstructionHooks.getProfile(effectiveRoleId()).body,
+          instructionBody,
           sessionVenue
             ? listVenueSoulSkills({ venue: sessionVenue, onWarning: onBrainWarning })
                 .map((skill) => skill.body)
@@ -457,22 +461,30 @@ export async function runCockpit(args, remoteVenueId) {
   /**
    * 閉場・開始の巻き戻し・設定変更で共通。Codex の dispose は短期記憶の最終保存を待つ。
    * 同時に閉場されたときも同じ完了を待てるよう、畳むまで参照を残す。
+   * @param {import("../../mind/codex-reflection.mjs").VenueReflection} [reflection]
+   * @returns {Promise<void | import("../../mind/codex-reflection.mjs").ReflectionResult>}
    */
-  const disposeSession = async () => {
+  const disposeSession = async (reflection) => {
     const stale = session;
-    if (stale == null) return;
+    if (stale == null) return reflection ? { status: "skipped", reason: "no-conversation" } : undefined;
     try {
+      if (reflection && "closeVenue" in stale && typeof stale.closeVenue === "function") {
+        return (await stale.closeVenue(reflection)) ?? { status: "skipped", reason: "already-closed" };
+      }
       await stale.dispose();
+      if (reflection) return { status: "skipped", reason: "unsupported" };
     } catch {
       // 失敗しても日記の保存と次の会話は続ける。
-    }
-    server?.resetContextCompaction();
-    if (session === stale) {
-      session = null;
-      sessionInstructionRevision = null;
-      sessionAcceptedContextRevision = null;
-      sessionAudioMode = null;
-      sessionBody = null;
+      if (reflection) return { status: "failed", reason: "close" };
+    } finally {
+      server?.resetContextCompaction();
+      if (session === stale) {
+        session = null;
+        sessionInstructionRevision = null;
+        sessionAcceptedContextRevision = null;
+        sessionAudioMode = null;
+        sessionBody = null;
+      }
     }
   };
 
@@ -775,6 +787,7 @@ export async function runCockpit(args, remoteVenueId) {
         create: /** @type {any} */ (resolveWriterBrainDef(writerBrain).create),
         entries,
         record: place.streamRecord,
+        roleId: place.roleId,
         dir: place.dir,
         wording,
         materials,
@@ -874,6 +887,7 @@ export async function runCockpit(args, remoteVenueId) {
         entries: job.entries,
         nowMs: job.nowMs,
         dir: place.dir,
+        roleId: place.roleId,
         wording: job.wording ?? null,
         onReply: job.onReply,
         onWarning: onBrainWarning

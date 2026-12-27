@@ -1,5 +1,7 @@
 # AI Cohost Experiments Map
 
+- [振り返り用の作業部屋](reflection-workspace.md)　同梱版で圧縮後の同一スレッドから写真を自由選択。読み取り制限の限界も記録。
+
 - [経験による慣れ](visual-habituation.md)　3本各5分、検出4条件と類似度2条件。[二人が選んだ16・0.38・0.7の再計測](visual-habituation.md#二人が選んだ設定での追加測定)も収録。
 - [視覚の直感を3本の録画で比較](visual-intuition.md)　方式B、各5分。初回各30秒との比較、カード、一時停止、ボス戦の時刻と再現方法。
 

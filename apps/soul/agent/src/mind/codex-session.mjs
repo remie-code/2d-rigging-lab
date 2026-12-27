@@ -81,6 +81,7 @@ import { DEFAULT_SYSTEM_PROMPT } from "./llm-session.mjs";
 import { TurnInterruptedError } from "./turn-interrupted.mjs";
 import { createCodexAudioDelivery, removeTempFiles } from "./codex-audio-input.mjs";
 import { createSessionMemory } from "./codex-session-memory.mjs";
+import { createReflectionTurn, reflectionPrompt } from "./codex-reflection.mjs";
 import { prepareVisionInput } from "./vision-input.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -314,7 +315,7 @@ function removeFromLedger(ledgerPath, ownedThreadIds) {
 }
 
 /** Snapshot caller-owned input and create local-image files before the first await. */
-function snapshotInput(content, workingDirectory, tempFiles) {
+function snapshotInput(content, workingDirectory, tempFiles, screenFrames, screenCount) {
   if (typeof content === "string") {
     if (content.length === 0) throw new TypeError("ask(content): content must be non-empty.");
     return [{ type: "text", text: content }];
@@ -329,7 +330,10 @@ function snapshotInput(content, workingDirectory, tempFiles) {
     } else if (block?.type === "image" && block.source?.type === "base64" && typeof block.source.data === "string") {
       const filePath = path.join(workingDirectory, `image-${randomUUID()}.${mediaTypeToExt(block.source.media_type)}`);
       tempFiles.push(filePath);
-      writeFileSync(filePath, Buffer.from(`${block.source.data}`, "base64"));
+      const bytes = Buffer.from(`${block.source.data}`, "base64");
+      writeFileSync(filePath, bytes);
+      // Reuse exactly the bytes staged for the screen prefix. Discord attachments follow the text.
+      if (input.length < screenCount && block.source.media_type === "image/jpeg") screenFrames.push(bytes);
       input.push({ type: "localImage", path: filePath });
     }
   }
@@ -426,6 +430,8 @@ export class AppServerConnection {
     this.shutdownTimeoutMs = options.shutdownTimeoutMs;
     this.onNotification = options.onNotification;
     this.onToolCall = options.onToolCall;
+    this.experimentalApi = !!options.onToolCall || options.experimentalApi === true;
+    this.mcpConfigRead = false;
     this.onFatal = options.onFatal;
     this.onDiagnostic = options.onDiagnostic;
     this.child = null;
@@ -493,7 +499,7 @@ export class AppServerConnection {
     if (this.initialized) return;
     await this.request("initialize", {
       clientInfo: { name: "ai-native-live2d-editor-soul", title: "AI Cohost Soul", version: "1" },
-      capabilities: { experimentalApi: !!this.onToolCall }
+      capabilities: { experimentalApi: this.experimentalApi }
     });
     this.notify("initialized");
     this.initialized = true;
@@ -659,6 +665,9 @@ function turnIdFromNotification(message) {
  * @param {string} [options.ledgerPath]
  * @param {number} [options.rpcTimeoutMs]
  * @param {import("./codex-session-memory.mjs").SessionShortTermMemory} [options.shortTermMemory] 会話する役だけに渡す。
+ * @param {string} [options.reflectionRoleId] Fixed at conversation creation. Writers and tasks never opt in.
+ * @param {string} [options.reflectionPersona] Role name and character, without the live skills.
+ * @param {number} [options.reflectionIdleMs=300000] Inactivity timeout, independent of the final handoff timeout.
  * @param {number} [options.shortTermMemoryTimeoutMs=60000] 終了時の応答待ちと最終保存を合わせた上限。
  * @param {number} [options.disposeRpcTimeoutMs]
  * @param {number} [options.shutdownTimeoutMs]
@@ -700,6 +709,8 @@ export function createCodexSession(options = {}) {
   const localToolCalls = new Set();
   const finalAnswerOnly = options.finalAnswerOnly === true;
   const ephemeral = options.ephemeral === true;
+  const reflectable = !!options.reflectionRoleId && model === "gpt-6.3-astra" &&
+    !!options.shortTermMemory && !localTool && sandbox === "read-only";
   const { env: explicitEnv, codexPath: explicitCodexPath } = options;
   const env = explicitEnv ?? process.env;
   const filterRegisteredCore = process.platform === "win32" && explicitCodexPath == null && explicitEnv == null;
@@ -728,6 +739,9 @@ export function createCodexSession(options = {}) {
     : null;
   const finalSave = Symbol("final-save");
   let closing = false;
+  let handoffEnded = false;
+  /** @type {ReturnType<typeof createReflectionTurn> | null} */
+  let reflectionTurn = null;
   let disposePromise = null;
   let askDone = null;
   let disposed = false;
@@ -777,7 +791,7 @@ export function createCodexSession(options = {}) {
   const invalidateConnection = (error, stale = connection) => {
     if (!stale) return resetPromise;
     if (connection === stale) {
-      memory?.lost(threadId);
+      if (!handoffEnded) memory?.lost(threadId);
       connection = null;
       threadId = null;
       threadEphemeral = null;
@@ -869,6 +883,10 @@ export function createCodexSession(options = {}) {
     // 使用率の差分は turn に属さない（いつ来てもよい）。本文を含まない数値だけの通知なので、そのまま渡す。
     if (method === "account/rateLimits/updated") {
       try { options.onRateLimits?.(message.params?.rateLimits ?? null); } catch {}
+      return;
+    }
+    if (reflectionTurn && generation === connectionGeneration) {
+      reflectionTurn.notify(message);
       return;
     }
     if (routeCompactionNotification(generation, message)) return;
@@ -1005,6 +1023,7 @@ export function createCodexSession(options = {}) {
         childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() !== "CODEX_WINDOWS_REGISTERED_CORE"));
       }
       const fresh = new AppServerConnection({
+        experimentalApi: reflectable,
         spawnImpl,
         command: codexPath,
         args: [...APP_SERVER_ARGS],
@@ -1032,6 +1051,7 @@ export function createCodexSession(options = {}) {
         } : undefined,
         onDiagnostic: diagnose,
         onFatal: (error) => {
+          if (connection === fresh) reflectionTurn?.disconnected();
           invalidateConnection(error, fresh);
           rejectActive(error);
           if (compaction && compaction.generation === generation) settleCompaction(error);
@@ -1058,7 +1078,12 @@ export function createCodexSession(options = {}) {
   const mcpOverridesFor = (live) => {
     if (!live.mcpOverrides) {
       live.mcpOverrides = live.request("config/read", { includeLayers: false, cwd: threadCwd }).then(
-        (result) => mcpServerDisableOverrides(result),
+        (result) => {
+          const config = result?.config;
+          live.mcpConfigRead = !!config && typeof config === "object" && !Array.isArray(config) &&
+            (config.mcp_servers == null || (typeof config.mcp_servers === "object" && !Array.isArray(config.mcp_servers)));
+          return mcpServerDisableOverrides(result);
+        },
         () => {
           if (localTool) throw new Error("codex-session: could not isolate the task from user MCP servers.");
           if (live.closed || live.closing) return null; // 接続ごと落ちた。thread/start 側の失敗に任せる。
@@ -1186,6 +1211,7 @@ export function createCodexSession(options = {}) {
   const session = {
     /** Start and initialize the bundled App Server (and read the MCP server list) without creating a thread or turn. */
     async initialize() {
+      if (closing || disposed) throw new Error("codex-session already disposed.");
       const ready = await ensureConnection();
       // MCP を止める上書きも先に読んでおく（最初の ask で待たない）。
       await mcpOverridesFor(ready.connection);
@@ -1223,7 +1249,9 @@ export function createCodexSession(options = {}) {
       const tempFiles = [];
       let audioDelivery;
       try {
-        const snapshotted = snapshotInput(content, workingDirectory, tempFiles);
+        const screenFrames = [];
+        const screenCount = askOptions.visionInput?.onAccepted ? askOptions.visionInput.frameCount : 0;
+        const snapshotted = snapshotInput(content, workingDirectory, tempFiles, screenFrames, screenCount);
         const startedAt = performance.now();
         audioDelivery = createCodexAudioDelivery(askOptions ?? {}, supportsDirectAudioForCodexModel(model), workingDirectory);
         // 圧縮の処理中なら終わるまで待つ（上限 compactionWaitMs。超えたら待つのをやめて turn を始める）。
@@ -1280,6 +1308,7 @@ export function createCodexSession(options = {}) {
             const starting = ready.connection.request("turn/start", {
               threadId: ready.threadId, input, model, effort, cwd: threadCwd, approvalPolicy: "never",
               sandboxPolicy: turnSandboxPolicy(sandbox, exclusiveWorkdir),
+              ...(reflectable ? { environments: [] } : {}),
               ...(serviceTier ? { serviceTier } : {})
             });
             if (!retry) { try { vision?.onDispatch(includeScreen); } catch {} }
@@ -1293,10 +1322,14 @@ export function createCodexSession(options = {}) {
             if (typeof startedTurnId !== "string" || startedTurnId.length === 0) failTurn(protocolError("turn/start response is missing turn.id"));
             else {
               active.turnId = startedTurnId;
-              if (onTurnStarted && !reportedStart) {
+              if (!reportedStart) {
                 reportedStart = true;
+                // A rejected RPC can retry with a stale screen. Only the accepted attempt counts.
+                if (includeScreen && screenCount > 0 && screenFrames.length === screenCount) {
+                  try { vision?.onAccepted?.(screenFrames); } catch {}
+                }
                 try {
-                  onTurnStarted({ threadId: ready.threadId, turnId: startedTurnId, serviceTier,
+                  onTurnStarted?.({ threadId: ready.threadId, turnId: startedTurnId, serviceTier,
                     ...audioDelivery.report() });
                 } catch {}
               }
@@ -1468,16 +1501,63 @@ export function createCodexSession(options = {}) {
 
     threadIds,
 
+    /** @param {import("./codex-reflection.mjs").VenueReflection} reflection */
+    closeVenue(reflection) {
+      return beginClose(reflection);
+    },
+
     dispose() {
-      if (!disposePromise) {
-        closing = true;
-        disposePromise = closeSession();
-      }
-      return disposePromise;
+      return beginClose();
     }
   };
 
-  async function closeSession() {
+  /** Publish the shared promise before a progress callback can request shutdown again.
+   * @param {import("./codex-reflection.mjs").VenueReflection} [reflection] */
+  function beginClose(reflection) {
+    if (disposePromise) return disposePromise;
+    closing = true;
+    const done = Promise.withResolvers();
+    disposePromise = done.promise;
+    closeSession(reflection).then(done.resolve, done.reject);
+    return disposePromise;
+  }
+
+  /** @param {import("./codex-reflection.mjs").VenueReflection} reflection
+   * @returns {Promise<import("./codex-reflection.mjs").ReflectionResult>} */
+  async function reflect(reflection) {
+    if (!reflectable || threadModel !== model) return { status: "skipped", reason: "unsupported" };
+    if (askInProgress || compactionProcess) return { status: "failed", reason: "busy" };
+    if (!connection || !threadId || !threadHasSuccessfulTurn) return { status: "skipped", reason: "no-conversation" };
+    const live = connection;
+    const id = threadId;
+    if (!live.mcpConfigRead) return { status: "failed", reason: "config" };
+    try { reflection.onStage?.("reflection"); } catch {}
+    const room = await reflection.prepareRoom();
+    if (room.roleId !== options.reflectionRoleId || !path.isAbsolute(room.root)) return { status: "failed", reason: "workspace" };
+    if (live !== connection || id !== threadId || live.closed) return { status: "failed", reason: "disconnected" };
+    const turn = createReflectionTurn({
+      threadId: id, idleMs: options.reflectionIdleMs ?? 300_000, normalizeUsage: normalizeTokenUsage
+    });
+    reflectionTurn = turn;
+    try {
+      const result = await turn.wait(live.request("turn/start", {
+        threadId: id, model, effort: "medium", cwd: room.root, approvalPolicy: "never",
+        input: [{ type: "text", text: reflectionPrompt(options.reflectionPersona ?? systemPrompt) }],
+        environments: [{ environmentId: "local", cwd: room.root }],
+        sandboxPolicy: turnSandboxPolicy("workspace-write", room.root)
+      }));
+      if (result.reason === "idle" && turn.turnId) {
+        try { await live.request("turn/interrupt", { threadId: id, turnId: turn.turnId }, disposeRpcTimeoutMs); } catch {}
+      }
+      return result;
+    } finally {
+      reflectionTurn = null;
+    }
+  }
+
+  /** @param {import("./codex-reflection.mjs").VenueReflection} [reflection] */
+  async function closeSession(reflection) {
+    if (reflection) { try { reflection.onStage?.("handoff"); } catch {} }
     if (memory) {
       // 既に始まった応答・圧縮には終了の機会を与え、同じ場の新たな ask は受けない。
       memory.prepareClose(askInProgress);
@@ -1502,6 +1582,13 @@ export function createCodexSession(options = {}) {
       } finally {
         clearTimeout(timer);
       }
+    }
+    handoffEnded = true;
+    /** @type {import("./codex-reflection.mjs").ReflectionResult | undefined} */
+    let reflectionResult;
+    if (reflection) {
+      try { reflectionResult = await reflect(reflection); }
+      catch { reflectionResult = { status: "failed", reason: "workspace" }; }
     }
     disposed = true;
     const live = connection;
@@ -1544,6 +1631,7 @@ export function createCodexSession(options = {}) {
       try { rmSync(workingDirectory, { recursive: true, force: true }); } catch {}
     }
     if (disposeError) throw disposeError;
+    return reflectionResult;
   }
   return session;
 }

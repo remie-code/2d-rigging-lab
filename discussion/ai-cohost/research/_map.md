@@ -14,6 +14,7 @@
 
 | Path | Content | Status |
 |---|---|---|
+| [中期・長期の直観](intuition-2026-12/_map.md) | 今の出来事が自分の記憶に引っかかり、考え始めるまで。心理学、予測、検索、知覚、慣れ、自発性 | [12月27日の対話](../cognition/medium-term-intuition.md#似ていると分かる前に)を起点に調査。方式・頻度は未決 |
 | [visual-habituation-2026-12.md](visual-habituation-2026-12.md) | 回っていた風車が止まったとき、チャッピーが気づくには。視覚的注意、慣れと予測、配信中のローカル処理 | 2026-12-22 先行研究を調査。実配信での検出頻度と負荷は未測定 |
 | [openai-skydive-2026-12.md](openai-skydive-2026-12.md) | Skydive が操作中も見聞きする仕組みと、チャッピーが返事に使う映像・音声の違い | 2026-12-22 公式資料と実装を照合。[応用案](../architecture/skydive-cohost-options.md)は未採用 |
 | [vision-video-input-2026-12.md](vision-video-input-2026-12.md) | 発話時の視覚を静止画から直前の動画に変えられるか。GPT-6.3 Astra、Codex App Server、Soul の接続条件 | 2026-12-12 公式資料・入力仕様を確認。実配信の遅延と会話への効果は未測定 |

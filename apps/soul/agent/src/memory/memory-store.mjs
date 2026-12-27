@@ -855,6 +855,30 @@ export async function listMemoryTreeFiles(options) {
 }
 
 /**
+ * 書き出し役が同じ本体を書き直したときに、直前の写真の行を引き継ぐ。
+ * listMemoryTreeFiles で得た blob だけを読む（パス・任意の revision は受け取らない）。
+ * @param {string} dir
+ * @param {string} object
+ */
+export async function readMemoryBodyBlob(dir, object) {
+  if (checkMemoryFolder(dir) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(object)) {
+    throw new Error("Invalid memory blob");
+  }
+  const run = await runGit(pinnedGitArgs(dir, ["cat-file", "blob", object]), dir);
+  if (run.error) throw new Error("Cannot read previous diary body");
+  return run.stdout;
+}
+
+/** @param {string} dir @param {string} path */
+export async function committedPhotoObject(dir, path) {
+  if (checkMemoryFolder(dir) || !/^_photos\/[0-9a-f]{64}\.jpg$/.test(path)) throw new Error("Invalid diary photo");
+  const run = await runGit(pinnedGitArgs(dir, ["ls-tree", "-z", "HEAD", "--", path]), dir);
+  const [file] = parseLsTreeZ(run.stdout);
+  if (run.error || file?.path !== path || !/^100(644|755)$/.test(file.mode)) throw new Error("Uncommitted diary photo");
+  return file.object;
+}
+
+/**
  * 記憶のフォルダの変更をすべて index に載せ(`git add --all`・`.gitignore` されたものは載らない)、index のファイルの
  * 一覧(パス・mode・中身のハッシュ)を返す。コミットはしない。**throw しない**。`dir` は省略できない。
  * 返る一覧は、このあとコミットすれば入るものそのもの(③整理役の見張りが、走る前の木と中身を比べるため)。

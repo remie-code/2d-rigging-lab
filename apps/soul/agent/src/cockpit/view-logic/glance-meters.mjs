@@ -19,10 +19,8 @@
 import {
   DISCORD_LEAVE_TEXT,
   DISCORD_LEAVE_ARMED_TEXT,
-  MEMORY_ORGANISING_SHORT_TEXT,
-  MEMORY_ORGANISING_TEXT,
-  isDiscordVenue,
-  isMemoryOrganising
+  closingProgress,
+  isDiscordVenue
 } from "./discord.mjs";
 
 /** 残量が少ない（琥珀）の境目（残り %・cockpit/quota.mjs の QUOTA_LOW_PERCENT と同じ。UI は quota.mjs を import しない）。 */
@@ -181,9 +179,7 @@ export function warningsView(list, nowMs) {
  * @param {string | null | undefined} soul  SSE soul の state。
  * @param {string | null | undefined} ears  snapshot の ears。
  * @param {boolean | null | undefined} [compacting]  snapshot の compacting（頭の会話の圧縮の最中か）。
- * @param {{ phase?: string } | null | undefined} [stream]  snapshot の stream（配信の組み直し Domain E: 考えてる の次に
- *   開きかけ「始めてる」・閉じかけ「記録中」を出す。開いている・閉じている・無いときは今のまま。記憶の整理 Domain C: 閉じかけ
- *   の間に③整理役が走っている（stream.organising）なら「記録中」に代えて「整理中」）。
+ * @param {{ phase?: string; closeStage?: string; organising?: boolean } | null | undefined} [stream]  閉場時は引き継ぎ・振り返り・記録・整理の進捗を表示。
  * @returns {{ text: string; className: string }}
  */
 export function statusPillView(soul, ears, compacting, stream) {
@@ -194,7 +190,7 @@ export function statusPillView(soul, ears, compacting, stream) {
   const phase = stream && typeof stream.phase === "string" ? stream.phase : null;
   if (phase === "opening") return { text: "始めてる", className: "status-pill starting" };
   if (phase === "closing") {
-    return { text: isMemoryOrganising(stream) ? MEMORY_ORGANISING_SHORT_TEXT : "記録中", className: "status-pill recording" };
+    return { text: closingProgress(stream)?.short ?? "記録中", className: "status-pill recording" };
   }
   if (ears === "listening") return { text: "聞いてる", className: "status-pill listening" };
   if (ears === "starting") return { text: "起動中", className: "status-pill starting" };
@@ -230,7 +226,7 @@ export function isPreStream(ears, stream) {
  * （押せる）と始められなかった理由、開きかけは押せない「配信を始めています…」、閉じかけ（記憶の最後の保存を待つ間）は
  * 押せない「配信を終えています…」と「記録中…」（記憶の整理 Domain C: ③整理役が走っている間は「記憶を整理しています…」と
  * 「整理中…」）。「準備・設定」はいつも横に出す（描く側）。
- * @param {{ phase?: string; error?: string | null } | null | undefined} stream  snapshot の stream。
+ * @param {{ phase?: string; experience?: string | null; closeStage?: string; organising?: boolean; error?: string | null } | null | undefined} stream  snapshot の stream。
  * @param {string} [requestError]  始めるの要求そのものの失敗（通信の失敗・409 など・サーバの stream.error に残らないもの）。
  * @returns {{ phase: "closed" | "opening" | "open" | "closing"; startText: string; startDisabled: boolean; noteText: string; errorText: string }}
  */
@@ -239,9 +235,8 @@ export function streamStartView(stream, requestError = "") {
   const serverError = stream && typeof stream.error === "string" ? stream.error : "";
   // Discord モード Domain G: Discord の場の開きかけ・閉じかけは「配信を始める」を押せないまま出す（途中の文言は「Discord の VC に
   // 入る」の側・view-logic/discord.mjs の discordJoinView）。配信の場は今まで通り。
-  const discord = isDiscordVenue(/** @type {any} */ (stream));
-  // 記憶の整理 Domain C: 閉じかけの間に③整理役が走っていれば、閉じの文言に代えて「記憶を整理しています…」と「整理中…」。
-  const organising = isMemoryOrganising(/** @type {any} */ (stream));
+  const discord = isDiscordVenue(stream);
+  const progress = closingProgress(stream);
   return {
     phase,
     startText: discord
@@ -249,13 +244,11 @@ export function streamStartView(stream, requestError = "") {
       : phase === "opening"
         ? "配信を始めています…"
         : phase === "closing"
-          ? organising
-            ? MEMORY_ORGANISING_TEXT
-            : "配信を終えています…"
+          ? progress?.text ?? "配信を終えています…"
           : "配信を始める",
     startDisabled: phase !== "closed",
-    noteText: phase === "closing" ? (organising ? "整理中…" : "記録中…") : "",
-    errorText: phase === "closed" ? requestError || serverError : ""
+    noteText: phase === "closing" && stream?.closeStage !== "failed" ? (progress?.short ?? "記録中") + "…" : "",
+    errorText: phase === "closed" ? requestError || serverError : phase === "closing" ? serverError : ""
   };
 }
 

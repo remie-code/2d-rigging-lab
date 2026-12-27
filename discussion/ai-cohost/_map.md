@@ -1,5 +1,7 @@
 # AI Cohost Map
 
+- [チャッピー自身による一日の振り返りと絵日記](memory/reflection-and-photo-diary.md)　12月27日。本人の振り返りから後日写真を見直すところまで[合成資料で確認](implementation/waves/reflection-photo-diary/wave-5-c.md)。
+- [長期的直観の前に](cognition/medium-term-intuition.md#長期的直観の前に)　中期の追加実装を保留。[直観の先行研究と日記の調査](research/intuition-2026-12/_map.md)。
 - [視覚の直感と黙る選択](cognition/visual-intuition-live.md)・[実配信に向けた4 Wave](implementation/orchestration/visual-intuition-live-wave-plan.md)
 
 - 会話本文とチャッピー自身の頼みごと（2026-12-13）　[表情タグ・旧意図タグを廃止する理由と境界](architecture/conversation-requests-only.md)・[2 Wave の計画と進行](implementation/orchestration/conversation-requests-only-wave-plan.md)

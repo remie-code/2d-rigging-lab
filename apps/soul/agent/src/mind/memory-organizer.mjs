@@ -47,6 +47,7 @@ import {
   stageAndListMemoryFiles
 } from "../memory/memory-store.mjs";
 import { formatJstDate, isMemoryBodyPath } from "./memory.mjs";
+import { diaryPhotoSnapshot } from "./diary-reflection.mjs";
 import { isRoleId } from "./model-identity.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -646,7 +647,9 @@ async function runOrganise(o, signal) {
   if (!staged || !staged.ok || !Array.isArray(staged.files)) {
     return rollBackAndSkip("guard-unreadable", ORGANISER_GUARD_FAILED_WARNING);
   }
-  if (!sameBodyContents(bodiesBefore, bodyContentMultiset(staged.files))) {
+  // Photos keep their root-relative path as well as their bytes when bodies move.
+  if (!sameBodyContents(bodiesBefore, bodyContentMultiset(staged.files)) ||
+      !sameBodyContents(diaryPhotoSnapshot(treeBefore.files), diaryPhotoSnapshot(staged.files))) {
     return rollBackAndSkip("guard-bodies-changed", ORGANISER_BODIES_CHANGED_WARNING);
   }
   if (aborted()) return rollBackAndSkip("aborted", ORGANISER_ABORTED_WARNING);
