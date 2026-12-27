@@ -1,4 +1,5 @@
 import { hasWriterMaterials } from "../../mind/memory.mjs";
+import { readDiaryReflection } from "../../mind/diary-reflection.mjs";
 import {
   MEMORY_CHECKPOINT_INTERVAL_MS,
   shouldSkipMemoryCheckpoint,
@@ -7,6 +8,7 @@ import {
 } from "../../mind/venue-memory-recorder.mjs";
 
 /** @typedef {import("./task-resources.mjs").VenueWriterMaterials} WriterMaterials */
+/** @typedef {{ room: import("../../mind/codex-reflection.mjs").ReflectionRoom, onWarning: (line: string) => void }} FinalReflection */
 /** @typedef {import("../../mind/venue-memory-organiser.mjs").MemoryOrganiserRunner} MemoryOrganiserRunner */
 
 /** 体のあるロールで器（runtime-player）につながらず、場を開かなかったときの知らせ（配信の組み直し Domain D・scope §19）。 */
@@ -46,7 +48,7 @@ export const BODY_URL_NOT_SET_MESSAGE =
  * @param {{ record: (entries?: ReadonlyArray<any>, materials?: WriterMaterials, onUnconfirmedExit?: () => void) => Promise<string | void>; whenIdle: () => Promise<void>; isRecording: () => boolean; hasUnconfirmedWriter?: (place: any) => boolean }} deps.memoryRecorder
  * @param {(startedAtMs: number) => void} [deps.renewUsageLog]  頭の文脈の記録のファイルを新しくする（本番は createSessionUsageLog の作り直し）。
  * @param {() => (void | Promise<void>)} deps.openSession  頭のセッションを作り直す（前のセッションを畳んでから作る）。
- * @param {() => (void | Promise<void>)} deps.closeSession  頭のセッションを畳む（冪等）。
+ * @param {(reflection?: import("../../mind/codex-reflection.mjs").VenueReflection) => (void | Promise<void | import("../../mind/codex-reflection.mjs").ReflectionResult>)} deps.closeSession  頭のセッションを畳む（冪等）。
  * @param {() => boolean} deps.hasBody  今のロールに体があるか（roleHooks.current().body）。
  * @param {{ getUrl: () => string | null; connect: () => Promise<void>; close: () => Promise<void> }} deps.channel  器（lazyChannel）。
  * @param {() => boolean} [deps.isStreamOpen]  場が開いているか（20 分ごとの保存の判定・server.streamStatus）。
@@ -112,11 +114,13 @@ export function createStreamVenueHooks(deps) {
           return { ok: false, reason: BODY_CONNECT_FAILED_MESSAGE };
         }
       },
-      async closeSession() {
+      /** @param {import("../../mind/codex-reflection.mjs").VenueReflection} [reflection] */
+      async closeSession(reflection) {
         try {
-          await deps.closeSession();
+          return await deps.closeSession(reflection);
         } catch {
           // best-effort（畳めなかったセッションは使わない）。
+          if (reflection) return { status: "failed", reason: "close" };
         }
       },
       async closeBody() {
@@ -126,24 +130,30 @@ export function createStreamVenueHooks(deps) {
           // best-effort
         }
       },
-      /** @param {ReadonlyArray<any>} transcript @param {WriterMaterials} [materials] @param {() => void} [onUnconfirmedExit] */
-      async saveFinal(transcript, materials, onUnconfirmedExit, strict = false, previous = /** @type {{recording?: string|null}} */ ({})) {
+      /** @param {ReadonlyArray<any>} transcript @param {WriterMaterials} [materials] @param {() => void} [onUnconfirmedExit]
+       * @param {FinalReflection} [completed] */
+      async saveFinal(transcript, materials, onUnconfirmedExit, strict = false, previous = /** @type {{recording?: string|null}} */ ({}), completed) {
         // 記憶の整理 Domain C: 整理するのは、閉じの保存を頼むのと同じ時点のロールの置き場（保存の係の getPlace と同じ）。
         /** @type {any} */
         let place = null;
-        if (deps.organiser) {
+        if (deps.organiser || completed) {
           try {
             place = deps.memoryPlaces.place();
           } catch {
             place = null;
           }
         }
+        const alreadyRecorded = previous.recording === "saved" || previous.recording === "not-needed";
+        if (completed && !alreadyRecorded) {
+          const reflection = await readDiaryReflection(completed.room, place?.roleId, completed.onWarning);
+          if (reflection) materials = { ...(materials ?? { documents: [], replies: [], workdirs: [] }), reflection };
+        }
         // Discord モード Domain K（J の持ち越し 1）: 要否は出来事の行を除いた件数で見る（出来事の行だけなら頼まない）。頼むときの
         // 中身は出来事の行を載せたままの転写。
         const spoken = countSpokenEntries(transcript);
         const entries =
           hasWriterMaterials(materials) || (spoken > 0 && !shouldSkipMemoryCheckpoint(spoken, lastRecordedSeq)) ? transcript : [];
-        const recorded = previous.recording === "saved" || previous.recording === "not-needed"
+        const recorded = alreadyRecorded
           ? Promise.resolve(previous.recording)
           : deps.memoryRecorder.record(entries, materials, onUnconfirmedExit);
         const done = Promise.all([recorded, deps.memoryRecorder.whenIdle()]);
@@ -154,7 +164,15 @@ export function createStreamVenueHooks(deps) {
         // 記憶の整理 Domain C: 閉じの書き出しのあと（新しい文字起こしが無く頼まなかった閉じでも）、時期なら③整理役を走らせて
         // 終わるまで待つ。同じフォルダの git で②と③を同時に走らせない。
         if (deps.organiser) {
-          organising = await deps.organiser.organiseIfDue(place, { ...(strict ? { strict } : {}), writerBusy: () => deps.memoryRecorder.isRecording() || deps.memoryRecorder.hasUnconfirmedWriter?.(place) === true });
+          try {
+            organising = await deps.organiser.organiseIfDue(place, {
+              ...(strict ? { strict } : {}),
+              writerBusy: () => deps.memoryRecorder.isRecording() || deps.memoryRecorder.hasUnconfirmedWriter?.(place) === true
+            });
+          } catch {
+            // Preserve the completed recording so a remote retry runs only the organiser.
+            organising = "failed";
+          }
         }
         return { recording, organising };
       }

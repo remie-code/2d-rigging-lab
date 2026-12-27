@@ -43,6 +43,19 @@ export function isMemoryOrganising(stream) {
   return !!(stream && stream.phase === "closing" && stream.organising === true);
 }
 
+/** @param {{ phase?: string; organising?: boolean; closeStage?: string } | null | undefined} stream */
+export function closingProgress(stream) {
+  if (stream?.phase !== "closing") return null;
+  if (isMemoryOrganising(stream)) return { text: MEMORY_ORGANISING_TEXT, short: MEMORY_ORGANISING_SHORT_TEXT };
+  switch (stream.closeStage) {
+    case "handoff": return { text: "短期記憶を引き継いでいます…", short: "引き継ぎ中" };
+    case "reflection": return { text: "今日の会話を振り返っています…", short: "振り返り中" };
+    case "recording": return { text: "日記を仕上げています…", short: "記録中" };
+    case "failed": return { text: "閉場処理に失敗しました", short: "閉場失敗" };
+    default: return null;
+  }
+}
+
 /** 閉じかけ（Discord の場・記憶の最後の保存を待つ間）の文言（Domain K: 「通話を終える」の途中）。 */
 export const DISCORD_LEAVING_TEXT = "通話を終えています…";
 /**
@@ -114,7 +127,7 @@ export function discordAvailable(discord) {
  * メイン画面・Discord の準備のタブの「Discord の VC に入る」。Discord の入口が無ければ出さない（show: false）。押せるのは場が
  * 閉じているときだけ。Discord の場の開きかけは「VC に入っています…」、閉じかけは「VC から抜けています…」。配信の場の間は
  * 「Discord の VC に入る」のまま押せない（場は同時に 1 つ）。
- * @param {{ phase?: string; experience?: string | null } | null | undefined} stream  snapshot の stream。
+ * @param {{ phase?: string; experience?: string | null; closeStage?: string; organising?: boolean } | null | undefined} stream  snapshot の stream。
  * @param {boolean} available  discordAvailable(snapshot.discord)。
  * @returns {{ show: boolean; text: string; disabled: boolean }}
  */
@@ -125,10 +138,7 @@ export function discordJoinView(stream, available) {
     discord && phase === "opening"
       ? DISCORD_JOINING_TEXT
       : discord && phase === "closing"
-        ? // 記憶の整理 Domain C: 閉じかけの間に③整理役が走っていれば「記憶を整理しています…」。
-          isMemoryOrganising(stream)
-          ? MEMORY_ORGANISING_TEXT
-          : DISCORD_LEAVING_TEXT
+        ? closingProgress(stream)?.text ?? DISCORD_LEAVING_TEXT
         : DISCORD_JOIN_TEXT;
   return { show: !!available, text, disabled: phase !== "closed" };
 }

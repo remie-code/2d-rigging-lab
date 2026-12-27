@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createFireOrchestrator, PROGRESSIVE_CONTINUITY_INSTRUCTION } from "./fire-orchestrator.mjs";
 import { runRecall } from "./recall.mjs";
 import { createRecallDesk } from "./recall-desk.mjs";
+import { prepareVisionInput } from "./vision-input.mjs";
 import { createTranscriptBuffer } from "../ears/transcript-buffer.mjs";
 import { createSpeechStreamer } from "../voice/speech-streamer.mjs";
 import { createFakeStreamPlayer } from "../test-support/fake-stream-player.mjs";
@@ -52,6 +53,35 @@ function makeOrch(ask, extra = {}) {
   });
   return { orch, fakeSpeak, recalls, buffer, states };
 }
+
+test("窓なしで写真を準備中に場が閉じたらモデルに送らない", async (t) => {
+  let open = true;
+  const sent = [];
+  const { orch } = makeOrch(async (content, opts) => {
+    open = false;
+    sent.push(prepareVisionInput(content, opts.visionInput).input);
+    return { replyText: "<silent>" };
+  }, { canRequestRecall: () => open });
+  t.after(() => orch.dispose());
+  const result = await orch.fire({ recallPhotos: [{ id: "photo:" + "b".repeat(64), bytes: Buffer.from("previous") }] });
+  assert.equal(result.reason, "intuition-stale");
+  assert.deepEqual(sent, []);
+});
+
+test("写真を含む送信エラーが入力を引用しても発火結果やログには残さない", async (t) => {
+  const traces = [];
+  const bytes = Buffer.from("previous-private-scene");
+  const { orch, fakeSpeak, buffer } = makeOrch(async input => {
+    throw new Error(JSON.stringify(input));
+  }, { onTrace: (...args) => traces.push(args) });
+  t.after(() => orch.dispose());
+  orch.deferInstruction("過去の秘密", "recall", [{ id: "photo:" + "f".repeat(64), bytes }]);
+  const result = await orch.fire();
+  const observed = JSON.stringify([result, traces, fakeSpeak.spoken, buffer.all()]);
+  assert.match(observed, /日記の写真を含むモデルへの問い合わせに失敗/);
+  assert.doesNotMatch(observed, /過去の秘密|photo:/);
+  assert.ok(!observed.includes(bytes.toString("base64")));
+});
 
 test("一括: <recall> は声にも会話ログにも出さず、返事が終わったあと（idle）に頼みごとを渡す", { timeout: 5000 }, async () => {
   const { orch, fakeSpeak, recalls, buffer } = makeOrch(async () => ({

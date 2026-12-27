@@ -119,7 +119,10 @@ import { createNeutralVenue } from "./venue/neutral-venue.mjs";
 import { createVenueDirectAudio } from "./venue/direct-audio.mjs";
 import { fireAudioDiagnostic } from "./view-logic/fire-audio-log.mjs";
 import { createVenueTaskResources } from "./venue/task-resources.mjs";
+import { createReflectionWorkspace } from "../mind/reflection-workspace.mjs";
 import { createRecallDesk } from "../mind/recall-desk.mjs";
+/** @typedef {import("../mind/recall.mjs").RecallPhotos} RecallPhotos */
+/** @typedef {import("../mind/recall.mjs").RecallResult} RecallResult */
 import { RECALL_JUDGE_TIMEOUT_MS, resolveRecallAvoidQuestions } from "../mind/recall.mjs";
 import { resolveVenueWording } from "../mind/venue-wording.mjs";
 import { venueEventLineText } from "../mind/venue-events.mjs";
@@ -690,6 +693,7 @@ const MAX_PORT_REROLLS = 50;
  *   未注入なら visionTarget:null。
  * @param {(hooks: {onReady: () => void, onReset: () => void, onEvent: (event: object) => void, nowImpl: () => number}) => any} [options.visualExperienceFactory]
  * @param {(event: object) => void} [options.onVisualIntuition]
+ * @param {typeof createReflectionWorkspace} [options.reflectionWorkspaceFactory]
  * @param {Pick<ReturnType<typeof import("../eyes/vision-history.mjs").createVisionHistory>, "setSource" | "stop">} [options.visionHistory]
  * @param {Parameters<typeof createGameDialogueOcrScheduler>[0] & { getTarget: () => string | null }} [options.gameDialogueOcr]
  * @param {(opts?: object) => Promise<{ windows: Array<{ pid: number; processName: string; title: string }> } | { error: { kind: string; message: string } }>} [options.listWindowsImpl]
@@ -708,6 +712,7 @@ const MAX_PORT_REROLLS = 50;
  *   audioDevice:null。
  * @param {(hooks: {
  *   getBuffer: () => any;
+ *   getScreenRecorder: (buffer: any) => import("../mind/reflection-workspace.mjs").AcceptScreens | undefined;
  *   getChatMaterials: (buffer: any) => import("../discord/discord-chat-materials.mjs").ChatMaterial[] | null;
  *   getTaskDocuments: (buffer: any) => Array<{id:string,name:string,kind?:string}> | null;
  *   getLocalTaskResults: (buffer: any) => { text: string; delivered: () => void } | null;
@@ -727,7 +732,7 @@ const MAX_PORT_REROLLS = 50;
  *   initialKilled: boolean;
  * }) => { fire: (fireOptions?: object) => Promise<object>; getState: () => string; dispose: () => void;
  *   interrupt?: (atMs?: number) => Promise<object>; kill?: (atMs?: number) => Promise<object>; revive?: () => void; getKilled?: () => boolean;
- *   deferInstruction?: (text: string, source?: string) => boolean;
+ *   deferInstruction?: (text: string, source?: string, recallPhotos?: RecallPhotos) => boolean;
  *   discardDeferredInstructions?: (source: string) => void }} [options.fireOrchestratorFactory]
  *   発火オーケストレータのファクトリ（S3 Domain A の追加的結線・未注入時は POST /api/fire・/api/vision-fire
  *   が 503）。cockpit が握る getBuffer（= 場の会話の正本・場が閉じていれば null）と broadcast フックを渡し、
@@ -844,7 +849,7 @@ const MAX_PORT_REROLLS = 50;
  *   記憶済みの配信 source（`{ source }`）を返す。state snapshot の `chat.source`（入力欄の既定復元用・
  *   Connect 前/切断後も残る）に載せる。未注入なら chat.source:null。この値（前回の起動から残っている値）だけでは
  *   「配信を始める」はつながない（つなぐのはこの起動で入れた・Connect した source だけ・startChatForStream）。
- * @param {() => (Promise<void> | void)} [options.onMemoryRecord]
+ * @param {() => (Promise<void | string> | void)} [options.onMemoryRecord]
  *   手動「今日を記録」フック（POST /api/memory-record が呼ぶ）。**cockpit-server は記憶の書き出し/保存を
  *   知らない**（実体は cockpit.mjs の保存の係・ライブ転写取得含め呼び出し側の責務）。フックの
  *   throw は 500 にせず握って続行する（記録失敗で操作を止めない・failure-tolerant）。未注入なら
@@ -859,9 +864,9 @@ const MAX_PORT_REROLLS = 50;
  *   renewRecords?: () => (void | Promise<void>);
  *   openSession?: () => ({ ok: boolean; reason?: string } | void | Promise<{ ok: boolean; reason?: string } | void>);
  *   connectBody?: () => ({ ok: boolean; reason?: string } | void | Promise<{ ok: boolean; reason?: string } | void>);
- *   closeSession?: () => (void | Promise<void>);
+ *   closeSession?: (reflection?: import("../mind/codex-reflection.mjs").VenueReflection) => (void | Promise<void | import("../mind/codex-reflection.mjs").ReflectionResult>);
  *   closeBody?: () => (void | Promise<void>);
- *   saveFinal?: (transcript: ReadonlyArray<any>, materials?: import("./venue/task-resources.mjs").VenueWriterMaterials, onUnconfirmedExit?: () => void, strict?: boolean, previous?: {recording?: string|null; organising?: string|null}) => (void | {recording?: string|null; organising?: string|null} | Promise<void | {recording?: string|null; organising?: string|null}>);
+ *   saveFinal?: (transcript: ReadonlyArray<any>, materials?: import("./venue/task-resources.mjs").VenueWriterMaterials, onUnconfirmedExit?: () => void, strict?: boolean, previous?: {recording?: string|null; organising?: string|null}, completed?: import("./venue/role-hooks.mjs").FinalReflection) => (void | {recording?: string|null; organising?: string|null} | Promise<void | {recording?: string|null; organising?: string|null}>);
  * }} [options.streamHooks]
  *   場（配信を始める / 終える）の cockpit.mjs 側の口（配信の組み直し Domain D・stream-restructure.md §3）。
  *   **cockpit-server は記録・頭のセッション・器・記憶の中身を知らない**（実体は cockpit.mjs の createStreamVenueHooks）。
@@ -881,7 +886,7 @@ const MAX_PORT_REROLLS = 50;
  *   identity?: () => any;
  *   hooks?: object;
  *   voice?: { prepare?: (engine: "aivis" | "elevenlabs") => any; startResources?: () => void };
- *   recall?: { run: (job: import("../mind/recall-desk.mjs").RecallJob) => Promise<{ found: boolean; summary: string }>; prepare?: (job: import("../mind/recall-desk.mjs").RecallJob) => () => Promise<{ found: boolean; summary: string }> } | null;
+ *   recall?: { run: (job: import("../mind/recall-desk.mjs").RecallJob) => Promise<RecallResult>; prepare?: (job: import("../mind/recall-desk.mjs").RecallJob) => () => Promise<RecallResult> } | null;
  * }> | (() => ReadonlyArray<any>)} [options.roles]
  *   場に入るロールの一覧（Discord モード Domain B・discord-mode.md §5）。要素は「ロールごとの束」: identity（名前・whisper の
  *   手がかり・呼びかけの照合・判定に渡す名前・soul の行の id と名前）、hooks（場の口 6 つ = streamHooks と同じ形）、voice
@@ -1053,7 +1058,7 @@ const MAX_PORT_REROLLS = 50;
  * @param {(record: object) => void} [options.onReplyLatency]  1 返事の遅延レコード（数字ときっかけの種類だけ・本文なし）。
  *   cockpit.mjs が標準出力に 1 行書く。
  * @param {number} [options.warningEventTtlMs=WARNING_EVENT_TTL_MS]  一回きりの警告が消えるまで（テスト注入用）。
- * @param {(job: import("../mind/recall-desk.mjs").RecallJob) => Promise<{ found: boolean; summary: string }>} [options.recallRunner]
+ * @param {(job: import("../mind/recall-desk.mjs").RecallJob) => Promise<RecallResult>} [options.recallRunner]
  * @param {(job: {resources: import("./venue/task-resources.mjs").VenueTaskAccess; request: string}) => Promise<string|undefined>} [options.localTaskRunner]
  *   ④思い出し役を 1 回走らせる口（記憶の作り直し Wave 3・cockpit.mjs が recall.mjs の runRecall を Codex の頭で渡す）。
  *   未注入なら思い出しの係を作らない（①の目印は捨てる）。
@@ -1530,9 +1535,9 @@ export function createCockpitServer(options = {}) {
   /**
    * 場を畳む口（closeSession / closeBody / saveFinal）をロールごとに全部呼ぶ（1 つが失敗しても残りを呼ぶ）。口を引くこと自体が
    * 投げたら、残りを呼んでから最初の例外を投げ直す（想定外の例外・ロールが 1 つなら従来の runStreamHook と同じ）。
-   * @param {string} name @param {...any} args
+   * @param {string} name @param {(hook: Function, role: any) => any} [invoke]
    */
-  async function runRoleHooksAll(name, ...args) {
+  async function runRoleHooksAll(name, invoke = hook => hook()) {
     /** @type {{ error: unknown } | null} */
     let thrown = null;
     for (const role of venueRoleList()) {
@@ -1548,7 +1553,7 @@ export function createCockpitServer(options = {}) {
       }
       if (typeof hook !== "function") continue;
       try {
-        await hook(...args);
+        await invoke(hook, role);
       } catch (error) {
         if (remoteVenue && !thrown) thrown = { error };
         // 畳む口の失敗は握る（従来の runStreamHook と同じ）。
@@ -1722,6 +1727,11 @@ export function createCockpitServer(options = {}) {
   let makeRecallDesk = null;
   /** @type {ReturnType<typeof createVenueTaskResources> | null} */
   let venueTaskResources = null;
+  /** @type {ReturnType<typeof createReflectionWorkspace> | null} */
+  let reflectionWorkspace = null;
+  /** @type {import("./venue/role-hooks.mjs").FinalReflection | undefined} */
+  let completedReflection;
+  let reflectionAttempted = false;
   /** @type {object[]} */
   const localTaskResults = [];
   let localResultFirePending = false;
@@ -1861,6 +1871,7 @@ export function createCockpitServer(options = {}) {
       // 配信の場・閉じている間は null。Domain I: "outside"（どの VC にもいない・場は開いたまま）と vcName（今いる VC の名前）。
       stream: {
         phase: venueLifecycle.phase,
+        ...(venueLifecycle.closeStage ? { closeStage: venueLifecycle.closeStage } : {}),
         error: venueLifecycle.error,
         openedAtMs: venueLifecycle.openedAtMs,
         experience: venueExperienceKind(),
@@ -3105,8 +3116,23 @@ export function createCockpitServer(options = {}) {
   async function releaseVenueTasks() {
     const resources = venueTaskResources;
     venueTaskResources = null;
-    const result = await resources?.release();
-    if (result?.retained) throw new Error(`場の作業領域を保持しました（プロセスの終了を確認できません）: ${result.retained}`);
+    try {
+      const result = await resources?.release();
+      if (result?.retained) throw new Error(`場の作業領域を保持しました（プロセスの終了を確認できません）: ${result.retained}`);
+    } finally {
+      await releaseReflectionWorkspace();
+    }
+  }
+
+  async function releaseReflectionWorkspace() {
+    const room = reflectionWorkspace;
+    reflectionWorkspace = null;
+    completedReflection = undefined;
+    try {
+      await room?.dispose();
+    } catch {
+      throw new Error("振り返り用の一時ファイルを削除できませんでした");
+    }
   }
 
   /** 思い出しの係を作り直す（積み残しを捨てる・reset が無いので作り直す）。 */
@@ -3123,7 +3149,7 @@ export function createCockpitServer(options = {}) {
    * あとで最初の例外を投げ直す（呼び出し側の catch が「想定外のエラー」として扱う・配信の組み直し 仕上げ）。
    * Discord モード Domain B: chat = 体験の「開いたあとの片付け」（配信は YouTube）、ears = 目と入口（場の正本を手放し・耳の束を
    * 畳み・体験の入口を閉じる）。頭のセッションと器はロールごとの束の口。
-   * @param {{ chat: boolean; ears: boolean; session: boolean }} what
+   * @param {{ chat: boolean; ears: boolean; session: boolean; closeSession?: (hook: Function, role: any) => any }} what
    */
   async function foldStream(what) {
     const experience = venueExperience ?? streamExperience;
@@ -3155,7 +3181,7 @@ export function createCockpitServer(options = {}) {
       await step(() => stopVenueEyes());
       await step(() => closeVenueEntrance(experience));
     }
-    if (what.session) await step(() => runRoleHooksAll("closeSession"));
+    if (what.session) await step(() => runRoleHooksAll("closeSession", what.closeSession));
     await step(() => runRoleHooksAll("closeBody"));
     if (failure) throw failure.error;
   }
@@ -3290,12 +3316,56 @@ export function createCockpitServer(options = {}) {
     return { ok: true, experience, request };
   }
 
+  // Only the lead conversation has a room. Device retries must never start a second reflection.
+  /** @param {Function} hook @param {any} role @param {() => ReadonlyArray<any>} readTranscript */
+  async function closeConversation(hook, role, readTranscript) {
+    const workspace = reflectionWorkspace;
+    if (!workspace || role !== leadRole()) return hook();
+    if (reflectionAttempted) return;
+    reflectionAttempted = true;
+    /** @type {import("../mind/codex-reflection.mjs").ReflectionRoom | undefined} */
+    let room;
+    const prepareRoom = async () => room ??= await workspace.prepare(readTranscript());
+    try {
+      const result = await hook({ prepareRoom, onStage: venueLifecycle.setCloseStage });
+      if (result?.status === "completed" && room) {
+        completedReflection = {
+          room,
+          onWarning: () => venueLifecycle.warnOnClose("selection")
+        };
+      } else if (result?.status === "failed" || result?.status === "completed") {
+        venueLifecycle.warnOnClose("reflection");
+      } else if (!result && !room) {
+        // Older hooks only close the session. Drain late screen receipts without accepting any output.
+        await prepareRoom();
+      }
+    } catch {
+      venueLifecycle.warnOnClose("reflection");
+    }
+  }
+
+  /** @param {any} role @param {Function} hook @param {ReadonlyArray<any>} transcript
+   * @param {{recording?: string|null; organising?: string|null}} [previous] */
+  function saveRoleRecording(role, hook, transcript, previous) {
+    const resources = venueTaskResources;
+    return hook(transcript, resources?.writerMaterials(), resources?.retainOnUnconfirmedExit,
+      Boolean(remoteVenue), previous, role === leadRole() ? completedReflection : undefined);
+  }
+
   // Both closing workflows use the same device, task and transcript operations.
   const venueClosingOperations = {
     copyTranscript: () => venueTranscript?.all() ?? [],
     currentRecallDesk: () => recallDesk,
     drainVenueTasks,
-    foldVenue: () => foldStream({ chat: true, ears: true, session: true }),
+    /** @param {ReadonlyArray<any>} transcript */
+    async foldVenue(transcript) {
+      // Stopping speech can append its audible prefix before the venue releases this buffer.
+      const closingBuffer = venueTranscript;
+      await foldStream({
+        chat: true, ears: true, session: true,
+        closeSession: (hook, role) => closeConversation(hook, role, () => closingBuffer?.all() ?? transcript)
+      });
+    },
     parkRecallDesk,
     releaseVenueTasks,
     stopAcceptingTasks: () => venueTaskResources?.stopAccepting()
@@ -3334,6 +3404,22 @@ export function createCockpitServer(options = {}) {
     normalizeEntranceResult,
     nowImpl,
     onOpened() {
+      reflectionAttempted = false;
+      // One conversation session belongs to the lead role, including a Discord venue override.
+      try {
+        const roleId = currentRoleIdentity()?.id;
+        if (isRoleId(roleId) && brainStatusImpl?.()?.brain === "codex-63-astra") {
+          reflectionWorkspace = (options.reflectionWorkspaceFactory ?? createReflectionWorkspace)({
+            roleId, nowImpl, onPhotoFailure() {
+              venueLifecycle.warnOnClose("photo");
+              broadcast("diagnostic", { type: "reflectionPhotoFailed" });
+            }
+          });
+        }
+      } catch {
+        venueLifecycle.warnOnClose("workspace");
+        broadcast("diagnostic", { type: "reflectionWorkspaceFailed" });
+      }
       syncVisualSources();
       openNeutral();
     },
@@ -3377,8 +3463,19 @@ export function createCockpitServer(options = {}) {
     },
     runRoleHooks,
     saveRecording(transcript) {
-      const resources = venueTaskResources;
-      return runRoleHooksAll("saveFinal", transcript, resources?.writerMaterials(), resources?.retainOnUnconfirmedExit);
+      return runRoleHooksAll("saveFinal", async (hook, role) => {
+        try {
+          const result = await saveRoleRecording(role, hook, transcript);
+          if (result?.recording && !["saved", "not-needed"].includes(result.recording)) {
+            venueLifecycle.warnOnClose("recording");
+          }
+          if (result?.organising && !["organised", "not-due"].includes(result.organising)) {
+            venueLifecycle.warnOnClose("organising");
+          }
+        } catch {
+          venueLifecycle.warnOnClose("memory");
+        }
+      });
     },
     serverClosed: () => closed,
     snapshot,
@@ -3856,8 +3953,7 @@ export function createCockpitServer(options = {}) {
     errMessage,
     remoteVenue,
     saveRecording(role, transcript, previous) {
-      const resources = venueTaskResources;
-      return role.hooks?.saveFinal?.(transcript, resources?.writerMaterials(), resources?.retainOnUnconfirmedExit, true, previous);
+      if (role.hooks?.saveFinal) return saveRoleRecording(role, role.hooks.saveFinal, transcript, previous);
     },
     venueLifecycle,
     venueRoleList
@@ -4717,6 +4813,8 @@ export function createCockpitServer(options = {}) {
   if (typeof options.fireOrchestratorFactory === "function") {
     fireOrchestrator = options.fireOrchestratorFactory({
       getBuffer: () => venueTranscript,
+      getScreenRecorder: (buffer) => venueLifecycle.phase === "open" && buffer === venueTranscript
+        ? reflectionWorkspace?.accept : undefined,
       canRequestRecall: (buffer) => venueLifecycle.phase === "open" && buffer === venueTranscript,
       getDirectAudioInput,
       ...(windowAudio ? { getWindowAudioInput } : {}),
@@ -5049,6 +5147,7 @@ export function createCockpitServer(options = {}) {
     // 配信の組み直し Domain D: 思い出しの係も「配信を始める」のたびに作り直す（recall-desk は reset を持たない）。
     makeRecallDesk = () => {
       const resources = venueTaskResources;
+      const ownsVenue = () => !closed && venueLifecycle.phase === "open" && resources != null && resources === venueTaskResources;
       return createRecallDesk({
         // Discord モード Domain B: ④は先頭のロールの束の口で走らせる（そのロールの記憶の置き場を読む）。
         runRecall: (job) => prepareLeadRecall(job)(),
@@ -5067,9 +5166,12 @@ export function createCockpitServer(options = {}) {
         getName: () => currentSoulName(),
         nowImpl,
         // 避けない・見つからなかった・④の失敗（見つからなかったと同じ扱い）: 括った指示で①を発火させる（結果は selfFire kind:"recall" でフィードへ）。
-        fire: (fireOptions) => requestSelfFire("recall", fireOptions),
+        fire: (fireOptions) => ownsVenue() ? requestSelfFire("recall", fireOptions)
+          : Promise.resolve({ fired: false, reason: "stream-not-open" }),
         // 避けた・発火できなかった・自発 OFF: 次の ask の先頭に 1 回だけ黙って前置きする。
-        defer: (text) => {
+        defer: (text, recallPhotos) => {
+          if (!ownsVenue()) return false;
+          if (recallPhotos?.length) return fireOrchestrator?.deferInstruction?.(text, "recall", recallPhotos) ?? false;
           return fireOrchestrator?.deferInstruction?.(text, "recall") ?? false;
         },
         onEvent: (event) => {
@@ -5119,7 +5221,7 @@ export function createCockpitServer(options = {}) {
    * 失敗で常駐を殺さない）。結果（fired/reason）が判明してから broadcast する（同期 throw も非同期
    * rejection もどちらも "fired:false" として扱う）。
    * @param {string | undefined} kind
-   * @param {{ vision?: boolean | "preferred"; instruction?: string; cause?: object }} fireOptions  vision:false（と省略）は画面を撮らない通常発火
+   * @param {{ vision?: boolean | "preferred"; instruction?: string; cause?: object; recallPhotos?: RecallPhotos }} fireOptions  vision:false（と省略）は画面を撮らない通常発火
    *   （思い出しの係）。speak-now は相槌も含めて画面を見る "preferred"（相槌は 2026-10-17 改め）。instruction はその 1 回だけ
    *   先頭に付ける内部指示（相槌・コメント反応・思い出し）。cause はきっかけ（orchestrator が受理・遅延に載せる）。
    * @param {object} [extra]  selfFire SSE に足す付随情報（コメント反応の commentIds = どのコメントで発火したか）。
@@ -5168,11 +5270,11 @@ export function createCockpitServer(options = {}) {
           return result;
         })
         .catch((error) => {
-          broadcast("selfFire", { kind, fired: false, reason: "error", message: errMessage(error), ...extra });
+          broadcast("selfFire", { kind, fired: false, reason: "error", message: fireOptions?.recallPhotos?.length ? "日記の写真の取り次ぎに失敗" : errMessage(error), ...extra });
           return { fired: false, reason: "error" };
         });
     } catch (error) {
-      broadcast("selfFire", { kind, fired: false, reason: "error", message: errMessage(error), ...extra });
+      broadcast("selfFire", { kind, fired: false, reason: "error", message: fireOptions?.recallPhotos?.length ? "日記の写真の取り次ぎに失敗" : errMessage(error), ...extra });
       return Promise.resolve({ fired: false, reason: "error" });
     }
   }
@@ -5466,6 +5568,9 @@ export function createCockpitServer(options = {}) {
     /** 状態とログへ通知する。リセットの失敗は操作した画面が POST の結果から通知する。 */
     broadcastShortTermMemory(event) {
       if (closed) return;
+      if (event.phase === "final" && event.kind === "failed") {
+        venueLifecycle.warnOnClose("handoff");
+      }
       if (event.phase !== "reset" || event.kind !== "failed") broadcast("diagnostic", event);
       broadcastState();
     },
@@ -5624,8 +5729,12 @@ export function createCockpitServer(options = {}) {
       earsState = "stopped";
       startedAtMs = null;
       try {
-        await drainVenueTasks(desk);
-        await releaseVenueTasks();
+        try {
+          await drainVenueTasks(desk);
+          await releaseVenueTasks();
+        } finally {
+          await releaseReflectionWorkspace();
+        }
       } catch (error) {
         venueLifecycle.setError(errMessage(error));
       }

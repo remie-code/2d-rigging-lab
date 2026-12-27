@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,6 +8,7 @@ import { createTranscriptBuffer } from "../../ears/transcript-buffer.mjs";
 import { createShortTermMemoryStore } from "../../memory/short-term-memory-store.mjs";
 import { createSessionMemory } from "../../mind/codex-session-memory.mjs";
 import { createFireOrchestrator } from "../../mind/fire-orchestrator.mjs";
+import { createReflectionWorkspace } from "../../mind/reflection-workspace.mjs";
 import { normalizeRole, roleIdentity } from "../../roles/role-store.mjs";
 import { createFakeStreamPlayer } from "../../test-support/fake-stream-player.mjs";
 import { createFakeVoiceEngine } from "../../test-support/fake-voice-engine.mjs";
@@ -82,8 +83,9 @@ async function startMemory(f, role, ephemeral = false) {
 }
 
 // 開閉と日記の呼び出し順は本物の Cockpit で確認する。マイク、発話、Discord、日記の書き手は起動しない。
-function cockpit(t, f, { remote = false, delayClose, fail = false } = {}) {
+function cockpit(t, f, { remote = false, delayClose, fail = false, spokenPrefix } = {}) {
   const events = [];
+  const rooms = [];
   const finished = Promise.withResolvers();
   const saving = Promise.withResolvers();
   let transcript, session, server;
@@ -112,6 +114,18 @@ function cockpit(t, f, { remote = false, delayClose, fail = false } = {}) {
   const id = randomUUID();
   server = createCockpitServer({
     port: 0, roles: [{ id: () => role().id, identity: () => roleIdentity(role()), hooks: venue.hooks }],
+    brainStatus: () => ({ brain: role().brain }),
+    reflectionWorkspaceFactory(options) {
+      const workspace = createReflectionWorkspace(options);
+      return {
+        ...workspace,
+        async prepare(transcript) {
+          const room = await workspace.prepare(transcript);
+          rooms.push({ ...room, text: readFileSync(join(room.root, "conversation.jsonl"), "utf8") });
+          return room;
+        }
+      };
+    },
     resolveDiscordVenueRole: () => visitor,
     ...(remote ? { remoteVenue: { id, finish: async outcome => finished.resolve(outcome) } } : {}),
     pipelineFactory: options => {
@@ -122,7 +136,12 @@ function cockpit(t, f, { remote = false, delayClose, fail = false } = {}) {
       };
     },
     fireOrchestratorFactory: () => ({
-      getState: () => "speaking", kill: async () => { events.push("voice-stop"); }, revive() {}, dispose() {},
+      getState: () => "speaking",
+      async kill() {
+        events.push("voice-stop");
+        if (spokenPrefix) transcript.append({ speaker: "soul", startMs: 0, endMs: 0, text: spokenPrefix });
+      },
+      revive() {}, dispose() {},
       getKilled: () => false, interrupt: async () => ({ interrupted: false })
     }),
     experiences: { discord: {
@@ -140,7 +159,7 @@ function cockpit(t, f, { remote = false, delayClose, fail = false } = {}) {
   });
   t.after(() => server.close());
   return {
-    server, events, saving: saving.promise, finished: finished.promise, id,
+    server, events, rooms, saving: saving.promise, finished: finished.promise, id,
     get session() { return session; },
     say(text) {
       transcript.append({ startMs: 0, endMs: 1000, text });
@@ -156,7 +175,7 @@ function cockpit(t, f, { remote = false, delayClose, fail = false } = {}) {
 test("配信の正常終了は発話・収録を止めて最終保存を待つ。再起動後の同じロールで Discord に引き継ぐ", async t => {
   const f = fixture(t);
   const wait = Promise.withResolvers();
-  const first = cockpit(t, f, { delayClose: wait.promise });
+  const first = cockpit(t, f, { delayClose: wait.promise, spokenPrefix: "楽しみだね" });
   assert.equal((await first.server.startStream({ device: "fixture" })).ok, true);
   first.say("明日は海に行く");
   const done = first.shutdown("EOF");
@@ -166,6 +185,7 @@ test("配信の正常終了は発話・収録を止めて最終保存を待つ�
   assert.deepEqual(first.server.getTranscript(), []);
   wait.resolve();
   await done;
+  assert.deepEqual(first.rooms[0].text.trim().split("\n").map(row => JSON.parse(row).text), ["明日は海に行く", "楽しみだね"]);
   assert.deepEqual(first.events.slice(3), ["saved-or-failed", ["diary", "fable", ["明日は海に行く"]], "dispose", "exit"]);
   const next = cockpit(t, f);
   assert.equal((await next.server.startStream({ experience: "discord" })).ok, true);
@@ -177,7 +197,7 @@ test("配信の正常終了は発話・収録を止めて最終保存を待つ�
 
 test("リモート Discord の VC 一時退出は場を保ち、閉場時に一時指定のロールだけへ保存する", { timeout: 5000 }, async t => {
   const f = fixture(t);
-  const h = cockpit(t, f, { remote: true });
+  const h = cockpit(t, f, { remote: true, spokenPrefix: "また明日" });
   const url = await h.server.listen();
   const post = path => fetch(url + path, { method: "POST", headers: { "x-soul-venue-id": h.id } });
   assert.equal((await h.server.startStream({ experience: "discord", discordVenue: target })).ok, true);
@@ -185,9 +205,13 @@ test("リモート Discord の VC 一時退出は場を保ち、閉場時に一�
   assert.equal((await post("/api/remote-venue/leave")).status, 200);
   assert.equal(h.server.streamStatus().phase, "open");
   assert.deepEqual(h.events, []);
+  assert.deepEqual(h.rooms, []);
   assert.equal(f.store().read(visitor.id).record, null);
   assert.equal((await post("/api/remote-venue/close")).status, 202);
   assert.equal((await h.finished).recording, "saved");
+  assert.deepEqual(h.rooms.map(room => room.roleId), [visitor.id]);
+  assert.deepEqual(h.rooms[0].text.trim().split("\n").map(row => JSON.parse(row).text), ["架空の通話の約束", "また明日"]);
+  assert.equal(existsSync(h.rooms[0].root), false);
   assert.deepEqual(h.events, ["voice-stop", "discord-stop", "saving", "saved-or-failed", ["diary", "nova", ["架空の通話の約束"]]]);
   assert.equal(f.store().read(local.id).record, null);
   assert.match(f.store().read(visitor.id).record.payload, /架空の通話の約束/);

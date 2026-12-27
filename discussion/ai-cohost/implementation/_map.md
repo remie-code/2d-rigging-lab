@@ -1,5 +1,7 @@
 # AI Cohost Implementation Map
 
+- [振り返りと絵日記](orchestration/reflection-photo-diary-wave-plan.md)　本人が選ぶ写真と言葉を後日の会話まで届ける。
+
 - [視覚の直感と黙る選択の実装](orchestration/visual-intuition-live-wave-plan.md)　録画実験から配信・Discordへ。4 Waveの進捗。
 
 - [経験による慣れの実験](orchestration/visual-habituation-wave-plan.md)　2秒の経験、類似映像、しきい値4条件での減衰比較。

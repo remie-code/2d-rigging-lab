@@ -101,7 +101,7 @@ export function resolveWriterBrainDef(currentBrain, brains = BRAINS) {
  *
  * @param {object} deps
  * @param {() => ReadonlyArray<any>} deps.getLiveEntries  材料の省略時に使うライブの転写（cockpit-server の getTranscript）。
- * @param {(entries: ReadonlyArray<any>, place: any, wording: any, materials?: WriterMaterials, onUnconfirmedExit?: () => void, writerBrain?: string) => Promise<{ written: boolean; commit?: any; needsReview?: boolean }>} deps.writeImpl
+ * @param {(entries: ReadonlyArray<any>, place: any, wording: any, materials?: WriterMaterials, onUnconfirmedExit?: () => void, writerBrain?: string) => Promise<{ written: boolean; commit?: any; needsReview?: boolean; garbled?: boolean }>} deps.writeImpl
  *   1 回の保存（本番は②書き出し役 writeStreamRecord + コミット）。place は頼んだ時点の getPlace() の値、wording は頼んだ時点の
  *   getWording() の値。
  * @param {() => string} [deps.getWriterBrain] 保存を頼んだ時点の有効モデル。
@@ -118,7 +118,7 @@ export function resolveWriterBrainDef(currentBrain, brains = BRAINS) {
  * @param {(recording: boolean) => void} [deps.onRecordingChange]  走り始めと全部終わったとき（操縦席の「記録中」）。
  * @param {() => number} [deps.nowImpl=Date.now]
  * @returns {{
- *   record: (entriesOverride?: ReadonlyArray<any>, materials?: WriterMaterials, onUnconfirmedExit?: () => void) => Promise<void>;
+ *   record: (entriesOverride?: ReadonlyArray<any>, materials?: WriterMaterials, onUnconfirmedExit?: () => void) => Promise<string>;
  *   isRecording: () => boolean;
  *   whenIdle: () => Promise<void>;
  *   hasUnconfirmedWriter: (place: any) => boolean;
@@ -236,7 +236,11 @@ export function createMemoryRecorder(deps) {
           last.entries = entries;
           last.wording = wording;
         }
-        if (materials) last.materials = materials;
+        if (materials) {
+          last.materials = last.materials?.reflection && !materials.reflection
+            ? { ...materials, reflection: last.materials.reflection }
+            : materials;
+        }
         if (onUnconfirmedExit) last.onUnconfirmedExit = onUnconfirmedExit;
         return last.promise;
       }

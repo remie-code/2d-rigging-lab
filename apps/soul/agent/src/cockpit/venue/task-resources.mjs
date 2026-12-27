@@ -7,7 +7,7 @@ import { createTaskSessionScope } from "../../mind/task-session.mjs";
 
 /** @typedef {{ id: string; name: string; path: string; kind?: "pdf" | "image" }} VenueMaterial */
 /** @typedef {{ kind: string; request: string; reply: string; workdir?: string }} VenueTaskReply */
-/** @typedef {{ documents: ReadonlyArray<VenueMaterial>; replies: ReadonlyArray<VenueTaskReply>; workdirs: ReadonlyArray<string> }} VenueWriterMaterials */
+/** @typedef {{ documents: ReadonlyArray<VenueMaterial>; replies: ReadonlyArray<VenueTaskReply>; workdirs: ReadonlyArray<string>; reflection?: import("../../mind/diary-reflection.mjs").DiaryReflection }} VenueWriterMaterials */
 
 /** The only deletion target is the directory this venue creates. */
 export function createVenueTaskResources() {

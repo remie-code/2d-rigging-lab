@@ -6667,6 +6667,77 @@ async function startRecallServer(over = {}) {
 const recallStep = (/** @type {string} */ phase) => (/** @type {any} */ e) =>
   e.event === "selfFire" && e.data.kind === "recall-step" && e.data.phase === phase;
 
+for (const mode of ["immediate", "avoided", "off", "killed", "new-venue"]) {
+  test("cockpit recall photos are private to one conversation turn: " + mode, { timeout: 6000 }, async () => {
+    const photos = ["a", "b"].map(key => ({ id: "photo:" + key.repeat(64), bytes: Buffer.from("past-scene-" + key) }));
+    const inputs = [], judges = [], trace = [], spoken = [];
+    let identity = MODEL_IDENTITIES.chappy;
+    const ready = Promise.withResolvers();
+    const h = await startRecallServer({
+      recallRunner: async () => ({ found: true, summary: "前の勝負の秘密", recallPhotos: photos }),
+      recallJudge: async query => { judges.push(query); return avoidAnswer(mode === "avoided" ? 0.95 : 0.1); },
+      options: {
+        currentRoleIdentity: () => identity,
+        selfFireInitialEnabled: mode !== "off" && mode !== "new-venue",
+        fireOrchestratorFactory(callbacks) {
+          const orch = createFireOrchestrator({
+            ...callbacks, nowImpl: () => 1000, body: false,
+            session: { async ask(input) { inputs.push(input); return { replyText: "<silent>" }; } },
+            onTrace: (...args) => trace.push(args),
+            speakImpl: async text => { spoken.push(text); return { timeline: [] }; }
+          });
+          ready.resolve({ hooks: callbacks, orch });
+          return orch;
+        }
+      }
+    });
+    try {
+      const { hooks, orch } = await ready.promise;
+      const say = () => hooks.getBuffer().append({ startMs: 100, endMs: 900, text: "前の勝負は？" });
+      say();
+      if (mode === "killed") await postJson(h.url + "/api/kill", { killed: true });
+      hooks.onRecallRequest({ request: "前の勝負", fireId: 3 });
+      await h.sse.waitFor(recallStep(mode === "avoided" ? "avoided" : mode === "killed" ? "deferred" : "found"));
+      if (mode !== "immediate") {
+        assert.deepEqual(inputs, []);
+        if (mode === "killed") await postJson(h.url + "/api/kill", { killed: false });
+        if (mode === "new-venue") {
+          await h.server.endStream();
+          identity = MODEL_IDENTITIES.cody;
+          await openStreamForFire(h.url);
+          say();
+        }
+        await orch.fire();
+      }
+      assert.equal(inputs.length, 1);
+      if (mode === "new-venue") {
+        assert.equal(typeof inputs[0], "string");
+        assert.doesNotMatch(inputs[0], /前の勝負の秘密/);
+      } else {
+        assert.match(inputs[0][0].text, /前の勝負の秘密/);
+        assert.deepEqual(inputs[0].filter(block => block.type === "image").map(block => block.source.data),
+          photos.map(photo => photo.bytes.toString("base64")));
+        assert.doesNotMatch(JSON.stringify(inputs), /photo:/);
+      }
+      say();
+      await orch.fire();
+      assert.equal(typeof inputs[1], "string");
+      assert.doesNotMatch(inputs[1], /前の勝負の秘密/);
+      assert.deepEqual(spoken, []);
+      const observed = JSON.stringify([h.sse.events, h.terminal, hooks.getBuffer().all(), trace, judges]);
+      for (const { bytes } of photos) {
+        assert.ok(!observed.includes(bytes.toString("base64")));
+        assert.ok(!observed.includes(JSON.stringify(bytes)));
+      }
+      assert.doesNotMatch(observed, /photo:|recallPhotos/);
+      assert.doesNotMatch(JSON.stringify(h.sse.events), /前の勝負の秘密/);
+    } finally {
+      h.sse.close();
+      await h.server.close();
+    }
+  });
+}
+
 test("cockpit 思い出し: 目印 → ④ → 判定（避けない）→ 括った指示で発火・ログの行（思い出し中 / 思い出した）・ターミナルに頼みごとを渡さない", async () => {
   const h = await startRecallServer();
   try {

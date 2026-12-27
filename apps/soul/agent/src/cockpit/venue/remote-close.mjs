@@ -20,7 +20,21 @@ export function createRemoteVenueClose({
     if (remoteCloseRunning || remoteFinishing) return;
     remoteCloseRunning = true;
     remoteCloseError = null;
+    // finish() can itself ask Cockpit to shut down. Only track the work before that callback.
+    await venueLifecycle.trackTransition(runSteps());
+    if (remoteFinishing) {
+      const warnings = venueLifecycle.closeWarnings;
+      await remoteVenue.finish({
+        recording: remoteClose?.recording ?? "not-needed",
+        organising: remoteClose?.organising ?? "not-needed",
+        ...(warnings.length ? { warnings } : {})
+      });
+    }
+  }
+
+  async function runSteps() {
     try {
+      if (remoteClose) venueLifecycle.setCloseStage("recording");
       if (venueLifecycle.phase === "open") {
         const transcript = copyTranscript();
         const desk = currentRecallDesk();
@@ -32,11 +46,19 @@ export function createRemoteVenueClose({
         });
         remoteClose = state;
         state.steps.push(
-          ["退出", foldVenue],
-          ["進行中の小タスク", () => drainVenueTasks(desk)],
+          ["退出", () => foldVenue(transcript)],
+          ["進行中の小タスク", () => {
+            venueLifecycle.setCloseStage("recording");
+            return drainVenueTasks(desk);
+          }],
           ["記憶の保存・整理", async () => {
             for (const role of venueRoleList()) {
-              const result = await saveRecording(role, transcript, { recording: state.recording, organising: state.organising });
+              let result;
+              try {
+                result = await saveRecording(role, transcript, { recording: state.recording, organising: state.organising });
+              } catch {
+                throw new Error("記憶の保存・整理を完了できませんでした。");
+              }
               state.recording = result?.recording ?? null;
               state.organising = result?.organising ?? null;
               if (state.recording === "needs-review" || state.organising === "needs-review") state.blocked = true;
@@ -73,14 +95,9 @@ export function createRemoteVenueClose({
       remoteFinishing = true;
     } catch (error) {
       remoteCloseError = errMessage(error);
+      venueLifecycle.setCloseStage("failed");
     } finally {
       remoteCloseRunning = false;
-    }
-    if (remoteFinishing) {
-      await remoteVenue.finish({
-        recording: remoteClose?.recording ?? "not-needed",
-        organising: remoteClose?.organising ?? "not-needed"
-      });
     }
   }
 

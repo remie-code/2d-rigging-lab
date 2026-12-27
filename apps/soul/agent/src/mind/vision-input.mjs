@@ -2,6 +2,7 @@
 
 /** @typedef {{ isCurrent: () => boolean; frameCount: number; instructionSuffix: string;
  *   onDispatch: (included: boolean) => void; requiresScreen?: boolean; ownsVenue?: () => boolean;
+ *   onAccepted?: (jpegFrames: readonly Buffer[]) => void;
  *   refreshInstruction?: () => string }} VisionInputGuard */
 
 export class StaleIntuitionError extends Error {}
