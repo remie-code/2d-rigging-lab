@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>想起の手掛かり ｜ 長期的直観</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/recall/web/style.css">
+  <script type="module" src="/recall/web/app.mjs"></script>
+</head>
+<body>
+<header>
+  <h1><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="13" cy="18" r="11"/><circle cx="23" cy="18" r="11"/></svg>想起の手掛かり</h1>
+  <div class="presets">
+    <button id="bc">B と C を比べる</button><button id="soul">本人の一言を加える</button>
+    <button id="screen">映像を加える</button>
+  </div>
+  <button id="help">見方</button>
+</header>
+<p id="status" role="status">録画を読み込んでいます…</p>
+<main hidden>
+  <section class="record" aria-label="共通の録画と比較点">
+    <div class="bar"><select id="clip" aria-label="録画">
+      <option value="arknights">アークナイツ</option><option value="elden" selected>ELDEN RING</option>
+      <option value="endfield">エンドフィールド</option>
+    </select><button id="jump">「マジで」へ</button></div>
+    <video controls playsinline muted preload="auto" aria-label="共通の無音映像"></video>
+    <div class="bar transport"><button id="prev" aria-label="前の発言">‹ 前</button>
+      <time id="clock"></time>
+      <select id="rate" aria-label="再生速度"><option>0.5×</option><option selected>1×</option><option>1.5×</option><option>2×</option><option>4×</option></select>
+      <button id="next" aria-label="次の発言">次 ›</button>
+    </div>
+    <div class="bar"><h2>配信者の発言</h2><small id="count"></small></div>
+    <div id="points" aria-label="発言へ移動"></div>
+    <small>録画は無音・部分転写。時刻は入力が利用可能になった時点です。</small>
+  </section>
+  <section class="panel" id="left" aria-label="左の条件"></section>
+  <section class="panel" id="right" aria-label="右の条件"></section>
+  <form id="settings">
+    <div><h2>発生の調整</h2><small>両側に適用</small></div>
+    <label>しきい値 <output></output><input type="range" id="threshold" min="0" max="1" step=".01" value=".6"></label>
+    <label>最小間隔 <output></output><input type="range" id="interval" min="0" max="60" value="10"></label>
+    <label>慣れ <output></output><input type="range" id="habit" min="0" max="1" step=".01" value=".75"></label>
+    <label>半減期 <output></output><input type="range" id="half" min="1" max="120" value="30"></label>
+    <button type="button" id="reset">既定値に戻す</button>
+  </form>
+</main>
+<template id="condition">
+  <div class="bar choose"><select class="past" aria-label="過去の手掛かり"></select><select class="now" aria-label="現在の入力"></select></div>
+  <div class="bar"><h2>現在の入力</h2><small class="stamp"></small></div>
+  <div class="events scroll" tabindex="0"></div>
+  <div class="bar rank"><h2>制御前の候補</h2><select class="candidate" aria-label="制御前の順位"></select></div>
+  <div class="detail scroll" tabindex="0"></div>
+  <div class="decision"></div>
+</template>
+<dialog aria-labelledby="title">
+  <div class="bar"><h2 id="title"></h2><button id="close">閉じる</button></div>
+  <div class="content scroll" tabindex="0"></div>
+</dialog>
+</body>
+</html>

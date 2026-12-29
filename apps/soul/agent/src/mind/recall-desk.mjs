@@ -29,6 +29,8 @@
  *  拾い直す（見つかったものは判定からやり直す・comment-react の hold / notifyIdle の流儀）。
  *  発火が忙しさ以外の理由で受理されなかった（キル中・耳が止まっている等）ときは、黙って前置きで渡す。
  *  キル中（isKilled）は判定も発火もせず、黙って前置きで渡す。
+ *  場に結び付いた依頼は、同じ場・記憶が有効な間だけ検索・配送できる。結果の受領は推論入力に含めた Fire が記録する。
+ *  依頼時から一度でも自発発話が不可なら、発火せず前置きに回す。
  *  ④の失敗・打ち切りは onRecallError で警告に載せたうえで、上のとおり「見つからなかった」と同じ扱いで届ける。
  *
  * ── 見え方（onEvent）──────────────────────────────────────────────────────────
@@ -73,7 +75,8 @@ export const RECALL_REQUEST_MAX_CHARS = 200;
 /**
  * @typedef {import("./recall.mjs").RecallPhotos} RecallPhotos
  * @typedef {import("./recall.mjs").RecallResult} RecallResult
- * @typedef {{ request: string; found: boolean; failed: boolean; summary: string; requestedAtMs: number; recallPhotos?: RecallPhotos }} RecallDelivery
+ * @typedef {import("./recall-context.mjs").RecallContext} RecallContext
+ * @typedef {{ request: string; found: boolean; failed: boolean; summary: string; requestedAtMs: number; recallPhotos?: RecallPhotos; recallContext?: RecallContext }} RecallDelivery
  * @typedef {"started" | "queued" | "dropped" | "found" | "not-found" | "avoided" | "deferred" | "failed"} RecallPhase
  * @typedef {{ request: string; entries: ReadonlyArray<any>; nowMs: number; wording: unknown; taskSessions: import("./task-session.mjs").TaskSessionScope; onReply?: (reply: string) => void }} RecallJob
  * @typedef {{ phase: RecallPhase; request: string; avoidProbability?: number | null; judgeFailed?: boolean; reason?: string | null; silent?: boolean; failed?: boolean; atMs: number }} RecallEvent
@@ -90,9 +93,9 @@ export const RECALL_REQUEST_MAX_CHARS = 200;
  *   「避けるか」判定（本番は Decisions API の createDecisionsQuestionsJudge・タイムアウト 5 秒）。
  * @param {() => ReadonlyArray<any>} options.getEntries  転写バッファの全エントリ（耳未起動なら空）。
  * @param {() => boolean} options.isBusy  ①が考えて喋り終わるまでの間か（speak-now と同じ定義）。
- * @param {(fireOptions: { instruction: string; cause: object; recallPhotos?: RecallPhotos }) => Promise<any>} options.fire
+ * @param {(fireOptions: { instruction: string; cause: object; recallPhotos?: RecallPhotos; recallContext?: RecallContext }) => Promise<any>} options.fire
  *   ①を発火させる（結果の reason が "busy" なら拾い直す。受理されれば fireId が付く）。
- * @param {(text: string, recallPhotos?: RecallPhotos) => boolean | void} options.defer  次の ask の先頭に 1 回だけ黙って前置きする。
+ * @param {(text: string, recallPhotos?: RecallPhotos, recallContext?: RecallContext) => boolean | void} options.defer  次の ask の先頭に 1 回だけ黙って前置きする。
  * @param {() => string} options.getName  今の頭の名前（判定の問い用）。
  * @param {() => boolean} [options.isKilled]  キル中か（キル中は発火せず黙って渡す）。
  * @param {() => boolean} [options.isSelfFireOn]  自発の発火が ON か（偽なら結果はしゃべらせず黙って渡す・既定は常に ON・
@@ -106,7 +109,7 @@ export const RECALL_REQUEST_MAX_CHARS = 200;
  * @param {unknown} [options.recallAvoid]  思い出したことを「避けるか」の問いの組（recall.mjs の resolveRecallAvoidQuestions・Discord モード Domain F）。
  *   null / undefined は配信の問い。作るときに 1 回だけ読む（場を開くたびに係を作り直すので、その場の体験の問いになる）。
  * @returns {{
- *   request: (request: string) => void;
+ *   request: (request: string, recallContext?: RecallContext) => void;
  *   notifyIdle: () => void;
  *   running: () => string | null;
  *   waiting: () => string | null;
@@ -138,10 +141,14 @@ export function createRecallDesk(options) {
   const taskSessions = createTaskSessionScope();
 
   let disposed = false;
+  // 正規閉場では受付時のロール・置き場で準備した仕事だけを元の場の書き手まで完了する。
+  // 場の交代や記憶の失効、係の破棄では検索を再開しない。
+  /** @param {RecallContext} [context] */
+  const canRun = (context) => taskSessions.isOpen() && (disposed || context?.isCurrent() !== false);
   /** @type {Promise<void> | null} */
   let runningJob = null;
-  /** @typedef {{ job: RecallJob; reply: () => string | undefined; run: () => Promise<RecallResult> }} AcceptedRecall */
-  /** @type {string | null} 走っている④の頼みごと。 */
+  /** @typedef {{ job: RecallJob; reply: () => string | undefined; run: () => Promise<RecallResult>; recallContext?: RecallContext }} AcceptedRecall */
+  /** @type {AcceptedRecall | null} 走っている④の頼みごと。 */
   let runningRequest = null;
   /** @type {AcceptedRecall | null} 待たせている 1 件。 */
   let waitingRequest = null;
@@ -183,8 +190,8 @@ export function createRecallDesk(options) {
     }
   };
 
-  /** @param {string} request @returns {AcceptedRecall} */
-  const prepare = (request) => {
+  /** @param {string} request @param {RecallContext} [recallContext] @returns {AcceptedRecall} */
+  const prepare = (request, recallContext) => {
     const nowMs = nowImpl();
     let entries = [];
     try {
@@ -194,18 +201,34 @@ export function createRecallDesk(options) {
     }
     /** @type {string | undefined} */
     let replyText;
-    const job = { request, entries, nowMs, wording, taskSessions, onReply: (/** @type {string} */ text) => { replyText = text; } };
+    // 置き場の準備待ち中にも場が替わる。検索用セッションを作る直前と写真の取得時にも確認する。
+    /** @type {import("./task-session.mjs").TaskSessionScope} */
+    const sessions = recallContext ? {
+      ...taskSessions,
+      isOpen: () => !disposed && canRun(recallContext),
+      run: (task) => taskSessions.run({
+        ...task,
+        create: (sessionOptions) => {
+          if (!canRun(recallContext)) throw new Error("Recall scope expired");
+          return task.create(sessionOptions);
+        }
+      })
+    } : taskSessions;
+    const job = { request, entries, nowMs, wording, taskSessions: sessions, onReply: (/** @type {string} */ text) => { replyText = text; } };
     const reply = () => replyText;
     try {
-      return { job, reply, run: options.prepareRecall?.(job) ?? (() => runRecall(job)) };
+      return { job, reply, recallContext, run: options.prepareRecall?.(job) ?? (() => runRecall(job)) };
     } catch (error) {
-      return { job, reply, run: () => Promise.reject(error) };
+      return { job, reply, recallContext, run: () => Promise.reject(error) };
     }
   };
 
   /** @param {AcceptedRecall} accepted */
-  const start = ({ job: { request, nowMs }, reply, run }) => {
-    runningRequest = request;
+  const start = (accepted) => {
+    const { job: { request, nowMs }, reply, run, recallContext } = accepted;
+    if (!canRun(recallContext)) return;
+    runningRequest = accepted;
+    recallContext?.report("started");
     if (!disposed) emit({ phase: "started", request });
     /** @type {Promise<RecallResult>} */
     let p;
@@ -216,19 +239,22 @@ export function createRecallDesk(options) {
     }
     runningJob = p.then(
       (result) => {
+        if (!canRun(recallContext)) return;
         const found = !!(result && result.found && typeof result.summary === "string" && result.summary.trim().length > 0);
         const delivery = {
-          request, found, failed: false, summary: found ? withoutPhotoIds(result.summary) : "", requestedAtMs: nowMs,
+          request, recallContext, found, failed: false, summary: found ? withoutPhotoIds(result.summary) : "", requestedAtMs: nowMs,
           ...(found && result.recallPhotos?.length ? { recallPhotos: result.recallPhotos } : {})
         };
-        if (taskSessions.isOpen()) safe(() => options.onResult?.({ request, reply: withoutPhotoIds(reply() ?? result?.summary ?? "") }));
+        recallContext?.report(found ? "found" : "not-found");
+        safe(() => options.onResult?.({ request, reply: withoutPhotoIds(reply() ?? result?.summary ?? "") }));
         if (!disposed) deliveries.push(delivery);
       },
       (error) => {
-        if (disposed) return;
+        if (disposed || (recallContext && !recallContext.isCurrent())) return;
+        recallContext?.report("failed");
         emit({ phase: "failed", request, reason: "recall-error" });
         safe(() => onRecallError(errText(error)));
-        deliveries.push({ request, found: false, failed: true, summary: "", requestedAtMs: nowMs });
+        deliveries.push({ request, recallContext, found: false, failed: true, summary: "", requestedAtMs: nowMs });
       }
     ).finally(() => {
       runningJob = null;
@@ -238,16 +264,6 @@ export function createRecallDesk(options) {
       if (next != null) start(next);
       if (!disposed) void drain();
     });
-  };
-
-  /** 黙って前置きで渡す（失敗しても係は止めない）。 @param {string} text @param {RecallPhotos} [photos] */
-  const deferSafely = (text, photos) => {
-    try {
-      if (photos?.length) defer(text, photos);
-      else defer(text);
-    } catch {
-      // best-effort。
-    }
   };
 
   /** 届けるときの行の種類（④の失敗は「見つからなかった」と同じ扱い）。 @param {RecallDelivery} d */
@@ -265,12 +281,34 @@ export function createRecallDesk(options) {
     return silent ? buildRecallSilentFoundNote(w) : buildRecallDeferredNote(w);
   };
 
+  /** 前置きの予約だけを記録する。推論入力に添付するまで受領扱いにしない。
+   * @param {RecallDelivery} d @param {boolean} silent @param {"avoided" | "deferred"} phase */
+  const deferSafely = (d, silent, phase) => {
+    const { recallContext, recallPhotos } = d;
+    if (recallContext && !recallContext.isCurrent()) return false;
+    const text = noteFor(d, silent);
+    try {
+      if (recallContext) {
+        if (defer(text, recallPhotos, recallContext) === false) {
+          recallContext.discard();
+          return false;
+        }
+        recallContext.report(phase, { silent, ...failedMark(d) });
+      } else if (recallPhotos?.length) defer(text, recallPhotos);
+      else defer(text);
+    } catch {
+      recallContext?.discard();
+      return !recallContext;
+    }
+    return true;
+  };
+
   /**
    * 結果を黙って前置きで渡す（避けた・言えなかった・キル中）。
    * @param {RecallDelivery} d  @param {"avoided" | "deferred"} phase  @param {{ avoidProbability?: number | null; reason?: string | null }} [extra]
    */
   const deferDelivery = (d, phase, extra = {}) => {
-    deferSafely(noteFor(d, false), d.recallPhotos);
+    if (!deferSafely(d, false, phase)) return;
     emit({ phase, request: d.request, ...failedMark(d), ...extra });
   };
 
@@ -279,7 +317,7 @@ export function createRecallDesk(options) {
    * @param {RecallDelivery} d  @param {{ avoidProbability?: number | null; judgeFailed?: boolean }} [extra]
    */
   const silentDelivery = (d, extra = {}) => {
-    deferSafely(noteFor(d, true), d.recallPhotos);
+    if (!deferSafely(d, true, "deferred")) return;
     emit({ phase: outcomePhase(d), request: d.request, silent: true, ...failedMark(d), ...extra });
   };
 
@@ -289,12 +327,14 @@ export function createRecallDesk(options) {
    * @returns {Promise<boolean>}
    */
   const deliverOne = async (d) => {
+    const { recallContext } = d;
+    if (recallContext && !recallContext.isCurrent()) return true;
     if (killedNow()) {
       deferDelivery(d, "deferred", { reason: "killed" });
       return true;
     }
     // 自発 OFF: 判定も発火もせずに黙って渡す（判定は「今言うか」を決めるためのものなので要らない）。
-    if (!selfFireOnNow()) {
+    if (!selfFireOnNow() || recallContext?.canSpeak() === false) {
       silentDelivery(d);
       return true;
     }
@@ -317,17 +357,18 @@ export function createRecallDesk(options) {
           return true;
         }
       } catch (error) {
+        if (disposed || recallContext?.isCurrent() === false) return true;
         // 判定の失敗・タイムアウトは言う側に倒す（警告には載せる）。
         judgeFailed = true;
         safe(() => onJudgeError(d.recallPhotos ? "recall: photo summary judgement failed" : errText(error)));
       }
-      if (disposed) return true;
+      if (disposed || recallContext?.isCurrent() === false) return true;
       if (killedNow()) {
         deferDelivery(d, "deferred", { reason: "killed" });
         return true;
       }
       // 判定の間に自発が OFF になったら、しゃべらせずに黙って渡す。
-      if (!selfFireOnNow()) {
+      if (!selfFireOnNow() || recallContext?.canSpeak() === false) {
         silentDelivery(d, { avoidProbability, judgeFailed });
         return true;
       }
@@ -345,15 +386,21 @@ export function createRecallDesk(options) {
     try {
       result = await fire({
         instruction, cause: { type: "recall", found: d.found, ...failedMark(d) },
+        ...(recallContext ? { recallContext } : {}),
         ...(d.recallPhotos ? { recallPhotos: d.recallPhotos } : {})
       });
     } catch (error) {
       result = { fired: false, reason: "error", message: errText(error) };
     }
     if (disposed) return true;
-    if (result && result.reason === "busy") return false;
-    const accepted = !!(result && (result.fired === true || typeof result.fireId === "number"));
+    if (recallContext?.isCurrent() === false) return true;
+    const accepted = recallContext ? recallContext.isReceived() : !!(result && (result.fired === true || typeof result.fireId === "number"));
     if (!accepted) {
+      if (result?.reason === "busy") return false;
+      if (recallContext && !recallContext.canSpeak()) {
+        silentDelivery(d);
+        return true;
+      }
       deferDelivery(d, "deferred", { reason: result && typeof result.reason === "string" ? recallDiagnostic(result.reason) : null });
       return true;
     }
@@ -383,25 +430,37 @@ export function createRecallDesk(options) {
     }
   };
 
+  // 会話配送だけを即時に止める。受付済みの仕事は waitForIdle が待つ。
+  const stopAccepting = () => {
+    disposed = true;
+    runningRequest?.recallContext?.discard();
+    waitingRequest?.recallContext?.discard();
+    for (const delivery of deliveries) delivery.recallContext?.discard();
+    deliveries = [];
+  };
+
   return {
     /**
      * ①の目印の頼みごとを 1 件受ける。走っていなければすぐ④を走らせ、走っていれば 1 件だけ待たせ、それ以上は捨てる。
      * @param {string} request
+     * @param {RecallContext} [recallContext]
      */
-    request(request) {
-      if (disposed) return;
+    request(request, recallContext) {
+      if (disposed || recallContext?.isCurrent() === false) return recallContext?.discard();
       const text = typeof request === "string" ? withoutPhotoIds(request).replace(/\s+/g, " ").trim() : "";
-      if (text.length === 0) return;
+      if (text.length === 0) return recallContext?.discard();
       const req = text.length > RECALL_REQUEST_MAX_CHARS ? `${text.slice(0, RECALL_REQUEST_MAX_CHARS)}…` : text;
       if (runningRequest == null) {
-        start(prepare(req));
+        start(prepare(req, recallContext));
         return;
       }
-      if (waitingRequest == null) {
-        waitingRequest = prepare(req);
+      if (waitingRequest == null || waitingRequest.recallContext?.isCurrent() === false) {
+        waitingRequest = prepare(req, recallContext);
+        recallContext?.report("queued");
         emit({ phase: "queued", request: req });
         return;
       }
+      recallContext?.report("dropped");
       emit({ phase: "dropped", request: req });
     },
     /** 忙しさが明けたかもしれないときに呼ぶ（届ける列があれば片付ける）。 */
@@ -409,14 +468,10 @@ export function createRecallDesk(options) {
       if (disposed || deliveries.length === 0) return;
       void drain();
     },
-    running: () => runningRequest,
+    running: () => runningRequest?.job.request ?? null,
     waiting: () => waitingRequest?.job.request ?? null,
     pendingDeliveries: () => deliveries.length,
-    /** 受付と会話配送を止める。待機していた依頼は続ける。 */
-    stopAccepting() {
-      disposed = true;
-      deliveries = [];
-    },
+    stopAccepting,
     async waitForIdle() {
       while (runningJob) await runningJob;
       taskSessions.stopAccepting();
@@ -425,10 +480,9 @@ export function createRecallDesk(options) {
     getCleanupFailures: taskSessions.getCleanupFailures,
     /** 畳む（待機の依頼と配送は破棄する）。 */
     dispose() {
-      disposed = true;
+      stopAccepting();
       taskSessions.stopAccepting();
       waitingRequest = null;
-      deliveries = [];
     }
   };
 }

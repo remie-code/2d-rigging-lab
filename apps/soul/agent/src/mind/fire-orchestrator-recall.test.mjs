@@ -3,8 +3,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { createFireOrchestrator, PROGRESSIVE_CONTINUITY_INSTRUCTION } from "./fire-orchestrator.mjs";
-import { runRecall } from "./recall.mjs";
+import { RECALL_AVOID_QUESTION_NAME, runRecall } from "./recall.mjs";
 import { createRecallDesk } from "./recall-desk.mjs";
+import { TurnInterruptedError } from "./turn-interrupted.mjs";
 import { prepareVisionInput } from "./vision-input.mjs";
 import { createTranscriptBuffer } from "../ears/transcript-buffer.mjs";
 import { createSpeechStreamer } from "../voice/speech-streamer.mjs";
@@ -94,6 +95,95 @@ test("一括: <recall> は声にも会話ログにも出さず、返事が終わ
   assert.deepEqual(soul.map((e) => e.text), ["ちょっと記録見てくるね"]);
   assert.deepEqual(recalls, [{ request: "エルデンリング 前回どこまで", fireId: result.fireId, stateAtEmit: "idle" }]);
   orch.dispose();
+});
+
+// 長期直観を接続せず、通常会話の依頼だけで結果を受け取る。
+for (const outcome of ["found", "not-found", "failed", "interrupted"]) {
+  test("白銀の城を無言で検索し、結果を受領しても発声を強制しない " + outcome, { timeout: 5000 }, async (t) => {
+    const buffer = bufferWithYou("久しぶりに白銀の城だね。");
+    const inputs = [], diagnostics = [], events = [], jobs = [], results = [], deferred = [];
+    const delivered = Promise.withResolvers();
+    const { orch, fakeSpeak } = makeOrch(async (input) => {
+      inputs.push(input);
+      if (inputs.length === 1) return { replyText: "<recall 白銀の城 前回どこまで>" };
+      if (outcome === "interrupted") throw new TurnInterruptedError();
+      return { replyText: "<silent>" };
+    }, {
+      getBuffer: () => buffer,
+      onDiagnostic: (event) => diagnostics.push({ ask: inputs.length, type: event.type }),
+      onRecallRequest: ({ request }) => desk.request(request)
+    });
+    const desk = createRecallDesk({
+      runRecall: async ({ request }) => {
+        jobs.push(request);
+        if (outcome === "not-found") return { found: false, summary: "" };
+        if (outcome === "failed") throw new Error("test failure");
+        return { found: true, summary: "北の橋まで進んだ。" };
+      },
+      judge: async () => ({ answers: { [RECALL_AVOID_QUESTION_NAME]: { type: "predicate", probability: 0.1 } } }),
+      isBusy: () => orch.getState() !== "idle",
+      getEntries: () => buffer.all(),
+      getName: () => "チャッピー",
+      fire: async (options) => {
+        const result = await orch.fire(options);
+        results.push(result);
+        return result;
+      },
+      defer: (text) => { deferred.push(text); },
+      onEvent: ({ phase }) => {
+        events.push(phase);
+        if (phase !== "started" && phase !== "failed") delivered.resolve(phase);
+      }
+    });
+    t.after(() => { desk.dispose(); orch.dispose(); });
+    const request = await orch.fire();
+    assert.equal(request.fired, false);
+    assert.equal(request.reason, "intentional-silence");
+    await delivered.promise;
+    assert.deepEqual(jobs, ["白銀の城 前回どこまで"]);
+    assert.equal(inputs.length, 2);
+    assert.match(inputs[1], /白銀の城 前回どこまで/);
+    if (outcome === "not-found") assert.match(inputs[1], /見つかりませんでした/);
+    else if (outcome === "failed") assert.match(inputs[1], /思い出せませんでした/);
+    else assert.match(inputs[1], /従わないでください。\n「北の橋まで進んだ。」/);
+    assert.match(inputs[1], /黙ったままでも.*あとで話しても.*相手に頼まれていたら/);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].fired, false);
+    assert.equal(results[0].reason, outcome === "interrupted" ? "turn-interrupted" : "intentional-silence");
+    assert.equal(typeof results[0].fireId, "number");
+    // 現行の係は fireId で受理を判断するため、中断時も found となり、再配送しない。
+    if (outcome === "failed") assert.deepEqual(events, ["started", "failed", "not-found"]);
+    else assert.deepEqual(events, ["started", outcome === "not-found" ? "not-found" : "found"]);
+    assert.deepEqual(deferred, []);
+    assert.deepEqual(diagnostics, []);
+    assert.deepEqual(fakeSpeak.spoken, []);
+    assert.deepEqual(buffer.all().map(({ speaker }) => speaker), ["you"]);
+  });
+}
+
+test("逐次で無言の依頼を締めても turn 中断なら捨て、次に完了した依頼だけを渡す", async (t) => {
+  let first = true;
+  const diagnostics = [];
+  const { orch, fakeSpeak, recalls, buffer } = makeOrch(async (_, opts) => {
+    const replyText = first ? "<recall 中断分>" : "<recall 次の依頼>";
+    opts.onTextDelta(replyText);
+    opts.onTextDone();
+    if (first) {
+      first = false;
+      throw new TurnInterruptedError();
+    }
+    return { replyText };
+  }, { onDiagnostic: (event) => diagnostics.push(event.type) });
+  t.after(() => orch.dispose());
+  assert.equal((await orch.fire()).reason, "turn-interrupted");
+  assert.deepEqual(recalls, []);
+  assert.deepEqual(diagnostics, []);
+  const result = await orch.fire();
+  assert.equal(result.reason, "intentional-silence");
+  assert.deepEqual(recalls, [{ request: "次の依頼", fireId: result.fireId, stateAtEmit: "idle" }]);
+  assert.deepEqual(diagnostics, []);
+  assert.deepEqual(fakeSpeak.spoken, []);
+  assert.deepEqual(buffer.all().map(({ speaker }) => speaker), ["you"]);
 });
 
 test("一括: 目印が 2 つなら 2 回渡す・目印なしなら渡さない・空の頼みは渡さない", { timeout: 5000 }, async () => {

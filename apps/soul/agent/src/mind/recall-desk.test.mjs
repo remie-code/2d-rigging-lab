@@ -3,7 +3,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { createRecallDesk, RECALL_REQUEST_MAX_CHARS } from "./recall-desk.mjs";
-import { RECALL_AVOID_QUESTION_NAME } from "./recall.mjs";
+import { createRecallContext } from "./recall-context.mjs";
+import { RECALL_AVOID_QUESTION_NAME, runRecall } from "./recall.mjs";
 
 // 思い出しの係（記憶の作り直し Wave 3 Domain D）。④・判定・発火・前置きは全部偽物（本物の頭・Decisions API は叩かない）。
 
@@ -40,6 +41,8 @@ function makeDesk(o = {}) {
     /** @type {any[]} */ judgeCalls: [],
     /** @type {any[]} */ fires: [],
     /** @type {string[]} */ defers: [],
+    /** @type {any[]} */ notes: [],
+    /** @type {any[]} */ results: [],
     /** @type {any[]} */ events: [],
     /** @type {string[]} */ judgeErrors: [],
     /** @type {string[]} */ recallErrors: [],
@@ -71,10 +74,12 @@ function makeDesk(o = {}) {
       const r = env.fireResults.length > 0 ? env.fireResults.shift() : o.fireResult ?? { fired: true, fireId: env.fires.length };
       return typeof r === "function" ? r() : r;
     },
-    defer: (text) => {
+    defer: (text, photos, recallContext) => {
       env.defers.push(text);
+      env.notes.push({ photos, recallContext });
       return true;
     },
+    onResult: result => env.results.push(result),
     onEvent: (e) => env.events.push(e),
     onJudgeError: (m) => env.judgeErrors.push(m),
     onRecallError: (m) => env.recallErrors.push(m),
@@ -299,7 +304,7 @@ test("④の失敗: 警告とログの行を出し、「見つからなかった
   assert.equal(env.judgeCalls.length, 0, "判定にはかけない");
   assert.equal(env.fires.length, 1);
   assert.match(env.fires[0].instruction, /思い出そうとしましたが思い出せませんでした/);
-  assert.match(env.fires[0].instruction, /短く伝えてください/);
+  assert.match(env.fires[0].instruction, /黙ったままでも.*相手に頼まれていたら/);
   assert.doesNotMatch(env.fires[0].instruction, /recall timed out/, "エラー文は①に渡さない");
   assert.deepEqual(env.fires[0].cause, { type: "recall", found: false, failed: true });
   assert.equal(env.defers.length, 0);
@@ -487,4 +492,193 @@ test("dispose 後は頼みも結果も無視する", { timeout: 5000 }, async ()
 test("createRecallDesk: 必須の口が無ければ TypeError", () => {
   assert.throws(() => createRecallDesk(/** @type {any} */ (null)), TypeError);
   assert.throws(() => createRecallDesk(/** @type {any} */ ({ runRecall: () => {} })), TypeError);
+});
+
+function scopedRequest(muted = false) {
+  const state = { current: true, enabled: true };
+  /** @type {any[]} */
+  const events = [];
+  const context = createRecallContext({
+    fireId: 5, muted, nowImpl: () => 123,
+    scope: {
+      venue: "stream", roleId: "非公開", generation: 1, isCurrent: () => state.current,
+      canSpeak: () => state.enabled, onDiagnostic: event => events.push(event)
+    }
+  });
+  return { context, events, state, steps: () => events.map(e => e.phase) };
+}
+
+test("場が替わったら実行中の遅着結果・待機中の検索を破棄。超過と失効は別に記録する", async () => {
+  const { desk, env } = makeDesk();
+  const a = scopedRequest(), b = scopedRequest(), c = scopedRequest();
+  desk.request("A", a.context);
+  desk.request("B", b.context);
+  desk.request("C", c.context);
+  a.state.current = b.state.current = false;
+  env.runs.get("A")?.resolve({ found: true, summary: "前の場" });
+  await flush();
+  assert.deepEqual(a.steps(), ["requested", "started", "discarded"]);
+  assert.deepEqual(b.steps(), ["requested", "queued", "discarded"]);
+  assert.deepEqual(c.steps(), ["requested", "dropped"]);
+  assert.deepEqual(env.runCalls.map(j => j.request), ["A"]);
+  assert.deepEqual([env.results, env.judgeCalls, env.fires, env.notes], [[], [], [], []]);
+  assert.equal(desk.running(), null);
+  const d = scopedRequest();
+  desk.request("D", d.context);
+  env.runs.get("D")?.resolve({ found: false, summary: "" });
+  await flush();
+  assert.equal(env.fires[0].recallContext, d.context);
+  assert.deepEqual(d.steps(), ["requested", "started", "not-found", "deferred"], "受付番号だけなら未受領");
+  assert.equal(env.notes[0].recallContext, d.context);
+  desk.dispose();
+});
+
+test("置き場の準備中に失効した検索は別セッションを作らず、失敗警告も新しい場へ渡さない", async () => {
+  const { desk, env } = makeDesk();
+  const a = scopedRequest();
+  desk.request("A", a.context);
+  const sessions = env.runCalls[0].taskSessions;
+  let started = false;
+  const work = sessions.run({ create: () => { started = true; } });
+  a.state.current = false;
+  await assert.rejects(work, /expired/);
+  assert.equal(started, false);
+  assert.equal(sessions.isOpen(), false);
+  env.runs.get("A")?.reject(new Error("非公開"));
+  await flush();
+  assert.deepEqual([env.recallErrors, env.fires, env.notes], [[], [], []]);
+  assert.deepEqual(a.steps(), ["requested", "started", "discarded"]);
+  desk.dispose();
+});
+
+test("結果を判定中に記憶が失効したら、避ける・避けない・判定失敗とも前置きを残さない", async () => {
+  for (const avoidP of [0.1, 0.9, new Error("非公開")]) {
+    const { desk, env } = makeDesk({ avoidP });
+    const gate = deferred();
+    env.judgeGate = gate.promise;
+    const a = scopedRequest();
+    desk.request("A", a.context);
+    env.runs.get("A")?.resolve({ found: true, summary: "非公開" });
+    await flush();
+    assert.equal(env.judgeCalls.length, 1);
+    a.state.current = false;
+    gate.resolve();
+    await flush();
+    assert.deepEqual([env.judgeErrors, env.fires, env.notes], [[], [], []]);
+    assert.deepEqual(a.steps(), ["requested", "started", "found", "discarded"]);
+    desk.dispose();
+  }
+});
+
+test("自発不可・キル・結果を含める直前の権限取消では、写真と依頼を一緒に次の通常会話へ予約する", async () => {
+  for (const mode of ["muted", "killed", "late", "avoided"]) {
+    const { desk, env } = makeDesk({ killed: mode === "killed", avoidP: mode === "avoided" ? 0.9 : 0.1 });
+    const a = scopedRequest(mode === "muted");
+    env.fireResults.push(() => {
+      a.state.enabled = false;
+      return { fireId: 8, fired: false, reason: "intuition-stale" };
+    });
+    const photos = [{ data: "非公開の写真" }];
+    desk.request("非公開の頼み", a.context);
+    env.runs.get("非公開の頼み")?.resolve({ found: true, summary: "非公開の要約", recallPhotos: photos });
+    await flush();
+    assert.equal(env.fires.length, mode === "late" ? 1 : 0);
+    assert.equal(env.judgeCalls.length, ["muted", "killed"].includes(mode) ? 0 : 1);
+    assert.deepEqual(env.notes, [{ photos, recallContext: a.context }]);
+    assert.deepEqual(a.steps(), ["requested", "started", "found", mode === "avoided" ? "avoided" : "deferred"]);
+    assert.equal(a.context.isReceived(), false);
+    a.state.enabled = true;
+    if (mode === "late" || mode === "muted") assert.equal(a.context.canSpeak(), false);
+    a.context.received(9);
+    a.context.settled({ fired: false, reason: "intentional-silence" });
+    assert.deepEqual(a.steps().slice(-2), ["received", "silent"]);
+    assert.doesNotMatch(JSON.stringify(a.events), /非公開/);
+    desk.dispose();
+  }
+});
+
+test("検索失敗を含む Fire が busy の間は再試行し、受領後の割込では再配送しない", async () => {
+  const { desk, env } = makeDesk();
+  const a = scopedRequest();
+  env.fireResults.push({ reason: "busy" }, () => {
+    a.context.received(6);
+    const result = { fired: false, reason: "turn-interrupted", fireId: 6 };
+    a.context.settled(result);
+    return result;
+  });
+  desk.request("A", a.context);
+  env.runs.get("A")?.reject(new Error("非公開"));
+  await flush();
+  assert.equal(desk.pendingDeliveries(), 1);
+  desk.notifyIdle();
+  await flush();
+  assert.deepEqual(a.steps(), ["requested", "started", "failed", "received", "interrupted"]);
+  assert.deepEqual(env.fires.map(f => f.recallContext), [a.context, a.context]);
+  assert.doesNotMatch(JSON.stringify(a.events), /非公開/);
+  assert.equal(desk.pendingDeliveries(), 0);
+  assert.deepEqual(env.notes, []);
+  desk.dispose();
+});
+
+test("正規閉場では元の場で受付済みの2件を終え、最後の書き手だけに写真指定を除いた全文を渡す", async () => {
+  const first = deferred();
+  let role = "original";
+  const a = scopedRequest(), b = scopedRequest(), c = scopedRequest();
+  /** @type {string[]} */
+  const runs = [], deliveries = [];
+  /** @type {{request: string; reply: string}[]} */
+  const replies = [];
+  const answer = (/** @type {string} */ request) => "見つかった\n" + "長".repeat(850) + request;
+  const desk = createRecallDesk({
+    runRecall: async () => { throw new Error("受付済みの設定だけを使う"); },
+    prepareRecall(job) {
+      const roleId = role;
+      return () => runRecall({
+        ...job, roleId, dir: "fixture",
+        create: () => ({
+          async ask() {
+            runs.push(roleId + job.request);
+            if (job.request === "A") await first.promise;
+            return { replyText: answer(job.request) + "\n写真: [photo:" + "a".repeat(64) + "]" };
+          },
+          async dispose() {}
+        })
+      });
+    },
+    getEntries: () => [], getName: () => "test", isBusy: () => false,
+    judge: async () => { deliveries.push("judge"); return { answers: {} }; },
+    fire: async () => { deliveries.push("fire"); },
+    defer: () => { deliveries.push("defer"); },
+    onResult: value => replies.push(value)
+  });
+  desk.request("A", a.context);
+  desk.request("B", b.context);
+  await flush();
+  assert.deepEqual(runs, ["originalA"]);
+  a.state.current = b.state.current = false;
+  desk.stopAccepting();
+  role = "next";
+  desk.request("C", c.context);
+  first.resolve();
+  await desk.waitForIdle();
+  assert.deepEqual(runs, ["originalA", "originalB"]);
+  assert.deepEqual(replies.map(({ request, reply }) => [request, reply.trim()]), [["A", answer("A")], ["B", answer("B")]]);
+  assert.deepEqual(deliveries, []);
+  assert.deepEqual(a.steps(), ["requested", "started", "discarded"]);
+  assert.deepEqual(b.steps(), ["requested", "queued", "discarded"]);
+  assert.deepEqual(c.steps(), ["requested", "discarded"]);
+});
+
+test("係を破棄するときは待機中の検索を実行せず、元の場の書き手にも送らない", async () => {
+  const { desk, env } = makeDesk();
+  const a = scopedRequest(), b = scopedRequest();
+  desk.request("A", a.context);
+  desk.request("B", b.context);
+  desk.dispose();
+  env.runs.get("A")?.resolve({ found: true, summary: "前の場" });
+  await desk.waitForIdle();
+  assert.deepEqual(env.runCalls.map(job => job.request), ["A"]);
+  assert.deepEqual([env.results, env.notes, env.fires], [[], [], []]);
+  assert.deepEqual(a.steps(), ["requested", "started", "discarded"]);
+  assert.deepEqual(b.steps(), ["requested", "queued", "discarded"]);
 });

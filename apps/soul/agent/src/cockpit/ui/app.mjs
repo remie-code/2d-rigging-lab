@@ -76,6 +76,7 @@ export const SSE_EVENT_NAMES = [
   "fire", //           受理マーカー行（ログ）+ fire-note + きっかけ（cause）を fireId で覚える
   "visionCaptured", // 視覚マーカー行（ログ）
   "visualIntuition", // 直感の起点・保留・思考と結果（ログのみ）
+  "longTermIntuition", // 日記との照合・受領・検索・発声（ログのみ）
   "usage", //          usage 表示（ログ）
   "selfFire", //       自発マーカー行 / ゴースト行（ログ）・判定の札 / 相槌の間隔の薄い行（会話）
   "chatStatus", //     chat 表示状態（設定）
@@ -109,6 +110,9 @@ export function settingsFromSnapshot(s) {
     visionHistory: (s && s.visionHistory) ?? null,
     visualIntuition: s?.visualIntuition ?? null,
     visualIntuitionRevision: s?.visualIntuitionRevision ?? null,
+    longTermIntuition: s?.longTermIntuition ?? null,
+    longTermIntuitionStatus: s?.longTermIntuitionStatus ?? null,
+    longTermIntuitionRevision: s?.longTermIntuitionRevision ?? null,
     selfFire: (s && s.selfFire) ?? null,
     verbosity: (s && s.verbosity) ?? null,
     // 話し始めの方式（"classic" | "speak-now"・scheduler 未生成なら null・verbosity と同型・speak-now 合意 §5）。
@@ -154,7 +158,8 @@ export function settingsFromSnapshot(s) {
  * 準備設定 POST と SSE に共通の版を見て、準備設定と音声入力の対応可否を更新する。
  * @param {ReturnType<typeof settingsFromSnapshot>} current
  * @param {{ streamPrep?: any; streamPrepRevision?: number | null; directAudioSupported?: boolean | null;
- *   visualIntuition?: any; visualIntuitionRevision?: number | null }} incoming
+ *   visualIntuition?: any; visualIntuitionRevision?: number | null;
+ *   longTermIntuition?: any; longTermIntuitionStatus?: any; longTermIntuitionRevision?: number | null }} incoming
  */
 export function mergeStreamPrepSnapshot(current, incoming) {
   // 直感は音声・OCR と版が独立。片方だけの保存応答でも、もう片方を巻き戻さない。
@@ -163,6 +168,15 @@ export function mergeStreamPrepSnapshot(current, incoming) {
       ...current,
       visualIntuition: incoming.visualIntuition,
       visualIntuitionRevision: incoming.visualIntuitionRevision ?? null
+    };
+  }
+  // 長期的直観は設定と稼働状態で同じ版を使う。保存中に準備が終わる場合もある。
+  if (incoming.longTermIntuition && (incoming.longTermIntuitionRevision ?? -1) >= (current.longTermIntuitionRevision ?? -1)) {
+    current = {
+      ...current,
+      longTermIntuition: incoming.longTermIntuition,
+      longTermIntuitionStatus: incoming.longTermIntuitionStatus ?? null,
+      longTermIntuitionRevision: incoming.longTermIntuitionRevision ?? null
     };
   }
   if (!incoming.streamPrep || (incoming.streamPrepRevision ?? -1) < (current.streamPrepRevision ?? -1)) return current;
@@ -188,6 +202,9 @@ export function mergeSettingsSnapshot(previous, next) {
     windowCaptureRevision: capture.windowCaptureRevision,
     visualIntuition: previous.visualIntuition,
     visualIntuitionRevision: previous.visualIntuitionRevision,
+    longTermIntuition: previous.longTermIntuition,
+    longTermIntuitionStatus: previous.longTermIntuitionStatus,
+    longTermIntuitionRevision: previous.longTermIntuitionRevision,
     streamPrep: previous.streamPrep,
     streamPrepRevision: previous.streamPrepRevision,
     directAudioSupported: previous.directAudioSupported

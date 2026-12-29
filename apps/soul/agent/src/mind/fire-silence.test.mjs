@@ -114,6 +114,35 @@ for (const streamed of [true, false]) {
   });
 }
 
+for (const streamed of [true, false]) {
+  test("検索だけなら空警告なしで無言。壊れた目印や別の依頼には広げない streamed=" + streamed, async (t) => {
+    let reply;
+    const f = fixture({
+      async ask(_, { onTextDelta, onTextDone }) {
+        if (streamed) {
+          for (const ch of reply) {
+            onTextDelta(ch);
+            onTextDone();
+          }
+        }
+        // 逐次の依頼を最終本文に再掲しない場合も、配送と空判定は同じ入力を見る。
+        return { replyText: streamed ? "" : reply };
+      }
+    }, { brain: streamed ? "codex" : "claude" });
+    t.after(() => f.orch.dispose());
+    reply = " \n<recall 白銀の城 前回>　";
+    assert.equal((await f.orch.fire()).reason, "intentional-silence");
+    assert.deepEqual(f.requests, ["白銀の城 前回"]);
+    assert.deepEqual(f.diagnostics, []);
+    const invalid = ["<recall >", "<recall \u200b>", "<recall 未完", "<recall:誤り>", "<local_task 資料>",
+      "<recall 依頼><local_task 別件>", "<silent><recall 前回>", "<recall 次><recall>"];
+    for (reply of invalid) assert.equal((await f.orch.fire()).reason, "empty-reply", reply);
+    assert.deepEqual(f.diagnostics.map(({ type }) => type), invalid.map(() => "fireEmptyReply"));
+    assert.deepEqual(f.requests, ["白銀の城 前回", "資料", "依頼", "別件", "前回", "次"]);
+    f.verifyQuiet();
+  });
+}
+
 test("空・不完全・重複・依頼との混在は単独の沈黙と区別し、有効な依頼だけを渡す", async () => {
   const replies = ["", " \u200b\n", " \u200b<", "<s", "<si", "<silent", "<silent/>", "</silent>",
     "<silent><silent>", "<silent><recall 前の話><local_task 資料>"];

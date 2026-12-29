@@ -19,9 +19,10 @@ test("教えのファイル: skills/recall.md があり、見出し欄を落と�
   assert.ok(!text.startsWith("---"), "見出し欄は①に渡さない");
   assert.ok(!/^name:/m.test(text));
   assert.match(text, /<recall 頼みごと>/);
-  assert.match(text, /黙るときだけ、.*<silent> だけを返してください/);
-  assert.match(text, /先に一言しゃべってから/);
-  assert.match(text, /配信者に「思い出して」/);
+  assert.match(text, /思い出しを頼まずに黙るときは、.*<silent> だけを返してください/);
+  assert.match(text, /黙って目印だけを返せます。.*<silent> は添えません/);
+  assert.match(text, /配信者に「思い出して」.*自然に一言応じて/);
+  assert.match(text, /自分から調べた結果は、黙ったままでも.*あとで話しても/);
   assert.match(text, /当てずっぽう/);
   assert.match(text, /待たずに/);
   assert.match(text, /目印は声には出ません/);

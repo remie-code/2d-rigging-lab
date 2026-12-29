@@ -24,6 +24,7 @@ import {
   buildRecallRequest,
   buildRecallFoundInstruction,
   buildRecallNotFoundInstruction,
+  buildRecallFailedInstruction,
   buildRecallDeferredNote,
   buildRecallNotFoundDeferredNote,
   buildRecallSilentFoundNote,
@@ -149,12 +150,17 @@ test("Domain F ④: 通話の語で組んだ固定の指示と頼み・①に渡
     assert.ok(text.includes("過去の配信や通話の記録"), text);
     assert.equal(text.includes("過去の配信の記録"), false, text);
   }
+  for (const text of [results[0], results[1], buildRecallFailedInstruction({ request: "前回", wording: CALL_WORDING })]) {
+    assert.match(text, /黙ったままでも.*あとで話しても.*相手に頼まれていたら.*自然に答え/);
+  }
 });
 
 test("Domain F skills/recall.md: 通話の語で差すと「過去の配信や通話の記録」「通話の相手」・印は残らない", () => {
   const body = loadSoulSkills({ names: ["recall"], wording: CALL_WORDING });
   assert.ok(body.startsWith("過去の配信や通話の記録を思い出したいときは、"));
-  assert.ok(body.includes("- 通話の相手に「思い出して」「覚えてる？」と頼まれたときも同じようにします。"));
+  assert.match(body, /黙って目印だけを返せます。.*<silent> は添えません/);
+  assert.match(body, /通話の相手に「思い出して」「覚えてる？」と頼まれたときは、自然に一言応じて/);
+  assert.match(body, /自分から調べた結果は、黙ったままでも.*あとで話しても/);
   assert.deepEqual(venueWordingMarks(body), []);
 });
 

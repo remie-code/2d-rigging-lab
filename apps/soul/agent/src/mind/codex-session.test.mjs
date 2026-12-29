@@ -2755,6 +2755,46 @@ test("短期記憶: 空の場と直接音声の一時スレッドは正常版を
   });
 });
 
+for (const stale of [false, true]) {
+  test("Codex の復元後の再試行で一節を再検査し、受理された入力だけを受領とする stale=" + stale, async () => {
+    const { createFireOrchestrator } = await import("./fire-orchestrator.mjs");
+    const { createTranscriptBuffer } = await import("../ears/transcript-buffer.mjs");
+    await withScratch(async scratch => {
+      const received = [];
+      let current = true;
+      const f = memoryFixture(scratch, {
+        onTurn(request, api) {
+          if (f.harness.turnRequests.length === 1) {
+            current = !stale;
+            return api.rpcError(request, "rejected");
+          }
+          return successfulTurn(api, request, "<silent>");
+        }
+      });
+      f.beginSave("final").save(initialMemory);
+      const buffer = createTranscriptBuffer();
+      buffer.append({ startMs: 0, endMs: 1, text: "会話を続ける" });
+      const orch = createFireOrchestrator({ session: f.session, getBuffer: () => buffer, body: false });
+      try {
+        const result = await orch.fire({ longTerm: {
+          date: "2026-01-01", source: "test.md#L1", excerpt: "一節の秘密", occurrenceId: 1,
+          isCurrent: () => current, received: id => received.push(id)
+        } });
+        assert.equal(result.reason, "intentional-silence");
+        assert.equal(f.harness.turnRequests.length, 2);
+        const [first, second] = f.harness.turnRequests.map(turn => JSON.stringify(turn.params.input));
+        assert.match(first, /一節の秘密/);
+        assert.match(second, /会話を続ける/);
+        assert.equal(second.includes("一節の秘密"), !stale);
+        assert.deepEqual(received, stale ? [] : [result.fireId]);
+      } finally {
+        orch.dispose();
+        await f.session.dispose();
+      }
+    });
+  });
+}
+
 for (const mode of ["rejected", "missing-id", "accepted-then-failed", "retry-stale", "retry-current", "retry-accepted"]) {
   test("reflection follows the accepted attempt only: " + mode, async () => {
     await withScratch(async scratch => {

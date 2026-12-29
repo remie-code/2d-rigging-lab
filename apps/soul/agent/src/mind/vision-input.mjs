@@ -1,7 +1,9 @@
 // @ts-check
 
 /** @typedef {{ isCurrent: () => boolean; frameCount: number; instructionSuffix: string;
- *   onDispatch: (included: boolean) => void; requiresScreen?: boolean; ownsVenue?: () => boolean;
+ *   onDispatch: (included: boolean, pendingAcceptance?: boolean) => void; requiresScreen?: boolean; ownsVenue?: () => boolean;
+ *   beforePrepare?: () => void; prepareMemory?: (input: any) => any;
+ *   onMemoryDispatched?: () => void; onMemoryAccepted?: () => void;
  *   onAccepted?: (jpegFrames: readonly Buffer[]) => void;
  *   refreshInstruction?: () => string }} VisionInputGuard */
 
@@ -14,19 +16,25 @@ export class StaleIntuitionError extends Error {}
  */
 export function prepareVisionInput(input, guard) {
   if (!guard) return { input, included: true };
+  guard.beforePrepare?.();
   const replacement = guard.refreshInstruction?.();
   if (guard.ownsVenue?.() === false) throw new StaleIntuitionError();
   if (!guard.isCurrent()) {
     if (guard.requiresScreen) throw new StaleIntuitionError();
-    return { input: omitStaleScreen(input, guard), included: false };
+    const remaining = omitStaleScreen(input, guard);
+    return { input: guard.prepareMemory ? guard.prepareMemory(remaining) : remaining, included: false };
   }
   if (replacement != null && replacement !== guard.instructionSuffix) {
-    const first = input[guard.frameCount];
+    const first = typeof input === "string" ? { text: input } : input[guard.frameCount];
     if (!first?.text?.endsWith(guard.instructionSuffix)) throw new StaleIntuitionError();
-    input = input.slice();
-    input[guard.frameCount] = { ...first, text: first.text.slice(0, -guard.instructionSuffix.length) + replacement };
+    const text = first.text.slice(0, -guard.instructionSuffix.length) + replacement;
+    if (typeof input === "string") input = text;
+    else {
+      input = input.slice();
+      input[guard.frameCount] = { ...first, text };
+    }
   }
-  return { input, included: true };
+  return { input: guard.prepareMemory ? guard.prepareMemory(input) : input, included: true };
 }
 
 /**

@@ -97,6 +97,9 @@ import { createYouTubeComments } from "../chat/youtube-comments.mjs";
 import { toWireEntry } from "./cockpit-public-transcript.mjs";
 import { createBargeInGate } from "../mind/barge-in.mjs";
 import { createVisualThinking } from "./visual-thinking.mjs";
+import { createLongTermVenue } from "./long-term-venue.mjs";
+import { createLongTermIntuitionControl, validLongTermPreference } from "./long-term-intuition-control.mjs";
+import { normalizeLongTermIntuitionSettings } from "../long-term-intuition/settings.mjs";
 import { createFireScheduler } from "../mind/fire-scheduler.mjs";
 import {
   createSpeakNowController,
@@ -122,6 +125,7 @@ import { createVenueTaskResources } from "./venue/task-resources.mjs";
 import { createReflectionWorkspace } from "../mind/reflection-workspace.mjs";
 import { createRecallDesk } from "../mind/recall-desk.mjs";
 /** @typedef {import("../mind/recall.mjs").RecallPhotos} RecallPhotos */
+/** @typedef {import("../mind/recall-context.mjs").RecallContext} RecallContext */
 /** @typedef {import("../mind/recall.mjs").RecallResult} RecallResult */
 import { RECALL_JUDGE_TIMEOUT_MS, resolveRecallAvoidQuestions } from "../mind/recall.mjs";
 import { resolveVenueWording } from "../mind/venue-wording.mjs";
@@ -584,6 +588,8 @@ export function enumerateDevices(options = {}) {
  *   setDirectAudioEnabled: (experience: "stream" | "discord", enabled: boolean) => boolean;
  *   getVisualIntuitionSettings: () => { stream: boolean; discord: boolean };
  *   setVisualIntuitionEnabled: (venue: "stream" | "discord", enabled: boolean) => boolean;
+ *   getLongTermIntuitionSettings: () => ReturnType<typeof normalizeLongTermIntuitionSettings>;
+ *   setLongTermIntuitionSettings: (venue: "stream" | "discord", value: { enabled: boolean; threshold: number }) => boolean;
  *   getVisionHistory: () => ReturnType<typeof normalizeVisionHistorySettings>;
  *   setVisionHistory: (value: unknown) => void;
  * }}
@@ -593,6 +599,7 @@ export function createInMemorySettingsStore(initialDevice = null, initialChannel
   let lastChannelUrl = initialChannelUrl;
   let streamOcrEnabled = true;
   const visualIntuition = { stream: true, discord: true };
+  const longTermIntuition = normalizeLongTermIntuitionSettings();
   let visionHistory = normalizeVisionHistorySettings();
   const directAudio = { stream: false, discord: false };
   const windowAudio = { stream: false, discord: false };
@@ -606,6 +613,12 @@ export function createInMemorySettingsStore(initialDevice = null, initialChannel
       lastChannelUrl = url;
     },
     getVisualIntuitionSettings: () => ({ ...visualIntuition }),
+    getLongTermIntuitionSettings: () => normalizeLongTermIntuitionSettings(longTermIntuition),
+    setLongTermIntuitionSettings(venue, value) {
+      if (!validLongTermPreference(venue, value)) throw new TypeError("invalid long-term intuition preference");
+      longTermIntuition[venue] = { enabled: value.enabled, threshold: value.threshold };
+      return true;
+    },
     setVisualIntuitionEnabled(venue, enabled) {
       visualIntuition[venue] = enabled;
       return true;
@@ -660,6 +673,8 @@ const MAX_PORT_REROLLS = 50;
  * @param {number} [options.transcriptHistory=DEFAULT_TRANSCRIPT_HISTORY]  状態に載せる直近転写件数。
  * @param {{ getLastDevice: () => any; setLastDevice: (d: any) => any; getStreamOcrEnabled?: () => boolean; setStreamOcrEnabled?: (enabled: boolean) => void; getVisionHistory?: () => unknown; setVisionHistory?: (settings: unknown) => void;
  *   getVisualIntuitionSettings?: () => { stream: boolean; discord: boolean }; setVisualIntuitionEnabled?: (venue: "stream" | "discord", enabled: boolean) => boolean;
+ *   getLongTermIntuitionSettings?: () => ReturnType<typeof normalizeLongTermIntuitionSettings>;
+ *   setLongTermIntuitionSettings?: (venue: "stream" | "discord", value: { enabled: boolean; threshold: number }) => boolean;
  *   getDirectAudioSettings?: () => { stream: boolean; discord: boolean }; setDirectAudioEnabled?: (experience: "stream" | "discord", enabled: boolean) => boolean;
  *   getWindowProcess?: (kind: "stream" | "discord") => string | null;
  *   getWindowAudioSettings?: () => { stream: boolean; discord: boolean }; setWindowAudioEnabled?: (experience: "stream" | "discord", enabled: boolean) => boolean }} [options.settingsStore]
@@ -693,6 +708,10 @@ const MAX_PORT_REROLLS = 50;
  *   未注入なら visionTarget:null。
  * @param {(hooks: {onReady: () => void, onReset: () => void, onEvent: (event: object) => void, nowImpl: () => number}) => any} [options.visualExperienceFactory]
  * @param {(event: object) => void} [options.onVisualIntuition]
+ * @param {() => {roleId: string, dir: string, ready: Promise<unknown>} | null} [options.getLongTermMemoryPlace]
+ * @param {() => object} [options.getLongTermIntuitionSettings]
+ * @param {typeof import("../long-term-intuition/runtime.mjs").createLongTermRuntime} [options.longTermRuntimeFactory]
+ * @param {(event: object) => void} [options.onLongTermIntuition]
  * @param {typeof createReflectionWorkspace} [options.reflectionWorkspaceFactory]
  * @param {Pick<ReturnType<typeof import("../eyes/vision-history.mjs").createVisionHistory>, "setSource" | "stop">} [options.visionHistory]
  * @param {Parameters<typeof createGameDialogueOcrScheduler>[0] & { getTarget: () => string | null }} [options.gameDialogueOcr]
@@ -725,14 +744,15 @@ const MAX_PORT_REROLLS = 50;
  *   onAsk: (info: object) => void;
  *   onTrace: (trace: object) => void;
  *   onLatency: (info: object) => void;
- *   onRecallRequest: (info: { request: string; fireId: number | null }) => void;
+ *   onRecallRequest: (info: { request: string; fireId: number | null; recallContext?: RecallContext }) => void;
+ *   getRecallScope?: (buffer: any) => import("../mind/recall-context.mjs").RecallScope | null;
  *   onLocalTaskRequest: (info: { request: string; fireId: number | null }) => void;
  *   canRequestRecall: (buffer: any) => boolean;
  *   getDirectAudioInput: (buffer: any) => ReturnType<ReturnType<typeof createVenueDirectAudio>["getInput"]>;
  *   initialKilled: boolean;
  * }) => { fire: (fireOptions?: object) => Promise<object>; getState: () => string; dispose: () => void;
  *   interrupt?: (atMs?: number) => Promise<object>; kill?: (atMs?: number) => Promise<object>; revive?: () => void; getKilled?: () => boolean;
- *   deferInstruction?: (text: string, source?: string, recallPhotos?: RecallPhotos) => boolean;
+ *   deferInstruction?: (text: string, source?: string, recallPhotos?: RecallPhotos, recallContext?: RecallContext) => boolean;
  *   discardDeferredInstructions?: (source: string) => void }} [options.fireOrchestratorFactory]
  *   発火オーケストレータのファクトリ（S3 Domain A の追加的結線・未注入時は POST /api/fire・/api/vision-fire
  *   が 503）。cockpit が握る getBuffer（= 場の会話の正本・場が閉じていれば null）と broadcast フックを渡し、
@@ -1280,6 +1300,20 @@ export function createCockpitServer(options = {}) {
   const pipelineFactory = options.pipelineFactory ?? createEarPipeline;
   const enumerateDevicesImpl = options.enumerateDevicesImpl ?? enumerateDevices;
   const nowImpl = options.nowImpl ?? Date.now;
+  let lastLongTermRevision = 0;
+  let longTermChangePending = false;
+  const longTermControl = createLongTermIntuitionControl({
+    initial: options.getLongTermIntuitionSettings?.() ?? settings.getLongTermIntuitionSettings?.(),
+    now: nowImpl,
+    onChange() {
+      if (longTermChangePending) return;
+      longTermChangePending = true;
+      queueMicrotask(() => {
+        longTermChangePending = false;
+        if (!closed && lastLongTermRevision !== longTermControl.revision()) broadcastState();
+      });
+    }
+  });
   const gameDialogueOcr = options.gameDialogueOcr
     ? createGameDialogueOcrScheduler({
         nowImpl, ...options.gameDialogueOcr,
@@ -1676,6 +1710,7 @@ export function createCockpitServer(options = {}) {
   /** @param {boolean} enabled */
   function setSelfFireEnabled(enabled) {
     if (!enabled) visualThinking?.mute();
+    if (!enabled) longTermVenue?.mute();
     if (discordVenueOptions) discordVenueOptions.selfFire = enabled === true;
     else fireScheduler?.setEnabled(enabled === true);
     return effectiveSelfFire();
@@ -1756,6 +1791,15 @@ export function createCockpitServer(options = {}) {
   let fireInFlight = 0;
   /** @type {ReturnType<typeof createVisualThinking> | null} */
   let visualThinking = null;
+  /** @type {ReturnType<typeof createLongTermVenue> | null} */
+  let longTermVenue = null;
+  function wakeIntuitions() {
+    visualThinking?.wake();
+    longTermVenue?.thinking()?.wake();
+  }
+  function standaloneIntuition() {
+    return !!visualThinking?.standalone() || !!longTermVenue?.thinking()?.standalone();
+  }
   /** @type {{ fireId?: number, windowSeqs?: number[] } | null} */
   let deferredManualAsk = null;
   // speak-now の相槌の発火がまだ片付いていない間か（backchannel.md §2）。この間に orchestrator が speaking に
@@ -1907,6 +1951,7 @@ export function createCockpitServer(options = {}) {
       // S5「目が開く」: 視覚発火の対象ウインドウの現況（未注入なら null）。
       visionHistory: visionHistorySettings,
       visualIntuition: { ...visualIntuition }, visualIntuitionRevision,
+      ...longTermControl.snapshot(),
       ...windowCaptureSnapshot(),
       // S6「会話が続く」: 自発発火の現況（scheduler 未生成 = orchestrator 未注入なら null）。
       selfFire: fireScheduler ? { enabled: effectiveSelfFire() } : null,
@@ -2054,6 +2099,7 @@ export function createCockpitServer(options = {}) {
     refreshStateWarnings();
     const value = snapshot();
     lastCaptureState = value.windowCapture;
+    lastLongTermRevision = value.longTermIntuitionRevision;
     broadcast("state", value);
   }
 
@@ -2157,7 +2203,7 @@ export function createCockpitServer(options = {}) {
   function handleVenueVad(e) {
     neutral?.refreshParticipation();
     if (e && (e.type === "speechEnd" || e.type === "speechCancel")) lastSpeechEndAtMs = nowImpl();
-    if (e?.type === "speechEnd" || e?.type === "speechCancel") visualThinking?.wake();
+    if (e?.type === "speechEnd" || e?.type === "speechCancel") wakeIntuitions();
     broadcast("vad", {
       type: e.type,
       tMs: e.tMs,
@@ -2228,6 +2274,7 @@ export function createCockpitServer(options = {}) {
       ...venueEarsControl,
       voiceLinkDetached() {
         if (isVenueOpen() !== true) return;
+        longTermVenue?.sync();
         syncDirectAudio();
         syncVisualSources();
       },
@@ -2325,6 +2372,7 @@ export function createCockpitServer(options = {}) {
 
   /** 外から渡された体験の口の状態が変わった（snapshot を放送し直す）。 */
   function venueExperienceChanged() {
+    longTermVenue?.sync();
     syncDirectAudio();
     syncVisualSources();
     if (!closed) broadcastState();
@@ -2928,6 +2976,7 @@ export function createCockpitServer(options = {}) {
         // viewer = handleTranscript 内で no-op ★二重発火の断ち）。scheduler は soul 発話を不応期の基点に使うため
         // you / soul 両方を要る。viewer は scheduler 内で無視される。
         visualThinking?.transcript(entry);
+        longTermVenue?.thinking()?.transcript(entry);
         if (fireScheduler) fireScheduler.handleTranscript(entry);
         // speak-now: you の転写 1 件ごとに判定（soul/viewer は部品内で無視・モード外/OFF/KILL も部品内で無視）。
         if (speakNow) speakNow.handleTranscript(entry);
@@ -2963,6 +3012,7 @@ export function createCockpitServer(options = {}) {
     }
     venueTranscriptUnsubs = [];
     venueTranscript = null;
+    longTermVenue?.sync();
     syncDirectAudio();
   }
 
@@ -3420,10 +3470,14 @@ export function createCockpitServer(options = {}) {
         venueLifecycle.warnOnClose("workspace");
         broadcast("diagnostic", { type: "reflectionWorkspaceFailed" });
       }
+      longTermVenue?.sync();
+      longTermControl.syncKilledVenue(killed ? venueExperience?.kind : null);
       syncVisualSources();
       openNeutral();
     },
     onClosing() {
+      longTermVenue?.sync();
+      longTermControl.syncKilledVenue(null);
       visualThinking?.cancel();
       neutral?.close();
       syncDirectAudio();
@@ -4032,6 +4086,7 @@ export function createCockpitServer(options = {}) {
       handleVisionTarget,
       handleVisionHistory,
       handleVisualIntuition,
+      handleLongTermIntuition,
       handleVisionFire,
       handleAudioDevices,
       handleAudioDevice,
@@ -4201,6 +4256,18 @@ export function createCockpitServer(options = {}) {
       broadcastState();
     }
     sendJson(res, 200, { visualIntuition: { ...visualIntuition }, visualIntuitionRevision });
+  }
+
+  async function handleLongTermIntuition(req, res) {
+    if (req.method === "POST") {
+      const input = await readJsonBodyStrict(req);
+      const status = input.ok ? longTermControl.save(input.value, settings.setLongTermIntuitionSettings?.bind(settings)) : 400;
+      if (status !== 200) return sendJson(res, status, {
+        error: status === 400 ? "長期的直観の設定を読み取れない" : "長期的直観の設定を保存できない"
+      });
+      longTermVenue?.sync();
+    }
+    sendJson(res, 200, longTermControl.snapshot());
   }
 
   async function handleVisionHistory(req, res) {
@@ -4431,6 +4498,8 @@ export function createCockpitServer(options = {}) {
     killed = body.killed; // 正本更新。
     if (killed) visualThinking?.cancel();
     if (killed !== killedBefore) {
+      longTermVenue?.sync("killed");
+      longTermControl.syncKilledVenue(killed && venueLifecycle.phase === "open" ? venueExperience?.kind : null);
       if (killed) neutral?.close();
       else openNeutral(true);
     }
@@ -4450,7 +4519,7 @@ export function createCockpitServer(options = {}) {
     }
     broadcastState();
     if (!killed) deliverLocalTaskResult();
-    if (!killed) visualThinking?.wake();
+    if (!killed) wakeIntuitions();
     sendJson(res, 200, snapshot());
   }
 
@@ -4816,6 +4885,9 @@ export function createCockpitServer(options = {}) {
       getScreenRecorder: (buffer) => venueLifecycle.phase === "open" && buffer === venueTranscript
         ? reflectionWorkspace?.accept : undefined,
       canRequestRecall: (buffer) => venueLifecycle.phase === "open" && buffer === venueTranscript,
+      ...(options.getLongTermMemoryPlace && {
+        getRecallScope: (buffer) => longTermVenue?.recallScope(buffer) ?? null
+      }),
       getDirectAudioInput,
       ...(windowAudio ? { getWindowAudioInput } : {}),
       getChatMaterials: (buffer) => buffer === venueTranscript && venueLifecycle.phase === "open" && venueExperience?.kind === "discord"
@@ -4860,8 +4932,11 @@ export function createCockpitServer(options = {}) {
         if (state === "idle" && commentReact) commentReact.notifyIdle();
         // 思い出しの係: 喋り終わって手が空いたら、届ける結果を片付ける（recall-flow.md §4）。
         if (state === "idle" && recallDesk) recallDesk.notifyIdle();
-        if (state === "idle") visualThinking?.wake();
-        if (state === "speaking") visualThinking?.speaking();
+        if (state === "idle") wakeIntuitions();
+        if (state === "speaking") {
+          visualThinking?.speaking();
+          longTermVenue?.thinking()?.speaking();
+        }
       },
       onFire: (info) => {
         broadcast("fire", info);
@@ -4899,7 +4974,9 @@ export function createCockpitServer(options = {}) {
       onUsage: (info) => broadcast("usage", { ...info, brain: typeof brainStatusImpl === "function" ? (brainStatusImpl()?.brain ?? null) : null }),
       // 記憶の作り直し Wave 3: 返事の中の思い出しの目印（返事が終わったあとに 1 つずつ）を思い出しの係へ。
       onRecallRequest: (info) => {
-        if (!closed && venueLifecycle.phase === "open" && recallDesk && typeof info?.request === "string") recallDesk.request(info.request);
+        if (!closed && venueLifecycle.phase === "open" && recallDesk && typeof info?.request === "string") {
+          recallDesk.request(info.request, info.recallContext);
+        }
       },
       onLocalTaskRequest: (info) => {
         const resources = getActiveVenueTaskResources();
@@ -4973,8 +5050,8 @@ export function createCockpitServer(options = {}) {
     makeFireScheduler = ({ enabled, verbosity }) => fireSchedulerFactory({
       enabled,
       verbosity,
-      isBusy: () => !!visualThinking?.standalone() || /** @type {any} */ (fireOrchestrator).getState() !== "idle",
-      canDeferResponse: () => !!visualThinking?.standalone(),
+      isBusy: () => standaloneIntuition() || /** @type {any} */ (fireOrchestrator).getState() !== "idle",
+      canDeferResponse: standaloneIntuition,
       // Name variants are handling-time providers. They share the current
       // registry identity with Whisper/public state and therefore switch
       // families without recreating the scheduler.
@@ -5043,7 +5120,7 @@ export function createCockpitServer(options = {}) {
           });
         },
         onJudgment: (j) => {
-          visualThinking?.wake();
+          wakeIntuitions();
           if (j.choice !== "wait") {
             // 判定の行: きっかけの seq と行き先（fire / drop-busy / drop-inactive / skip-interval）も載せる（§9）。
             broadcast("selfFire", {
@@ -5059,7 +5136,7 @@ export function createCockpitServer(options = {}) {
           reportSpeakNow({ ok: true, ...j });
         },
         onError: (e) => {
-          visualThinking?.wake();
+          wakeIntuitions();
           broadcast("selfFire", {
             kind: "speak-now-judgment",
             error: e.message,
@@ -5107,7 +5184,7 @@ export function createCockpitServer(options = {}) {
         return requestSelfFire("comment-react", fireOptions, { commentIds: fireOptions.cause.commentIds.slice() });
       },
       onJudgment: (j) => {
-        visualThinking?.wake();
+        wakeIntuitions();
         if (j.choice === "react") {
           broadcast("selfFire", {
             kind: "comment-judgment",
@@ -5123,7 +5200,7 @@ export function createCockpitServer(options = {}) {
         reportComment({ stage: "react", ok: true, ...j });
       },
       onError: (e) => {
-        visualThinking?.wake();
+        wakeIntuitions();
         broadcast("selfFire", { kind: "comment-judgment", error: e.message, latencyMs: e.latencyMs, commentId: e.commentId, trigger: e.trigger });
         reportComment({ stage: "react", ok: false, trigger: e.trigger, commentId: e.commentId, error: e.message, latencyMs: e.latencyMs });
         warnJudgeError("comment-react", e.message);
@@ -5169,8 +5246,9 @@ export function createCockpitServer(options = {}) {
         fire: (fireOptions) => ownsVenue() ? requestSelfFire("recall", fireOptions)
           : Promise.resolve({ fired: false, reason: "stream-not-open" }),
         // 避けた・発火できなかった・自発 OFF: 次の ask の先頭に 1 回だけ黙って前置きする。
-        defer: (text, recallPhotos) => {
+        defer: (text, recallPhotos, recallContext) => {
           if (!ownsVenue()) return false;
+          if (recallContext) return fireOrchestrator?.deferInstruction?.(text, "recall", recallPhotos, recallContext) ?? false;
           if (recallPhotos?.length) return fireOrchestrator?.deferInstruction?.(text, "recall", recallPhotos) ?? false;
           return fireOrchestrator?.deferInstruction?.(text, "recall") ?? false;
         },
@@ -5221,7 +5299,7 @@ export function createCockpitServer(options = {}) {
    * 失敗で常駐を殺さない）。結果（fired/reason）が判明してから broadcast する（同期 throw も非同期
    * rejection もどちらも "fired:false" として扱う）。
    * @param {string | undefined} kind
-   * @param {{ vision?: boolean | "preferred"; instruction?: string; cause?: object; recallPhotos?: RecallPhotos }} fireOptions  vision:false（と省略）は画面を撮らない通常発火
+   * @param {{ vision?: boolean | "preferred"; instruction?: string; cause?: object; recallPhotos?: RecallPhotos; recallContext?: RecallContext }} fireOptions  vision:false（と省略）は画面を撮らない通常発火
    *   （思い出しの係）。speak-now は相槌も含めて画面を見る "preferred"（相槌は 2026-10-17 改め）。instruction はその 1 回だけ
    *   先頭に付ける内部指示（相槌・コメント反応・思い出し）。cause はきっかけ（orchestrator が受理・遅延に載せる）。
    * @param {object} [extra]  selfFire SSE に足す付随情報（コメント反応の commentIds = どのコメントで発火したか）。
@@ -5291,6 +5369,10 @@ export function createCockpitServer(options = {}) {
     onReady: () => visualThinking?.wake(),
     onReset: () => visualThinking?.reset()
   });
+  const intuitionBusy = () => fireInFlight > 0 || fireOrchestrator?.getState() !== "idle";
+  const judging = () => !!pipeline?.userSpeaking?.() ||
+    !!speakNow?.inFlight() || !!speakNow?.pendingWhileBusy() ||
+    !!commentReact?.inFlight() || !!commentReact?.heldCount();
   if (visualExperience) {
     visualThinking = createVisualThinking({
       experience: visualExperience, nowImpl, onEvent: reportVisualIntuition, fire: trackFire,
@@ -5299,10 +5381,35 @@ export function createCockpitServer(options = {}) {
       enabled: effectiveSelfFire,
       available: () => !closed && !killed && venueLifecycle.phase === "open" &&
         !venueOutsideVoice() && venueConnectionStatus() !== "disconnected",
-      busy: () => fireInFlight > 0 || fireOrchestrator?.getState() !== "idle",
-      judging: () => !!pipeline?.userSpeaking?.() ||
-        !!speakNow?.inFlight() || !!speakNow?.pendingWhileBusy() ||
-        !!commentReact?.inFlight() || !!commentReact?.heldCount()
+      busy: intuitionBusy, judging
+    });
+  }
+
+  if (fireOrchestrator && options.getLongTermMemoryPlace) {
+    const getPlace = options.getLongTermMemoryPlace;
+    longTermVenue = createLongTermVenue({
+      connection() {
+        if (closed || killed || venueLifecycle.phase !== "open" || !venueTranscript) return null;
+        const discord = venueExperience?.kind === "discord";
+        const vc = discord ? venueExperience.voiceChannelKey() : null;
+        if (discord && (venueConnectionStatus() !== "joined" || !vc)) return null;
+        const roleId = currentRoleIdentity()?.id;
+        const place = isRoleId(roleId) && typeof leadRole()?.recall?.run === "function" ? getPlace() : null;
+        return {
+          venue: discord ? "discord" : "stream", lifecycle: venueLifecycle.generation, vc,
+          buffer: venueTranscript, roleId, place: place && place.roleId === roleId && place.dir ? place : null
+        };
+      },
+      getSettings: longTermControl.settings,
+      createRuntime: options.longTermRuntimeFactory,
+      nowImpl, fire: trackFire, canSpeak: effectiveSelfFire,
+      busy: intuitionBusy, judging,
+      onDiagnostic(event) {
+        if (closed) return;
+        longTermControl.observe(event);
+        broadcast("longTermIntuition", event);
+        return options.onLongTermIntuition?.(event);
+      }
     });
   }
 
@@ -5310,9 +5417,10 @@ export function createCockpitServer(options = {}) {
   // take pending images. A refused concurrent request must leave them intact.
   /** @param {any} requested @returns {Promise<any>} */
   async function trackFire(requested, resumedManual = false) {
-    const deferred = visualThinking?.defer(requested);
+    const deferred = visualThinking?.defer(requested) ?? longTermVenue?.thinking()?.defer(requested);
     if (deferred) return deferred;
-    const fireOptions = visualThinking?.merge(requested) ?? requested;
+    const visual = visualThinking?.merge(requested) ?? requested;
+    const fireOptions = longTermVenue?.thinking()?.merge(visual) ?? visual;
     const judge = speakNow;
     if (resumedManual) deferredManualAsk = {};
     fireInFlight += 1;
@@ -5323,6 +5431,7 @@ export function createCockpitServer(options = {}) {
       return result;
     } finally {
       fireInFlight -= 1;
+      fireOptions.longTerm?.settled(result);
       if (resumedManual) {
         // A resumed manual reply may already have read the speech that
         // arrived during standalone inference. Keep later and unsuccessful
@@ -5340,7 +5449,7 @@ export function createCockpitServer(options = {}) {
       if (commentReact) commentReact.notifyIdle();
       if (recallDesk) recallDesk.notifyIdle();
       deliverLocalTaskResult();
-      visualThinking?.wake();
+      wakeIntuitions();
     }
   }
 
@@ -5563,6 +5672,7 @@ export function createCockpitServer(options = {}) {
     /** 記憶の現況（memoryStatus）が変わったことを知らせる口（記録中の始まり・終わり）。SSE "state" で押す。 */
     memoryStatusChanged() {
       if (closed) return;
+      longTermVenue?.sync();
       broadcastState();
     },
     /** 状態とログへ通知する。リセットの失敗は操作した画面が POST の結果から通知する。 */
@@ -5662,6 +5772,7 @@ export function createCockpitServer(options = {}) {
     async close() {
       if (closed) return;
       closed = true;
+      longTermVenue?.close();
       visualThinking?.cancel();
       options.windowCapture?.onChange(null);
       neutral?.close();

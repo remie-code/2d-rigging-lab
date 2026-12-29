@@ -1,6 +1,15 @@
 # AI Cohost Experiments Map
 
+- [白銀の城での長期的直観](long-term-intuition-silver-palace-2026-12-29.md)　77発話と過去の共有体験、呼び名の仮説、再照合の限界。ログは増やさない。
+
+- [長期的直観の区間と感度](long-term-intuition-windows.md)　12/26近似再生、日記A〜D、D6の24条件と限界。
+- [会話の移ろいと日記の照合](long-term-intuition-sequences.md)　4モデル、両端とDTW、ホーラ・ルー、月光、弦一郎。候補順位と直観の発生を区別する。
+
+- [長期的直観の比較実験](../implementation/waves/long-term-intuition/wave-5-c.md)　3本の録画と二時点の日記。[性能測定](../implementation/waves/long-term-intuition/wave-5-b.md)・[起動手順](../../../apps/soul/experiments/long-term-intuition/README.md)。
+
 - [振り返り用の作業部屋](reflection-workspace.md)　同梱版で圧縮後の同一スレッドから写真を自由選択。読み取り制限の限界も記録。
+
+- [白銀の城での直感の実運用](visual-intuition-silver-palace-2026-12-22.md)　前後半とも20発話。無発話の画像付き推論108件、照合負荷の測定範囲と限界。
 
 - [経験による慣れ](visual-habituation.md)　3本各5分、検出4条件と類似度2条件。[二人が選んだ16・0.38・0.7の再計測](visual-habituation.md#二人が選んだ設定での追加測定)も収録。
 - [視覚の直感を3本の録画で比較](visual-intuition.md)　方式B、各5分。初回各30秒との比較、カード、一時停止、ボス戦の時刻と再現方法。

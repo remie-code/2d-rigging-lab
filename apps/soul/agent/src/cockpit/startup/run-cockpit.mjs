@@ -1125,6 +1125,7 @@ export async function runCockpit(args, remoteVenueId) {
     onMemoryRecord,
     onResetShortTermMemory: shortTermMemory.reset,
     memoryStatus,
+    getLongTermMemoryPlace: () => memoryPlaces.place(),
     // 圧縮を始める大きさ（設定の「頭脳・会話」タブ）: 保存 + 走っている compactor の差し替え・snapshot の compaction。
     onSetCompactThresholdTokens: contextCompactionHooks.onSetCompactThresholdTokens,
     contextCompactionStatus: contextCompactionHooks.contextCompactionStatus,

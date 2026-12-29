@@ -4,6 +4,10 @@
 
 | Path | Status | Content |
 |---|---|---|
+| [長期的直観 D6](long-term-intuition-d6.md) | 4 Wave合格・実機待ち | 8発言・0.70、重複への慣れ、4条件再生 |
+| [長期的直観と無言検索](long-term-intuition-live-wave-plan.md) | 全6波検証済み | ローカル照合、発話と独立した検索、配信・VCへの統合 |
+| [経験と想起の手掛かり](recall-cues-wave-plan.md) | 第2回・全6波合格 | 前日固定、過去5方式と現在4方式を同期比較。[読み合わせ7例](../waves/recall-cues/wave-6-c.md) |
+| [長期的直観の録画実験](long-term-intuition-wave-plan.md) | 全5波合格・読み合わせ実施 | 二時点の経験と反応を同じ映像で比較 |
 | [振り返りと絵日記](reflection-photo-diary-wave-plan.md) | 全5波合格・実配信確認待ち | 本人の作業部屋から次の場での写真Recallまで |
 | [ロールごとの短期記憶](cohost-short-term-memory-wave-plan.md) | 4 Wave独立合格、本人確認待ち | 配信・Discordの次の場へ引き継ぐ。[統合検証](../waves/cohost-short-term-memory/wave-4-completion.md) |
 | [会話本文と頼みごと](conversation-requests-only-wave-plan.md) | 2026-12-14 両Wave独立レビュー合格、本人確認完了 | 表情タグ・旧意図タグの撤去。進行と検証結果は計画に集約 |

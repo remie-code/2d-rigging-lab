@@ -21,7 +21,7 @@ test("依頼の語と別の単語を区別する。確定していない接頭�
 test("空白をまとめ、出現順と元の文字位置を保持する", () => {
   const reply = "😀<local_task  A  の\t話 >合間<recall B><local_task C>";
   assert.deepEqual(parseConversationReply(reply), {
-    speechText: "😀合間",
+    recallOnly: false, speechText: "😀合間",
     requests: [
       { word: "local_task", request: "A の 話", position: 2 },
       { word: "recall", request: "B", position: reply.indexOf("<recall") },
@@ -41,7 +41,7 @@ for (const word of CONTROL_TAG_WORDS) {
     ]) {
       const before = "a < b。<お知らせ>";
       assert.deepEqual(parseConversationReply(before + "<" + word + " " + request + ">" + after), {
-        speechText: before + after,
+        recallOnly: false, speechText: before + after,
         requests: [{ word, request, position: before.length }]
       });
     }
@@ -53,7 +53,7 @@ for (const word of CONTROL_TAG_WORDS) {
         for (const next of CONTROL_TAG_WORDS) {
           const reply = "前<" + word + " 資料1>" + number + body + "後。<" + next + " 次>";
           assert.deepEqual(parseConversationReply(reply), {
-            speechText: "前" + number + body + "後。",
+            recallOnly: false, speechText: "前" + number + body + "後。",
             requests: [
               { word, request: "資料1", position: 1 },
               { word: next, request: "次", position: reply.lastIndexOf("<") }
@@ -63,7 +63,7 @@ for (const word of CONTROL_TAG_WORDS) {
       }
       for (const unfinished of ["本命A", "資料1 "]) {
         assert.deepEqual(parseConversationReply("前<" + word + " " + unfinished + body + "後。"), {
-          speechText: "前" + body + "後。", requests: []
+          recallOnly: false, speechText: "前" + body + "後。", requests: []
         });
       }
     }
@@ -72,7 +72,7 @@ for (const word of CONTROL_TAG_WORDS) {
   test(word + " の中の比較は声に出さず、次の本文を残す", () => {
     for (const request of ["気温 > 30 の記録", "x>0 かつ y<1 の行", "気温 < -5 の記録", "a<b の話", "3>2 の話", "3 > 2 の話", "条件 a < b", "資料A x >= 3 の行"]) {
       assert.deepEqual(parseConversationReply("一言<" + word + " " + request + ">続き<未知>"), {
-        speechText: "一言続き<未知>", requests: [{ word, request, position: 2 }]
+        recallOnly: false, speechText: "一言続き<未知>", requests: [{ word, request, position: 2 }]
       });
     }
   });
@@ -80,15 +80,15 @@ for (const word of CONTROL_TAG_WORDS) {
   test(word + " の未完・不正・空は実行せず、次の行や次の依頼を保つ", () => {
     for (const tail of ["", ">", "  >", ":秘密>", "秘密>", " 秘密。まだ未完", " a<b の話", " 秘密\n", " 秘密\r"]) {
       const reply = "先に<" + word + tail;
-      assert.deepEqual(parseConversationReply(reply), { speechText: "先に" + tail.replace(/[^\r\n]/g, ""), requests: [] });
+      assert.deepEqual(parseConversationReply(reply), { recallOnly: false, speechText: "先に" + tail.replace(/[^\r\n]/g, ""), requests: [] });
     }
     const reply = "先に<" + word + " 秘密<recall 次>\r\nその後";
     assert.deepEqual(parseConversationReply(reply), {
-      speechText: "先に\r\nその後",
+      recallOnly: false, speechText: "先に\r\nその後",
       requests: [{ word: "recall", request: "次", position: reply.lastIndexOf("<recall") }]
     });
     for (const text of ["<smile>", "<nod>またね", "<look-camera>次", "<未知語>", "<custom>続き", "<intent 意図>"]) {
-      assert.deepEqual(parseConversationReply("先に<" + word + " 未完A" + text), { speechText: "先に" + text, requests: [] });
+      assert.deepEqual(parseConversationReply("先に<" + word + " 未完A" + text), { recallOnly: false, speechText: "先に" + text, requests: [] });
     }
   });
 }

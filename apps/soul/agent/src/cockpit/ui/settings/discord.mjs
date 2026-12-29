@@ -1,6 +1,7 @@
 // @ts-check
 import { restoreWindowChoice, windowChoice } from "../../view-logic/settings.mjs";
 import { VisionHistorySettings } from "../vision-history-settings.mjs";
+import { LongTermIntuitionSettings } from "./long-term-intuition.mjs";
 import { WindowAudioSettings } from "../window-audio-settings.mjs";
 import { html, useState, useEffect, useLayoutEffect, useRef } from "../../vendor/htm.preact.standalone.mjs";
 import { STT_ENGINE_OPTIONS } from "../../view-logic/settings.mjs";
@@ -253,6 +254,8 @@ export function DiscordTab({
           saving=${streamPrepSaving}
           save=${saveWindowAudio}
         />
+        <${LongTermIntuitionSettings} venue="discord" settings=${settings}
+          saving=${streamPrepSaving} onSave=${preparation.saveLongTermIntuition} />
         ${discordJoinErrorView.phase === "open" ? html`
           <div class="drawer-note discord-join-note">
             <span class="drawer-hint">${discordVenue ? DISCORD_OPEN_NOTE : STREAM_OPEN_NOTE_IN_DISCORD_PREP}</span>
