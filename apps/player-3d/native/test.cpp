@@ -10,12 +10,18 @@
 bool validStageName(std::string_view name);
 bool sameSharedHandle(HANDLE registered, HANDLE original);
 bool registerFixture(const char* name);
+bool fixturePending(const char* name, bool shared);
+void fixtureResult(HRESULT);
 void fixtureTransfer();
 extern "C" {
     int StageEnableTiming();
     const long long* StageFrameTimes(int*, int*, long long*);
+    const long long* StageGpuWaitTicks();
+    const long long* StageRenderThreads();
     int StageConfigure(const char*, ID3D11Resource*);
     int StageStatus();
+    const char* StageDiagnostic();
+    const char* StageTakeWaitEvent();
     void StageStopping();
     using Event = void (__stdcall *)(int);
     Event StageRenderEvent();
@@ -72,7 +78,7 @@ struct Resource : ID3D11Resource {
     UINT STDMETHODCALLTYPE GetEvictionPriority() override { return 0; }
 };
 
-int main() {
+int main(int argc, char** argv) {
     char peer[256]{}, own[256]{}, third[256]{}, full[256]{};
     const auto id = GetCurrentProcessId();
     sprintf_s(peer, "RiggingLab-Stage-test-%lu-peer", id);
@@ -86,6 +92,19 @@ int main() {
     REQUIRE(!validStageName("RiggingLab-Stage-test-" + std::string(60, 'x')));
 
     Registry registry;
+    if (argc == 2 && !strcmp(argv[1], "owner")) {
+        REQUIRE(registerFixture(own) && fixturePending(own, true));
+        auto event = StageRenderEvent();
+        std::thread wrongThread(event, 2);
+        wrongThread.join();
+        REQUIRE(StageStatus() == -3 && strstr(StageDiagnostic(), "step=access-owner"));
+        REQUIRE(strstr(StageDiagnostic(), "cleanup=ownership-unconfirmed"));
+        StageStopping();
+        event(3);
+        REQUIRE(StageStatus() == -3 && registry.FindSenderName(own));
+        std::puts("PASS wrong owner cannot unlock, unregister, or report Off");
+        return 0; // Terminal fixture, private registry discarded with this process.
+    }
     SpoutSharedMemory memory;
     std::string mapping = std::string(own) + "-test";
     REQUIRE(memory.Create(mapping.c_str(), 256) == SPOUT_CREATE_SUCCESS);
@@ -95,8 +114,13 @@ int main() {
     spoutFrameCount access;
     REQUIRE(access.CreateAccessMutex(own));
     REQUIRE(abandoned(std::string(own) + "_SpoutAccessMutex", [&] { return access.CheckAccess(); }));
+    REQUIRE(strstr(StageDiagnostic(), "wait=0x00000080"));
     REQUIRE(access.CheckAccess());
+    bool timedOut = false;
+    std::thread waiter([&] { timedOut = !access.CheckAccess(); });
+    waiter.join();
     access.AllowAccess();
+    REQUIRE(timedOut && strstr(StageDiagnostic(), "wait=0x00000102"));
 
     int samples = 0, lost = 0;
     long long hz = 0;
@@ -107,6 +131,7 @@ int main() {
     for (int i = 0; i < 131075; ++i) fixtureTransfer();
     auto times = StageFrameTimes(&samples, &lost, &hz);
     REQUIRE(times && samples == 131072 && lost == 3 && times[samples - 1] > times[0]);
+    REQUIRE(StageGpuWaitTicks() && StageRenderThreads()[0] == GetCurrentThreadId());
 
     REQUIRE(registry.create(peer) && registry.active(peer));
     REQUIRE(!registry.RegisterSenderName(peer, false));
@@ -128,10 +153,12 @@ int main() {
     render(1);
     render(2);
     REQUIRE(StageStatus() == -1 && resource.refs == 1 && registry.active(peer));
+    REQUIRE(strstr(StageDiagnostic(), "step=query-texture") && strstr(StageDiagnostic(), "frames=0")
+            && strstr(StageDiagnostic(), "wait=0x00000000"));
     StageStopping();
     REQUIRE(StageStatus() == 3);
     render(3);
-    REQUIRE(StageStatus() == 0 && registry.active(peer));
+    REQUIRE(StageStatus() == -1 && registry.active(peer) && !StageTakeWaitEvent());
 
     REQUIRE(registry.create(own) && registry.active(peer));
     REQUIRE(registry.create(third) && registry.active(peer));
@@ -172,6 +199,74 @@ int main() {
     StageStopping();
     render(3);
     REQUIRE(StageStatus() == 0 && !registry.FindSenderName(own) && registry.active(peer));
+
+    auto receiver = [&] {
+        bool acquired = false;
+        std::thread other([&] {
+            acquired = access.CheckAccess();
+            if (acquired) access.AllowAccess();
+        });
+        other.join();
+        return acquired;
+    };
+    REQUIRE(registerFixture(own) && fixturePending(own, false));
+    render(2);
+    auto transition = [](const char* expected) {
+        auto line = StageTakeWaitEvent();
+        auto duration = line ? strstr(line, "waitMs=") : nullptr;
+        return duration && strtoull(duration + 7, nullptr, 10) >= 10000 &&
+               strstr(line, expected) && strstr(line, "missed=0");
+    };
+    REQUIRE(transition("gpuWait=delayed phase=private"));
+    REQUIRE(strstr(StageDiagnostic(), "phase=private waitMs=10"));
+    REQUIRE(StageStatus() == 2 && receiver() && !StageGpuWaitTicks() && !StageRenderThreads());
+    StageStopping();
+    render(3);
+    REQUIRE(StageStatus() == 3 && registry.FindSenderName(own));
+    fixtureResult(S_OK);
+    render(4);
+    REQUIRE(StageStatus() == 0 && !registry.FindSenderName(own));
+    REQUIRE(transition("gpuWait=stopped phase=private") && !StageTakeWaitEvent());
+
+    REQUIRE(registerFixture(own) && fixturePending(own, true));
+    render(4); // A late stop retry must not touch a later registration.
+    render(2);
+    REQUIRE(transition("gpuWait=delayed phase=shared") && !StageTakeWaitEvent());
+    render(1008);
+    REQUIRE(!StageTakeWaitEvent());
+    REQUIRE(StageStatus() == 2 && !receiver());
+    fixtureResult(S_OK);
+    render(2);
+    REQUIRE(StageStatus() == 2 && receiver() && strstr(StageDiagnostic(), "frames=1 "));
+    REQUIRE(transition("gpuWait=recovered phase=shared") && !StageTakeWaitEvent());
+    REQUIRE(fixturePending(own, true));
+    StageStopping();
+    render(3);
+    render(4);
+    REQUIRE(StageStatus() == 3 && !receiver() && registry.FindSenderName(own));
+    fixtureResult(S_OK);
+    render(4);
+    REQUIRE(StageStatus() == 0 && receiver() && !registry.FindSenderName(own));
+    REQUIRE(transition("gpuWait=delayed phase=shared") && transition("gpuWait=stopped phase=shared"));
+
+    REQUIRE(registerFixture(own) && fixturePending(own, true));
+    fixtureResult(DXGI_ERROR_DEVICE_REMOVED);
+    render(2);
+    REQUIRE(StageStatus() == -1 && receiver() && !registry.FindSenderName(own));
+    REQUIRE(strstr(StageDiagnostic(), "getData=0x887A0005"));
+    StageStopping();
+    render(3);
+    REQUIRE(StageStatus() == -1 && strstr(StageDiagnostic(), "getData=0x887A0005"));
+    REQUIRE(transition("gpuWait=delayed phase=shared") && transition("gpuWait=failed phase=shared"));
+    REQUIRE(registerFixture(own) && fixturePending(own, true));
+    StageStopping();
+    render(3);
+    fixtureResult(DXGI_ERROR_DEVICE_REMOVED);
+    render(4);
+    REQUIRE(StageStatus() == -1 && receiver() && !registry.FindSenderName(own));
+    REQUIRE(transition("gpuWait=delayed phase=shared") && transition("gpuWait=failed phase=shared"));
+    REQUIRE(!StageTakeWaitEvent());
+    std::puts("PASS pending >10s, private/shared access, single wait transitions, stop retry, device error before/during stop");
 
     // Hold the list mutex on a different thread from the release callback.
     REQUIRE(registerFixture(own) && registry.lock());

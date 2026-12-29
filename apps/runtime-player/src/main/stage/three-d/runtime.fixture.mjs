@@ -88,6 +88,10 @@ for await (const text of lines) {
       break;
     }
     case "output":
+      if (!request.enabled && mode === "unconfirmed-release") {
+        reportError("OUTPUT_FAILED", replyTo);
+        break;
+      }
       if (mode === "fatal-during-stop" && !request.enabled) {
         reportError("OUTPUT_FAILED");
         break;

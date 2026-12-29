@@ -1,5 +1,7 @@
 # AI Cohost Map
 
+- [チャッピーの3D演技と姿勢の引き継ぎ](architecture/stage3d-motion-continuity.md)　2026-12-29。制作と再生を分担する方式Cを支持。[6通りの移行と表情更新の試作](experiments/stage3d-motion-continuity.md)まで。製品未統合。
+
 - [長期的直観の試用条件](cognition/long-term-intuition-live.md#2026-12-29-試用条件の更新)　[区間と感度の比較](experiments/long-term-intuition-windows.md)からD6・直近8発言・0.70を選択。[4 Wave合格・実機待ち](implementation/orchestration/long-term-intuition-d6.md)。
 - [長期的直観を本人に届ける](cognition/long-term-intuition-live.md)　[照合結果](experiments/long-term-intuition-sequences.md)から[無言検索と実運用の6 Wave](implementation/orchestration/long-term-intuition-live-wave-plan.md)へ。
 - [長期的直観の録画実験](cognition/long-term-intuition.md) → [「マジで」から始まった読み合わせ](cognition/recall-cues.md)　12月28日。経験の流れと将来の手掛かりを比べる前提。

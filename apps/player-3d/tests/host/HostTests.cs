@@ -171,8 +171,57 @@ static class HostTests
             };
         }
         Check(ReferenceEquals(Debug.LastException, senderFault) && Wire.Disposed);
+        CheckPendingTransfer();
         CheckTimings();
         Console.WriteLine("PASS controls, hidden rendering, output, faults, disconnect, sender disposal failure, missing model and QPC");
+    }
+
+    static void CheckPendingTransfer()
+    {
+        foreach (string outcome in new[] { "released", "failed", "timeout", "disconnect" })
+        {
+            using (var host = new StageHost(Array.Empty<string>()))
+            {
+                Configure(host);
+                Command(host, "output", 2, new { enabled = true });
+                Sender.State = StageSenderState.Active;
+                host.Update(.016f);
+                Reply("outputState", 2);
+                // A pending model transfer keeps the sender active and the host responsive.
+                Wire.NowMs = 10000;
+                Command(host, "ping", 3, new { });
+                Reply("pong", 3);
+                Command(host, "preview", 4, new { visible = false });
+                Check(!(bool)Reply("previewState", 4)["visible"]);
+                Command(host, "output", 5, new { enabled = false });
+                Wire.NowMs = 11999;
+                Wire.Disconnected = outcome == "disconnect";
+                host.Update(.016f);
+                Check(!host.Exited && Wire.Replies.Count == 0 && Sender.State == StageSenderState.Stopping);
+                if (outcome == "released")
+                {
+                    Sender.State = StageSenderState.Off;
+                    host.Update(.016f);
+                    Check(!(bool)Reply("outputState", 5)["enabled"] && !Sender.Unconfirmed);
+                }
+                else
+                {
+                    if (outcome == "failed")
+                    {
+                        Sender.Error = "OUTPUT_FAILED";
+                        Sender.State = StageSenderState.Failed;
+                        host.Update(.016f);
+                    }
+                    Wire.NowMs = 12001;
+                    host.Update(.016f);
+                    Check(host.Exited && host.ExitCode != 0);
+                    if (!Wire.Disconnected)
+                        Check((string)Reply("error", outcome == "failed" ? (int?)null : 5)["code"] == "OUTPUT_FAILED");
+                    Check(Wire.Replies.Count == 0 && Sender.Unconfirmed == (outcome != "failed"));
+                }
+            }
+            Check(StageRenderer.Disposed == (outcome == "released" || outcome == "failed"));
+        }
     }
 
     static void CheckTimings()

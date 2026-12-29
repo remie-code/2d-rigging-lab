@@ -1,5 +1,7 @@
 # AI Cohost Experiments Map
 
+- [チャッピーの3D演技と6通りの移行](stage3d-motion-continuity.md)　振り向き、5本の追加演技、笑いの再試作、個別調整と共通機構、t18・t19の比較と再現手順。
+
 - [白銀の城での長期的直観](long-term-intuition-silver-palace-2026-12-29.md)　77発話と過去の共有体験、呼び名の仮説、再照合の限界。ログは増やさない。
 
 - [長期的直観の区間と感度](long-term-intuition-windows.md)　12/26近似再生、日記A〜D、D6の24条件と限界。

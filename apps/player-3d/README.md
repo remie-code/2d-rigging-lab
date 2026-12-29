@@ -1,5 +1,13 @@
 # Stage3D
 
+Spout2 出力の失敗と GPU 完了待ちの長期化を、Runtime Player の各スロットの `stage3d.log` と同じ場所にある `stage3d-output.log` に追記する。再起動後も残り、128 KiB 到達後の次の追記で `stage3d-output.previous.log` に一世代退避する。プロセスの強制終了などで Unity が検知できない場合は記録されない。
+
+- `step` は失敗箇所、`frames` は登録用の黒画像を除く送信成功数。時刻はオフセット付きのローカル時刻。PID と合わせて OBS ログと照合する。
+- `access-mutex` の `wait` は 0x102 が待機期限切れ（設定 67 ms）、0x80 が所有者の終了、0xFFFFFFFF が待機失敗（`win32` 参照）。経過時間は GetTickCount64 による概算。どの受信側が保持していたかは分からない。
+- 通常の送信中は GPU が未完了でも送信名と転送中の1枚を保持し、次の描画イベントで再確認する。待機中にアバターが消えたり静止したりする可能性がある。待機中の動きは蓄積せず、次の新規転送には最新の描画を使う。
+- `gpuWait=delayed` は約1秒の待機、`recovered` は復帰、`stopped` は停止中の完了、`failed` は異常、`release-unconfirmed` は停止期限内に解放を確認できなかったことを示す。`waitMs` は経過時間、`missed` は記録できなかったイベント数。停止時の解放は2秒で打ち切り、未確認なら正常終了を通知しない。
+- `send-texture` は SDK 送信失敗、`gpu-timeout` は起動時の GPU 完了待ちの期限超過。`getData` と `deviceRemoved` はデバイスの異常、`cleanup` は登録解除の結果を調べる手掛かり。未実行の計測値も 0 になるため、まず `step` を確認する。
+
 Unity 2022.3.22f1 の Windows x64 プレイヤー。Mono、Built-in Render Pipeline、D3D11、Linear を使用する。プロジェクトにモデルや制作側のシェーダーは入れず、[共通の形式検査](../../packages/stage3d-format/)をローカル UPM として参照する。
 
 ## 手の入力
@@ -59,6 +67,8 @@ $model = (Resolve-Path 'C:\models\my-avatar\model.stage3d.json').Path
 |---|---|
 | `<接頭辞>.<pid>.render.csv` | `qpcTicks,qpcFrequency,outputActive,pixelWidth,pixelHeight,previewVisible`。Unity の描画命令完了時。送信 Active と窓の表示は 1、その他は 0 |
 | `<接頭辞>.<pid>.sender.csv` | `qpcTicks,qpcFrequency,sequence,dropped`。ネイティブ側でモデル画像の転送が成功した時刻、1 始まりの連番と未記録総数。送信を開始した子の終了時にまとめて保存 |
+| `<接頭辞>.<pid>.gpu.csv` | `sequence,gpuWaitTicks,renderThreadId`。送信連番ごとの完了待ち時間と完了を確認した描画スレッド。周波数は sender.csv と共通 |
+| `<接頭辞>.<pid>.sender.input.csv` | `sequence,sampleSeq`。`STAGE_TEST_INPUT_TRACE=1` のとき、転送開始時の描画に渡した入力番号を記録する。入力がない場合は 0 |
 
 どちらも Windows の `QueryPerformanceCounter` の生のカウントと `QueryPerformanceFrequency` を使う。同じ PC で受信側の QPC と比較できる。経過秒はカウント差を周波数で割る。終了後に読み、未記録や強制終了で欠けたデータは比較に使わない。
 

@@ -1,6 +1,7 @@
 # Runtime Player Map
 
 2026-12-29　[ハンドトラッキング製品統合](architecture/hand-tracking-product.md)・[計画](implementation/orchestration/hand-tracking-product-plan.md)
+2026-12-26　[GPU待機の議論](architecture/stage3d-gpu-wait.md)・[方式①の検証計画](implementation/orchestration/stage3d-gpu-wait-plan.md)
 
 2026-12-21　[表情の採用条件](architecture/facial-response-decisions.md)・[2Dの口と3Dの目の実装計画](implementation/orchestration/facial-response-plan.md)
 

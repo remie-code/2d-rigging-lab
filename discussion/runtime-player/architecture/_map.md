@@ -1,6 +1,7 @@
 # Runtime Player Architecture Map
 
 2026-12-29　[ハンドトラッキング製品統合](hand-tracking-product.md)
+2026-12-26　[GPU待機と復帰時の姿勢](stage3d-gpu-wait.md)
 
 2026-12-21　[Remieの表情を2Dと3Dで揃える](facial-response-decisions.md)
 

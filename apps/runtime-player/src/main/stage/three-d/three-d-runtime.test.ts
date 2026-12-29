@@ -188,6 +188,19 @@ it.each(["fatal-release", "fatal-hang"])("waits for EOF cleanup and reaps the ch
   ]);
 });
 
+it("rejects an unconfirmed GPU release without requesting or acknowledging a clean stop", async () => {
+  const runtime = await launch("unconfirmed-release");
+  await runtime.setOutput(true);
+  const stopping = runtime.stop();
+  await expectSafeError(stopping, "OUTPUT_FAILED");
+  expect(runtime.stop()).toBe(stopping);
+  expect(runtime.exitConfirmed).toBe(true);
+  await expectExited();
+  const messages = await events();
+  expect(messages).toContainEqual(expect.objectContaining({ type: "output", enabled: false }));
+  expect(messages.some(message => message.type === "stop")).toBe(false);
+});
+
 it("permits delayed EOF cleanup when the child fails during output shutdown", async () => {
   const runtime = await launch("fatal-during-stop");
   await runtime.setOutput(true);
