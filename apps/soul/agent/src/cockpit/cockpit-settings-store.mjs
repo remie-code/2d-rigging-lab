@@ -126,6 +126,8 @@ import { normalizeWindowTitle } from "../eyes/window-title.mjs";
 import { normalizeVisionHistorySettings } from "../eyes/vision-history.mjs";
 import { normalizeCompactThresholdTokens } from "../mind/context-compactor.mjs";
 import { normalizeLocalSttSettings } from "../ears/local-stt/local-stt-engines.mjs";
+import { normalizeLongTermIntuitionSettings } from "../long-term-intuition/settings.mjs";
+import { validLongTermPreference } from "./long-term-intuition-control.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -147,6 +149,8 @@ export const CONVERSATION_INSTRUCTIONS_SETTINGS_KEY = "conversationInstructions"
  *   getVisionTarget: () => string | null;
  *   getVisualIntuitionSettings: () => { stream: boolean; discord: boolean };
  *   setVisualIntuitionEnabled: (venue: "stream" | "discord", enabled: boolean) => boolean;
+ *   getLongTermIntuitionSettings: () => ReturnType<typeof normalizeLongTermIntuitionSettings>;
+ *   setLongTermIntuitionSettings: (venue: "stream" | "discord", value: { enabled: boolean; threshold: number }) => boolean;
  *   getVisionHistory: () => ReturnType<typeof normalizeVisionHistorySettings>;
  *   setVisionHistory: (value: unknown) => void;
  *   getWindowProcess: (kind: "stream" | "discord") => string | null;
@@ -234,8 +238,8 @@ export function createFileSettingsStore(options = {}) {
     return true;
   }
 
-  /** @param {Record<string, boolean>} patch */
-  function writeBooleanPreference(patch) {
+  /** @param {Record<string, unknown>} patch */
+  function writePreference(patch) {
     let existing = {};
     try {
       existing = JSON.parse(readFileSync(filePath, "utf8"));
@@ -328,7 +332,17 @@ export function createFileSettingsStore(options = {}) {
       if ((venue !== "stream" && venue !== "discord") || typeof enabled !== "boolean") {
         throw new TypeError("invalid visual intuition preference");
       }
-      return writeBooleanPreference({ [venue + "VisualIntuitionEnabled"]: enabled });
+      return writePreference({ [venue + "VisualIntuitionEnabled"]: enabled });
+    },
+    getLongTermIntuitionSettings() {
+      const all = readAll();
+      return normalizeLongTermIntuitionSettings({
+        stream: all.streamLongTermIntuition, discord: all.discordLongTermIntuition
+      });
+    },
+    setLongTermIntuitionSettings(venue, value) {
+      if (!validLongTermPreference(venue, value)) throw new TypeError("invalid long-term intuition preference");
+      return writePreference({ [venue + "LongTermIntuition"]: { enabled: value.enabled, threshold: value.threshold } });
     },
     getVisionHistory() {
       return normalizeVisionHistorySettings(readAll().visionHistory);
@@ -426,7 +440,7 @@ export function createFileSettingsStore(options = {}) {
         throw new TypeError("invalid direct audio preference");
       }
       const key = experience === "stream" ? "streamDirectAudioEnabled" : "discordDirectAudioEnabled";
-      return writeBooleanPreference({ [key]: enabled });
+      return writePreference({ [key]: enabled });
     },
     getWindowAudioSettings() {
       const all = readAll();
@@ -437,7 +451,7 @@ export function createFileSettingsStore(options = {}) {
         throw new TypeError("invalid window audio preference");
       }
       const key = experience === "stream" ? "streamWindowAudioEnabled" : "discordWindowAudioEnabled";
-      return writeBooleanPreference({ [key]: enabled });
+      return writePreference({ [key]: enabled });
     },
     getTtsEngine() {
       return asStringOrNull(readAll().ttsEngine);

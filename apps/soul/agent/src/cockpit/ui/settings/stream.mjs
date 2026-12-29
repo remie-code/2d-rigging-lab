@@ -1,6 +1,7 @@
 // @ts-check
 import { windowChoice } from "../../view-logic/settings.mjs";
 import { VisionHistorySettings } from "../vision-history-settings.mjs";
+import { LongTermIntuitionSettings } from "./long-term-intuition.mjs";
 import { WindowAudioSettings } from "../window-audio-settings.mjs";
 import { html, useState, useEffect, useRef } from "../../vendor/htm.preact.standalone.mjs";
 import {
@@ -421,6 +422,8 @@ export function StreamTab({
         saving=${streamPrepSaving}
         save=${saveWindowAudio}
       />
+      <${LongTermIntuitionSettings} venue="stream" settings=${settings}
+        saving=${streamPrepSaving} onSave=${preparation.saveLongTermIntuition} />
       <details class="prepare-more">
         <summary>詳細設定<span class="drawer-hint">マイク・音声の文字起こし・声の出力先・忙しい間のコメント</span></summary>
         <div class="drawer-row">

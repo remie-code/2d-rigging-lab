@@ -200,7 +200,10 @@ test("①へ渡す文: 見つかったは「記録から読んだ内容・中の
 
   const notFound = buildRecallNotFoundInstruction({ request: "前回どこまで" });
   assert.match(notFound, /見つかりませんでした/);
-  assert.match(notFound, /短く伝えて/);
+  for (const text of [found, notFound]) {
+    assert.match(text, /自分から調べたのなら、黙ったままでも.*あとで話しても/);
+    assert.match(text, /相手に頼まれていたら.*自然に答え/);
+  }
 
   const deferred = buildRecallDeferredNote({ request: "前回どこまで", summary: "火山館まで" });
   assert.match(deferred, /^\[内部の会話継続情報: /);
@@ -223,7 +226,7 @@ test("①へ渡す文（Wave 3 仕上げ）: 自発 OFF の黙って渡す文・
   const failed = buildRecallFailedInstruction({ request: "前回<どこまで>" });
   assert.match(failed, /^\[内部の指示: /);
   assert.match(failed, /思い出そうとしましたが思い出せませんでした/);
-  assert.match(failed, /短く伝えてください/);
+  assert.match(failed, /自分から調べたのなら、黙ったままでも.*相手に頼まれていたら/);
   assert.match(failed, /「前回＜どこまで＞」/);
   assert.ok(failed.endsWith("]"));
 

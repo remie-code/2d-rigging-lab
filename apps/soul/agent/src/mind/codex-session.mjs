@@ -1311,7 +1311,10 @@ export function createCodexSession(options = {}) {
               ...(reflectable ? { environments: [] } : {}),
               ...(serviceTier ? { serviceTier } : {})
             });
-            if (!retry) { try { vision?.onDispatch(includeScreen); } catch {} }
+            try {
+              if (!retry) vision?.onDispatch(includeScreen, true);
+              else vision?.onMemoryDispatched?.();
+            } catch {}
             startResult = await starting;
           } catch (error) {
             active.rejected = error instanceof RpcRejected && active.queued.length === 0;
@@ -1325,6 +1328,7 @@ export function createCodexSession(options = {}) {
               if (!reportedStart) {
                 reportedStart = true;
                 // A rejected RPC can retry with a stale screen. Only the accepted attempt counts.
+                try { vision?.onMemoryAccepted?.(); } catch {}
                 if (includeScreen && screenCount > 0 && screenFrames.length === screenCount) {
                   try { vision?.onAccepted?.(screenFrames); } catch {}
                 }

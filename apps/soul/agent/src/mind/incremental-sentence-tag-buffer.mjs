@@ -1,5 +1,5 @@
 // @ts-check
-import { scanControlTag, normalizeRecallRequest } from "./recall-tag.mjs";
+import { RECALL_WORD, scanControlTag, normalizeRecallRequest } from "./recall-tag.mjs";
 
 // 空白・ゼロ幅文字だけの断片を発話の文にしない。通常の本文と依頼の位置は原文のまま。
 const GAP = /[\s\p{Default_Ignorable_Code_Point}]/u;
@@ -60,7 +60,7 @@ export function isIntentionalSilence(text) {
 export function parseConversationReply(replyText) {
   const buffer = createIncrementalSentenceTagBuffer();
   const { sentences, requests } = buffer.flush(typeof replyText === "string" ? replyText : "");
-  return { speechText: sentences.join(""), requests };
+  return { speechText: sentences.join(""), requests, recallOnly: buffer.isRecallOnly() };
 }
 
 /** 依頼の頭かもしれない部分だけ保留する。確定した本文は文ごとにすぐ渡す。 */
@@ -70,6 +70,9 @@ export function createIncrementalSentenceTagBuffer() {
   let sourceStart = 0;
   let hasBody = false;
   let sawSilence = false;
+  // 声に出さず取り除いた未完・空の目印も、正常な検索だけの返事とは区別する。
+  let sawRecall = false;
+  let sawOther = false;
 
   /** @param {string} delta @param {boolean} final @returns {ReplyDelta} */
   const drain = (delta, final) => {
@@ -103,7 +106,10 @@ export function createIncrementalSentenceTagBuffer() {
         plain += ch;
         // 目印しかない返事に付いた句読点を独立した発話にしない。
         // 通常の本文が一度でもあれば、文の区切りも末尾の比較も従来どおり扱う。
-        if (!hasBody && !GAP.test(ch) && !/\p{P}/u.test(ch)) hasBody = true;
+        if (!hasBody && !GAP.test(ch)) {
+          sawOther = true;
+          if (!/\p{P}/u.test(ch)) hasBody = true;
+        }
         if (hasBody && /[。！？!?]/.test(ch)) emitSentence();
         cursor += ch.length;
         continue;
@@ -115,9 +121,14 @@ export function createIncrementalSentenceTagBuffer() {
       if (tag.kind === "incomplete") break;
       if (tag.kind === "valid") {
         const request = normalizeRecallRequest(source.slice(from, tag.end));
-        if (request) out.requests.push({ word: tag.word, request, position: sourceStart + cursor });
+        const recall = tag.word === RECALL_WORD;
+        const valid = recall ? hasSpeechContent(request) : !!request;
+        if (valid) out.requests.push({ word: tag.word, request, position: sourceStart + cursor });
+        if (recall && valid) sawRecall = true;
+        else sawOther = true;
         cursor = tag.end + 1;
       } else {
+        sawOther = true;
         cursor = tag.end;
       }
     }
@@ -143,6 +154,7 @@ export function createIncrementalSentenceTagBuffer() {
       return { sentences, requests: [] };
     },
     flush: (tail = "") => drain(tail, true),
+    isRecallOnly: () => sawRecall && !sawSilence && !sawOther,
     pendingText: () => plain
   };
 }

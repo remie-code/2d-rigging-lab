@@ -13,6 +13,9 @@ export function createCockpitSse(snapshot) {
     for (const res of sseClients) {
       // A stalled reader can queue at most one large image event.
       if (event === "visionCaptured" && res.writableNeedDrain) continue;
+      // Under backpressure keep lifecycle and delivery events ahead of per-utterance traces.
+      if (event === "longTermIntuition" && res.writableNeedDrain && data && typeof data === "object" &&
+          "kind" in data && typeof data.kind === "string" && ["observation", "candidate", "skipped"].includes(data.kind)) continue;
       try {
         res.write(frame);
       } catch {

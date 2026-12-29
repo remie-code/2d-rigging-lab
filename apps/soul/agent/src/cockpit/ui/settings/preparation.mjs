@@ -2,6 +2,7 @@
 import { html, useState, useEffect, useLayoutEffect, useMemo, useRef } from "../../vendor/htm.preact.standalone.mjs";
 import { windowListView, restoreWindowChoice, savedDeviceSelection, directAudioToggleView } from "../../view-logic/settings.mjs";
 import { isDiscordVenue } from "../../view-logic/discord.mjs";
+import { validLongTermPreference } from "../../view-logic/long-term-intuition.mjs";
 
 /**
  * @param {{ experience: "stream" | "discord"; enabled?: boolean; supported?: boolean | null;
@@ -129,6 +130,27 @@ export function usePreparation({ settings, doFetch, postJson, saveStreamPrep, no
       return result;
     }).catch(error => report("visualIntuition", error));
 
+  /** @param {"stream" | "discord"} venue @param {{ enabled: boolean } | { threshold: number }} change */
+  const saveLongTermIntuition = async (venue, change) => {
+    try {
+      await saveStreamPrep(async () => {
+        const result = await postJson("/api/long-term-intuition", { venue, ...change });
+        const saved = result.j?.longTermIntuition;
+        if (!result.ok || !validLongTermPreference(saved?.stream) || !validLongTermPreference(saved?.discord) ||
+            !Number.isSafeInteger(result.j.longTermIntuitionRevision) ||
+            !result.j.longTermIntuitionStatus?.stream || !result.j.longTermIntuitionStatus?.discord ||
+            ("enabled" in change ? saved[venue].enabled !== change.enabled : saved[venue].threshold !== change.threshold)) {
+          throw result;
+        }
+        return result;
+      });
+      return true;
+    } catch (error) {
+      report("longTermIntuition", error);
+      return false;
+    }
+  };
+
   /** @param {"stream" | "discord"} experience @param {boolean} enabled */
   const saveDirectAudio = async (experience, enabled) => {
     try {
@@ -147,7 +169,7 @@ export function usePreparation({ settings, doFetch, postJson, saveStreamPrep, no
   useEffect(() => { loadWindows(); }, []);
   return {
     pending, runOnce, listedWindows, winOptions, winSelected, setWinSelected, winEditedRef, report,
-    loadWindows, savedWindow, streamPrep, discordVenue, saveVisualIntuition, saveDirectAudio, saveWindowAudio
+    loadWindows, savedWindow, streamPrep, discordVenue, saveVisualIntuition, saveLongTermIntuition, saveDirectAudio, saveWindowAudio
   };
 }
 
@@ -180,6 +202,11 @@ export const PREPARATION_CSS = `
 .prep-panel .capture-status:is([data-state=minimized],[data-state=notFound],[data-state=ambiguous],[data-state=failed]) { color: var(--amber); }
 .prep-panel .prep-toggle-state { color: var(--muted); font-size: 12px; font-weight: 600; }
 .prep-panel input:checked + .prep-toggle-state { color: var(--teal); }
+.prep-panel .intuition-status { font-size: 12px; color: var(--fg-soft); }
+.prep-panel .intuition-status[data-state=degraded] { color: var(--amber); }
+.prep-panel .intuition-status[data-state=failed] { color: var(--down); }
+.prep-panel .intuition-threshold input { width: 7em; text-align: center; }
+.prep-panel .intuition-threshold [aria-invalid=true] { border-color: var(--down); }
 .prep-panel .prepare-more { margin: 12px 0 0; border-top: 1px solid var(--border); padding: 0; }
 .prep-panel .prepare-more summary { padding: 13px 4px; color: var(--fg); font-size: 14px; }
 .prep-panel summary span { margin-left: 12px; }

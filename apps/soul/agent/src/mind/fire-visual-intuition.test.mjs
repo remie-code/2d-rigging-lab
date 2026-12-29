@@ -71,6 +71,71 @@ test("無言の場でも直感を時系列で渡し、黙ったあと同じ会�
   assert.deepEqual(f.records.map((r) => r.windowSeqs), [[], [0]]);
 });
 
+for (const canSpeak of [true, false]) {
+  test("記憶の場を未接続の単独視覚では、従来どおり発話可のときだけ検索する canSpeak=" + canSpeak, async (t) => {
+    const recalls = [], diagnostics = [];
+    const f = setup(t, {
+      reply: () => "<recall 白銀の城 前回どこまで>",
+      onRecallRequest: (info) => recalls.push(info),
+      onDiagnostic: (event) => diagnostics.push(event.type)
+    });
+    const result = await f.think(() => canSpeak);
+    assert.match(f.inputs[0].at(-1).text, canSpeak ? /自然に話して.*黙って/ : /声に出さず.*<silent> だけ/);
+    assert.equal(result.fired, false);
+    assert.equal(result.reason, canSpeak ? "intentional-silence" : "empty-reply");
+    assert.deepEqual(diagnostics, canSpeak ? [] : ["fireEmptyReply"]);
+    assert.deepEqual(recalls, canSpeak ? [{ request: "白銀の城 前回どこまで", fireId: result.fireId }] : []);
+    assert.deepEqual(f.requests, [], "別の担当へは渡さない");
+    assert.deepEqual(f.engine.requests, []);
+    assert.deepEqual(f.player.calls, []);
+    assert.deepEqual(f.replies, []);
+    assert.deepEqual(f.buffer.all(), []);
+    assert.deepEqual(f.latencies.map(({ spoken }) => spoken), [false]);
+  });
+}
+
+for (const mode of ["unavailable", "search", "mixed", "expired"]) {
+  test("発話不可の単独視覚で有効な記憶検索だけを通す " + mode, async t => {
+    let current = true;
+    const tasks = [];
+    const f = setup(t, {
+      getRecallScope: () => mode === "unavailable" ? null : {
+        venue: "discord", generation: 1, roleId: "test", isCurrent: () => current, canSpeak: () => false
+      },
+      reply: () => {
+        if (mode === "expired") current = false;
+        return mode === "mixed" ? "言わない。<recall 前回><local_task 資料>" : "<recall 前回>";
+      },
+      onLocalTaskRequest: info => tasks.push(info)
+    });
+    const result = await f.think(() => false);
+    const instruction = f.inputs[0].at(-1).text;
+    if (mode === "unavailable") assert.doesNotMatch(instruction, /<recall/);
+    else assert.match(instruction, /声に出さず.*<silent>.*<recall/);
+    if (mode === "search" || mode === "mixed") {
+      assert.equal(result.reason, mode === "mixed" ? "intuition-muted" : "intentional-silence");
+      assert.deepEqual(f.requests.map(r => r.request), ["前回"]);
+      assert.equal(f.requests[0].recallContext.canSpeak(), false);
+    } else assert.deepEqual(f.requests, []);
+    assert.deepEqual(tasks, []);
+    assert.deepEqual(f.engine.requests, []);
+    assert.deepEqual(f.replies, []);
+  });
+}
+
+test("記憶の場を未接続で発話不可のときは検索と併記した local_task も渡さない", async (t) => {
+  const tasks = [];
+  const f = setup(t, {
+    reply: () => "<recall 前回><local_task 資料>",
+    onLocalTaskRequest: (info) => tasks.push(info)
+  });
+  assert.equal((await f.think(() => false)).reason, "empty-reply");
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(tasks, []);
+  assert.deepEqual(f.engine.requests, []);
+  assert.deepEqual(f.buffer.all(), []);
+});
+
 test("単独の直感は保留中の日記写真を消費せず、次の会話だけに添付する", async (t) => {
   const f = setup(t);
   const bytes = Buffer.from("past-venue");
