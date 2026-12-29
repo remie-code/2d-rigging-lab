@@ -39,11 +39,14 @@ namespace RiggingLab.Stage3D.Output
     {
         public static StageSender Current;
         public StageSender() => Current = this;
+        public void ReportFailure(string detail) => Console.WriteLine(detail);
+        public bool Unconfirmed { get; private set; }
+        public void ReportUnconfirmedRelease() => Unconfirmed = true;
         public StageSenderState State { get; set; }
         public string Error { get; set; } = "OUTPUT_CONFLICT";
         public string Name { get; private set; }
         public void Start(string name, RenderTexture texture) { Name = name; State = StageSenderState.Starting; }
-        public void Send() { }
+        public void Send(long sampleSeq) { }
         public void Poll() { }
         public void Stop()
         {
@@ -101,7 +104,8 @@ namespace RiggingLab.Stage3D.Runtime
     sealed class StageRenderer : IDisposable
     {
         public static int Count;
-        public StageRenderer(object camera) => Count = 0;
+        public static bool Disposed;
+        public StageRenderer(object camera) { Count = 0; Disposed = false; }
         public RenderTexture Output { get; private set; }
         public static int Transfers { get; private set; }
         RenderTexture transfer;
@@ -121,6 +125,6 @@ namespace RiggingLab.Stage3D.Runtime
             if (FailRender) throw new InvalidOperationException("Render fault");
             Count++;
         }
-        public void Dispose() { }
+        public void Dispose() => Disposed = true;
     }
 }

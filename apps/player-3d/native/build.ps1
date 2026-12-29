@@ -1,9 +1,11 @@
 param(
     [string]$SpoutRoot = $env:SPOUT2_ROOT,
     [switch]$Isolated,
+    [switch]$WaitBaseline,
     [switch]$CpuTest
 )
 $ErrorActionPreference = "Stop"
+if ($WaitBaseline -and (!$Isolated -or $CpuTest)) { throw "WaitBaseline requires -Isolated without -CpuTest." }
 if (!$SpoutRoot) { throw "Specify -SpoutRoot or SPOUT2_ROOT (Spout2 2.007.017)." }
 $sdk = (Resolve-Path -LiteralPath $SpoutRoot).Path
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -36,6 +38,15 @@ $frame = Read-ReviewedUnit "$sdk\SpoutGL\SpoutFrameCount.cpp" "222319A8D9E898EE4
 # Reject this attempt and return the mutex so that a new inspection can proceed.
 $memory = Edit-ReviewedUnit $memory 'if (waitResult != WAIT_OBJECT_0) {' 'if (waitResult != WAIT_OBJECT_0) { if (waitResult == WAIT_ABANDONED) ReleaseMutex(m_hMutex);'
 $frame = Edit-ReviewedUnit $frame 'SpoutLogError("spoutFrameCount::CheckAccess - WAIT_ABANDONED");' 'ReleaseMutex(m_hAccessMutex);'
+# Capture the actual wait result before the SDK reduces it to false.
+$wait = 'const DWORD dwWaitResult = WaitForSingleObject(m_hAccessMutex, 67);'
+$frame = Edit-ReviewedUnit $frame $wait ($wait + @'
+
+    if (dwWaitResult != WAIT_OBJECT_0) {
+        extern void StageWaitFailed(DWORD, DWORD);
+        StageWaitFailed(dwWaitResult, dwWaitResult == WAIT_FAILED ? GetLastError() : 0);
+    }
+'@)
 $dx = Edit-ReviewedUnit $dx 'sendernames.CleanSenders();' '// Do not sweep other stages.'
 # Never delete a peer or write a sender mapping after a failed registration.
 $names = Edit-ReviewedUnit $names "cleanSenderSet();`n`t`treadSenderSetFromBuffer(pBuf, SenderNames, m_MaxSenders);`n`t`tret = SenderNames.insert(Sendername);" "m_senderNames.Unlock(); return false;"
@@ -74,6 +85,7 @@ try {
         '/nologo /std:c++17 /EHsc /O2 /MT /source-charset:.1252'
         '/DSPOUT_BUILD_STATIC /DNOMINMAX /DWIN32 /D_WINDOWS /wd4244 /wd4267 /wd4996'
         if ($Isolated -or $CpuTest) { '/DRIGGINGLAB_ISOLATED' }
+        if ($WaitBaseline) { '/DSTAGE_WAIT_BASELINE' }
         if ($CpuTest) { '/DSTAGE_CPU_TEST' }
         if (!$CpuTest) { '/LD' }
         "/I`"$sdk\SpoutDX`" /I`"$sdk\SpoutGL`" `"$PSScriptRoot\sender.cpp`" SpoutDX.cpp SpoutSenderNames.cpp"
@@ -95,6 +107,8 @@ try {
     if ($CpuTest) {
         & "$obj\$target"
         if ($LASTEXITCODE -ne 0) { throw "StageSpout CPU test failed ($LASTEXITCODE)." }
+        & "$obj\$target" owner
+        if ($LASTEXITCODE -ne 0) { throw "StageSpout ownership test failed ($LASTEXITCODE)." }
     } else {
         $notice = [regex]::Match($dx, '(?s)Copyright \(c\) 2014-2025.*?OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE\.').Value
         $frameNotice = [regex]::Match($frame, '(?s)Copyright \(c\) 2019-2025.*?OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE\.').Value

@@ -1,5 +1,7 @@
 # Runtime Player Architecture Map
 
+2026-12-26　[GPU待機と復帰時の姿勢](stage3d-gpu-wait.md)
+
 2026-12-21　[Remieの表情を2Dと3Dで揃える](facial-response-decisions.md)
 
 > Runtime Player / Capture Host app の技術スタック、app boundary、runtime data flow に関する入口地図。

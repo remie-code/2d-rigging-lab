@@ -1,5 +1,7 @@
 # Runtime Player Orchestration Map
 
+2026-12-26　[GPU完了待ちの検証計画](stage3d-gpu-wait-plan.md)
+
 2026-12-21　[2Dのリップシンクと3Dの閉眼感度](facial-response-plan.md)
 
 > Runtime Player implementation wave plans.

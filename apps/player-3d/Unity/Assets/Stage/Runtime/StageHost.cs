@@ -56,7 +56,7 @@ namespace RiggingLab.Stage3D.Runtime
                 sender.Poll();
                 if (stopping) { FinishStop(); return; }
                 CheckOutput();
-                if (stopping) return;
+                if (stopping || Exited) return;
                 if (outputSeq == 0 && transport.TryRead(out var command)) Dispatch(command);
                 if (stopping || stage == null) return;
 
@@ -76,7 +76,7 @@ namespace RiggingLab.Stage3D.Runtime
                 if (sender.State == StageSenderState.Active || sender.State == StageSenderState.Starting)
                 {
                     stage.CopyForSender();
-                    sender.Send();
+                    sender.Send(input.Sample?.SampleSeq ?? 0);
                 }
                 if (viewDirty && !viewPending)
                 {
@@ -112,13 +112,14 @@ namespace RiggingLab.Stage3D.Runtime
                 case "output":
                     startingOutput = (bool)request["enabled"];
                     outputSeq = seq;
-                    if (!startingOutput) sender.Stop();
+                    if (!startingOutput) BeginRelease();
                     else if (sender.State == StageSenderState.Off)
                     {
                         try { sender.Start(senderName, stage.PrepareTransfer()); }
                         catch (InvalidOperationException e) when (sender.State == StageSenderState.Off)
                         {
                             stage.ReleaseTransfer();
+                            sender.ReportFailure("step=prepare-transfer error=" + e.GetType().Name);
                             Debug.LogWarning(e.Message);
                             transport.Send(Error("OUTPUT_FAILED", seq));
                             outputSeq = 0;
@@ -220,6 +221,14 @@ namespace RiggingLab.Stage3D.Runtime
 
         void CheckOutput()
         {
+            if (outputSeq != 0 && !startingOutput && ReleaseExpired())
+            {
+                // The parent first requests output(false), even for a full process stop.
+                // Preserve its three-second deadline and never acknowledge an unconfirmed release.
+                terminalError = Error("OUTPUT_FAILED", outputSeq);
+                ExitFailed();
+                return;
+            }
             if (sender.State == StageSenderState.Failed)
             {
                 string code = sender.Error == "OUTPUT_CONFLICT" ? "OUTPUT_CONFLICT" : "OUTPUT_FAILED";
@@ -296,13 +305,25 @@ namespace RiggingLab.Stage3D.Runtime
             stopping = true;
             stopSeq = seq;
             ExitCode = seq > 0 ? 0 : 1;
-            stopDeadline = transport.NowMs + 2000;
-            try { sender.Stop(); }
+            try { BeginRelease(); }
             catch (Exception error)
             {
                 ExitFailed();
                 Debug.LogException(error);
             }
+        }
+
+        void BeginRelease()
+        {
+            if (sender.State != StageSenderState.Stopping) stopDeadline = transport.NowMs + 2000;
+            sender.Stop();
+        }
+
+        bool ReleaseExpired()
+        {
+            if (sender.State != StageSenderState.Stopping || transport.NowMs <= stopDeadline) return false;
+            sender.ReportUnconfirmedRelease();
+            return true;
         }
 
         void FinishStop()
@@ -315,7 +336,7 @@ namespace RiggingLab.Stage3D.Runtime
             }
             if (sender.State != StageSenderState.Off)
             {
-                if (transport.NowMs > stopDeadline) throw new TimeoutException("Sender did not stop");
+                if (ReleaseExpired()) throw new TimeoutException("Sender did not stop");
                 return;
             }
             if (terminalError != null) { ExitFailed(); return; }
@@ -335,7 +356,9 @@ namespace RiggingLab.Stage3D.Runtime
             Release(evidence);
 #endif
             Release(sender);
-            Release(stage);
+            // On a failed shutdown leave the transfer target alive until process teardown.
+            if (sender.State != StageSenderState.Stopping && sender.Error != "OUTPUT_RELEASE_FAILED")
+                Release(stage);
             Release(avatar);
             Release(transport);
         }
