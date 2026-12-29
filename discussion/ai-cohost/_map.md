@@ -1,5 +1,9 @@
 # AI Cohost Map
 
+- [長期的直観の試用条件](cognition/long-term-intuition-live.md#2026-12-29-試用条件の更新)　[区間と感度の比較](experiments/long-term-intuition-windows.md)からD6・直近8発言・0.70を選択。[4 Wave合格・実機待ち](implementation/orchestration/long-term-intuition-d6.md)。
+- [長期的直観を本人に届ける](cognition/long-term-intuition-live.md)　[照合結果](experiments/long-term-intuition-sequences.md)から[無言検索と実運用の6 Wave](implementation/orchestration/long-term-intuition-live-wave-plan.md)へ。
+- [長期的直観の録画実験](cognition/long-term-intuition.md) → [「マジで」から始まった読み合わせ](cognition/recall-cues.md)　12月28日。経験の流れと将来の手掛かりを比べる前提。
+
 - [チャッピー自身による一日の振り返りと絵日記](memory/reflection-and-photo-diary.md)　12月27日。本人の振り返りから後日写真を見直すところまで[合成資料で確認](implementation/waves/reflection-photo-diary/wave-5-c.md)。
 - [長期的直観の前に](cognition/medium-term-intuition.md#長期的直観の前に)　中期の追加実装を保留。[直観の先行研究と日記の調査](research/intuition-2026-12/_map.md)。
 - [視覚の直感と黙る選択](cognition/visual-intuition-live.md)・[実配信に向けた4 Wave](implementation/orchestration/visual-intuition-live-wave-plan.md)
@@ -26,7 +30,7 @@ Editor本体のauthoring UX、モデル制作そのもの(model-authoring)、Run
 
 | Path | Role | Status |
 |---|---|---|
-| [cognition/](cognition/_map.md) | 経験・注意・想起・思考・表現と[場をまたぐ会話](cognition/conversation-continuity.md) | [直感の初期値と評価](cognition/visual-intuition-experience.md#実配信で試す初期値)・[録画実測](experiments/visual-habituation.md)。次は実配信への接続 |
+| [cognition/](cognition/_map.md) | 経験・注意・想起・思考・表現と[場をまたぐ会話](cognition/conversation-continuity.md) | [白銀の城の実運用](experiments/visual-intuition-silver-palace-2026-12-22.md)・[設定を維持する判断](cognition/visual-intuition-live.md#白銀の城で使った後の判断) |
 | [配信画面と準備（vmodel）](../../../vmodel/discussion/design/stream-overlay-editing.md) | 二人の配置、配信対象ごとの編集、OBSとの分担 | 設計と実装は vmodel で管理する |
 | [game-dialogue/](game-dialogue/_map.md) | 配信者が黙読で進めたゲームの台詞を、チャッピーも次の会話で踏まえられるようにする | 2026-11-21 配信の場と接続。録画・Windowsの隔離した場で確認済み、2026-11-22に配信者が文字起こしは概ね意図どおりと確認 |
 | [concept/](concept/) | 目標像、成功基準、非目標、4トラック/MVP境界との関係 | Created |

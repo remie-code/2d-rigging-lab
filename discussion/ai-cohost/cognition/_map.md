@@ -1,6 +1,12 @@
 # チャッピーの認知と自発的な思考
 
+- [長期的直観の試用条件](long-term-intuition-live.md#2026-12-29-試用条件の更新)　D6・8発言・0.70。意味づけは本人に委ねる。
+- [過去の経験がふと浮かぶ](long-term-intuition-live.md)　発生ごとに推論機会。普段も黙って読み返せる。頻度は実測へ。
+- [長期的直観](long-term-intuition.md)　12月28日。[録画実験の結果](../implementation/waves/long-term-intuition/wave-5-c.md)を見て、[経験の流れと想起の手掛かり](recall-cues.md)の比較へ。
+
 - [中期・長期の直観](medium-term-intuition.md)　12月26〜27日の対話と[先行研究](../research/intuition-2026-12/_map.md)。中期の追加実装と集中の制御は保留。長期の前に[振り返りと絵日記](../memory/reflection-and-photo-diary.md)へ。
+
+- [白銀の城で使った後の判断](visual-intuition-live.md#白銀の城で使った後の判断)　設定を維持。黙って見た経験が後の会話に役立つかを引き続き見る。
 
 - [黙っている間にも世界を見る](visual-intuition-live.md)　配信とDiscordでの思考・沈黙と、60〜90分の慣れの回復。
 
