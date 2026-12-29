@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>長期的直観 ｜ 録画で比べる</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/web/style.css">
+  <script type="module" src="/web/app.mjs"></script>
+</head>
+<body>
+<header>
+  <h1><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M4 23C4 5 23 2 27 16S12 36 12 23 34 8 36 23" fill="none" stroke="var(--old)" stroke-width="3.5" stroke-linecap="round"/><circle cx="33" cy="29" r="4.5" fill="var(--new)"/></svg>長期的直観</h1>
+  <label>録画<select id="clip"><option value="arknights">アークナイツ</option><option value="elden">ELDEN RING</option><option value="endfield">エンドフィールド</option></select></label>
+  <label>照合するもの<select id="method"><option value="semantic">発言の意味</option><option value="lexical">語の一致</option><option value="visual">画面</option><option value="combined">意味 ＋ 画面</option></select></label>
+  <label>記憶の幅<select id="grain"><option value="moment">一瞬</option><option value="sequence">ひと続き</option><option value="episode">一戦など</option></select></label>
+  <label>得点の基準<select id="basis"><option value="month-earlier">共通（1か月前）</option><option value="snapshot">時点ごと</option></select></label>
+  <label>経験の数<select id="mode"><option value="overlap">最大3件</option><option value="strongest">最強1件</option></select></label>
+  <button id="help" aria-label="見方を開く">見方</button>
+</header>
+<main>
+  <div class="workspace">
+    <section class="player" aria-label="録画と発言">
+      <div class="screen"><video muted playsinline preload="auto" aria-label="ゲーム画面の無音録画"></video>
+        <span class="badge" id="recording"></span><span class="badge" id="absolute"></span>
+      </div>
+      <div class="controls">
+        <button id="play" aria-label="再生"><svg viewBox="0 0 20 20" aria-hidden="true"><path id="play-icon" d="M5 3L17 10 5 17Z"/></svg></button>
+        <time id="clock">0:00.000</time>
+        <input id="seek" aria-label="録画の再生位置" type="range" min="0" max="300000" step="1" value="0">
+        <time>5:00</time>
+        <select id="speed" aria-label="再生速度"><option>0.5×</option><option selected>1×</option><option>1.5×</option><option>2×</option></select>
+      </div>
+      <div class="caption"><div>直近の発言<small id="speech-time">部分転写</small></div><p id="speech"></p></div>
+    </section>
+    <section class="comparison" aria-label="同じ時刻での比較">
+      <div class="heading"><h2 id="event-time">直近の判定</h2><span id="outcome"></span></div>
+      <article class="earlier" id="earlier">
+        <div class="heading"><h3>1か月前 <small></small></h3><span class="verdict"></span></div>
+        <div class="score"></div><p class="excerpt" tabindex="0"></p>
+        <div class="source"><span></span><button>寄与と原文 ↗</button></div>
+      </article>
+      <article class="recent" id="recent">
+        <div class="heading"><h3>前日 <small></small></h3><span class="verdict"></span></div>
+        <div class="score"></div><p class="excerpt" tabindex="0"></p>
+        <div class="source"><span></span><button>寄与と原文 ↗</button></div>
+      </article>
+    </section>
+  </div>
+  <section class="timeline" aria-label="二時点のタイムライン">
+    <div class="heading">
+      <h2>タイムライン</h2>
+      <span class="legend"><b></b>反応<i></i>見送り</span>
+      <span id="totals"></span>
+      <div class="navigate">
+        <select id="filter" aria-label="前後に移る対象"><option value="all">全判定</option><option value="either">反応あり</option><option value="recentOnly">前日だけ</option><option value="earlierOnly">1か月前だけ</option><option value="both">両方で反応</option><option value="neither">両方見送り</option></select>
+        <button id="prev" aria-label="前の判定">‹ 前へ</button><button id="next" aria-label="次の判定">次へ ›</button>
+      </div>
+    </div>
+    <div class="lanes">
+      <span></span><div class="ticks"><span>0:00</span><span>1:00</span><span>2:00</span><span>3:00</span><span>4:00</span><span>5:00</span></div>
+      <div class="stats stats-title"><span>最短間隔</span><span>10秒未満</span><span>最多 / 30秒</span></div>
+      <div class="name earlier">1か月前 <strong id="old-count"></strong></div>
+      <div class="tracks">
+        <div id="old-track" class="track earlier"></div>
+        <div id="new-track" class="track recent"></div>
+        <div id="cursor"></div><div id="preview" hidden></div>
+      </div>
+      <div id="old-stats" class="stats"></div>
+      <div class="name recent">前日 <strong id="new-count"></strong></div>
+      <div id="new-stats" class="stats"></div>
+    </div>
+  </section>
+  <section class="adjustments" aria-label="反応の調整">
+    <label>感度 <output for="sensitivity"></output><input type="range" id="sensitivity" value="0.4" min="0" max="1" step="0.01"></label>
+    <label>最小間隔 <output for="interval"></output><input type="range" id="interval" value="10" min="0" max="60" step="1"></label>
+    <label>慣れの強さ <output for="habituation"></output><input type="range" id="habituation" value="0.75" min="0" max="1" step="0.01"></label>
+    <label>慣れの半減期 <output for="halfLife"></output><input type="range" id="halfLife" value="30" min="1" max="120" step="1"></label>
+    <button id="reset">調整を戻す</button>
+  </section>
+</main>
+<div id="status" role="status" hidden></div>
+<dialog id="details" aria-labelledby="detail-title">
+  <div class="heading"><h2 id="detail-title"></h2><button class="close">閉じる ×</button></div>
+  <p id="explanation"></p>
+  <div class="reader"><div id="candidates"></div><section id="record" tabindex="0" aria-label="選んだ経験の詳細"></section></div>
+</dialog>
+<dialog id="guide" aria-labelledby="guide-title">
+  <div class="heading"><h2 id="guide-title">録画を見ながら比べる</h2><button class="close">閉じる ×</button></div>
+  <p>当時の記憶で何が気になり得たかを試算します。「反応」は過去の一節を本人に渡す候補です。実際の気持ちや発話とは区別してください。</p>
+  <h3>同じ場面を行き来する</h3>
+  <p>棒が反応、短い印が見送りです。タイムラインを押して最寄りの判定へ移れます。前後の移動先は「前日だけ」などに絞れます。映像のクリックか空白キーで再生と停止、左右キーで前後の判定に移ります。</p>
+  <p>無音の映像では配信枠を隠しています。配信者の発言は確認できた一部の自動転写で、聞き違いを含みます。未収録の時間にも発言はあり得ます。発言が判定に使えるのは発声後です。カードは再生位置までの最後の判定を保ちます。</p>
+  <h3>気になり方の違いを探す</h3>
+  <p>「共通」は同じ刺激に対する1か月前の分布で両版を比べます。「時点ごと」は各版の分布を使います。画面は毎秒1枚、複合は発言の意味とその直前または同時の画面を使います。方式ごとに尺度が異なり、得点は確率ではありません。</p>
+  <p>感度を上げると閾値が下がります。最小間隔は前の反応から待つ秒数です。慣れは同じ発言の全文や似た画面が続く区間で、前に寄与した経験だけを弱めます。半減期が短いほど早く回復します。</p>
+  <p>横棒は左から順に首位、2位、3位の加点です。白い線が反応に必要な閾値です。見送りでも首位の一節を表示します。「寄与と原文」で上位30経験・各最大3候補を辿れます。同じ経験の再話の判別は一部が人手、残りは文章上の近さからの推定です。長文では一節と照合に効いた箇所が離れている場合があります。</p>
+</dialog>
+</body>
+</html>
