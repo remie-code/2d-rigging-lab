@@ -11,6 +11,7 @@ using System.Threading;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using RiggingLab.Stage3D.Transport;
+using RiggingLab.Stage3D.Input;
 
 static class TransportTests
 {
@@ -238,6 +239,95 @@ static class TransportTests
         Check((int)c.Control("ping")["seq"] == 102, "heartbeat must wait for a render tick");
     }
 
+    static void HandRoundTrip()
+    {
+        using var c = new Connection();
+        c.Ready();
+        JObject Hand(int wire, long generation, long seq, long age = 0, bool mirror = false)
+        {
+            JObject Side() => new JObject {
+                ["arm"] = new JArray(Enumerable.Repeat(JValue.CreateNull(), 3)),
+                ["hand"] = new JArray(Enumerable.Repeat(JValue.CreateNull(), 21)),
+                ["held"] = false, ["lastDetectedUs"] = null
+            };
+            var m = Request("handInput", wire);
+            m["observation"] = new JObject {
+                ["version"] = 1, ["generation"] = generation, ["seq"] = seq,
+                ["captureUs"] = StageTransport.CounterUs(), ["ageUs"] = age, ["width"] = 640, ["height"] = 480,
+                ["left"] = Side(), ["right"] = Side()
+            };
+            var observation = m["observation"];
+            var left = observation["left"];
+            left["arm"][2] = new JObject { ["x"] = 86, ["y"] = 120, ["score"] = .85 };
+            left["hand"][0] = new JObject { ["x"] = 85, ["y"] = 121, ["score"] = 1.2 };
+            left["held"] = mirror;
+            left["lastDetectedUs"] = (long)observation["captureUs"] - (mirror ? 30000 : 0);
+            m["motionMirror"] = mirror;
+            return m;
+        }
+        void Ack(int wire, long generation, long seq)
+        {
+            var msg = c.Receive("handAck", wire);
+            var ack = (JObject)msg["ack"];
+            Check(msg.Count == 6 && ack.Count == 2 && (long)ack["generation"] == generation &&
+                (long)ack["seq"] == seq, "independent hand ACK");
+        }
+        var first = Hand(2, 1, 100);
+        c.Send(Line(first) + Line(Input(3)));
+        Ack(2, 1, 100);
+        c.Receive("inputAck", 3);
+        var frame = c.child.ReadHands();
+        Check(frame.State == HandInputState.Fresh && frame.IsNewSample && !c.child.ReadHands().IsNewSample,
+            "fresh and consumed");
+        var firstSide = frame.Observation.Left;
+        Check(!firstSide.Held && firstSide.LastDetectedUs == frame.Observation.CaptureUs &&
+            firstSide.Arm[2].Value.X == 86 && firstSide.Hand[0].Value.Y == 121 &&
+            firstSide.Hand[0].Value.Score == 1.2, "fresh point coordinates and scores");
+        var delayed = Line(Hand(4, 1, 101));
+        c.Send(delayed.Substring(0, delayed.Length - 1));
+        Thread.Sleep(140);
+        c.Send("\n");
+        Ack(4, 1, 101);
+        Check(c.child.ReadHands().State == HandInputState.Stale, "QPC includes fragmented delivery");
+        var stop = Request("handStop", 5);
+        stop["generation"] = 1;
+        c.Send(Line(stop) + Line(Hand(6, 1, 102)));
+        Ack(6, 1, 102);
+        Check(c.child.ReadHands().State == HandInputState.Stopped, "retired generation");
+        var oldStop = Request("handStop", 8);
+        oldStop["generation"] = 1;
+        c.Send(Line(Hand(7, 2, 1, 120001, true)) + Line(oldStop) + Line(Input(9)));
+        Ack(7, 2, 1);
+        c.Receive("inputAck", 9);
+        frame = c.child.ReadHands();
+        Check(frame.MotionMirror && frame.State == HandInputState.Stale && frame.Observation.Generation == 2,
+            "age lower bound and old stop");
+        var invalid = Hand(10, 3, 1);
+        invalid["observation"]["left"]["held"] = true;
+        var badStop = Request("handStop", 11);
+        badStop["generation"] = "2";
+        var future = Hand(12, 3, 1);
+        future["observation"]["captureUs"] = StageTransport.CounterUs() + 10000000;
+        c.Send(Line(invalid) + Line(badStop) + Line(future) + Line(Input(13)));
+        c.Receive("inputAck", 13);
+        Check(c.child.ReadHands().Observation.Generation == 2 && c.child.ReadInput().Sample.SampleSeq == 13,
+            "bad hand payload must not replace input or interrupt face");
+        c.Send(Line(Hand(14, 2, 2, 0, true)) + Line(Hand(15, 2, 1, 0, true)));
+        Ack(14, 2, 2);
+        Ack(15, 2, 1);
+        frame = c.child.ReadHands();
+        Check(frame.Observation.Seq == 2 && frame.State == HandInputState.Fresh && !c.child.TryRead(out _),
+            "hand recovery, order and no control backlog");
+        Check(frame.MotionMirror && frame.Observation.Left.Held &&
+            frame.Observation.Left.LastDetectedUs == frame.Observation.CaptureUs - 30000 &&
+            frame.Observation.Left.Hand[0].Value.X == 85 && frame.Observation.Left.Arm[2].Value.Y == 120,
+            "held point coordinates and timestamps after recovery");
+        using var replacement = new Connection();
+        replacement.Ready();
+        Check(replacement.child.ReadHands().State == HandInputState.Waiting, "new model session");
+        Console.WriteLine("PASS: independent hand ACK, age, malformed input, stop, mirror and reconnect.");
+    }
+
     static void ParentLoss()
     {
         int released = 0, stalled = 0, full = 0;
@@ -276,6 +366,7 @@ static class TransportTests
         Environment.SetEnvironmentVariable("STAGE_TOKEN", Token);
         RoundTrip();
         InputWithoutRender();
+        HandRoundTrip();
         ParentLoss();
 
         void Bad(Action<JObject> mutate)

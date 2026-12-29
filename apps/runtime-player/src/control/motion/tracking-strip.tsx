@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ScanFace, TriangleAlert } from "lucide-react";
+import type { HandTrackingStatus } from "../../preload/hand-tracking-bridge-contract";
 
 import { PlayerButton, PlayerStatus } from "../control-window-components";
 import type { PlayerSurfaceProps } from "../player-ui";
@@ -56,6 +57,7 @@ export function useTracking({ selection, notify }: PlayerSurfaceProps) {
   const [input, setInput] = useState<TrackingSnapshot["input"]>();
   const [profile, setProfile] = useState<TrackingSnapshot["profile"]>();
   const [preferences, setPreferences] = useState<TrackingSnapshot["preferences"]>();
+  const [hand, setHand] = useState<HandTrackingStatus | null>();
   const [pending, setPending] = useState<"start" | "stop" | "refresh" | null>(null);
   const [calibrating, setCalibrating] = useState(false);
   const mounted = useRef(false);
@@ -69,8 +71,9 @@ export function useTracking({ selection, notify }: PlayerSurfaceProps) {
     const inputWatch = watchStatus(api.input, setInput);
     const profileWatch = watchStatus(api.inputProfile, setProfile);
     const prefsWatch = watchStatus(api.inputPreferences, setPreferences, status => status.revision);
+    const handWatch = watchStatus(api.handTracking, setHand, status => status.revision);
     refresh.current = async () => {
-      await Promise.all([inputWatch.read(), profileWatch.read(), prefsWatch.read()]);
+      await Promise.all([inputWatch.read(), profileWatch.read(), prefsWatch.read(), handWatch.read()]);
     };
     const onFocus = () => { void refresh.current(); };
     window.addEventListener("focus", onFocus);
@@ -80,6 +83,7 @@ export function useTracking({ selection, notify }: PlayerSurfaceProps) {
       inputWatch.dispose();
       profileWatch.dispose();
       prefsWatch.dispose();
+      handWatch.dispose();
     };
   }, [api]);
 
@@ -90,7 +94,7 @@ export function useTracking({ selection, notify }: PlayerSurfaceProps) {
 
   const snapshot = { input: input ?? null, profile: profile ?? null, preferences: preferences ?? null };
   const loading = input === undefined || (input?.connectionState === "idle" && preferences === undefined);
-  const connection = connectionView(snapshot);
+  const connection = connectionView(snapshot, hand?.connected && hand.preferences.enabled);
   const action = connection.action;
   const front = frontView(snapshot, selection);
   const starting = pending === "start";
@@ -145,7 +149,7 @@ export function useTracking({ selection, notify }: PlayerSurfaceProps) {
     }
   }
 
-  return { input, profile, preferences, pending, loading, receivingBusy, starting, connection, front, calibrating, receive, calibrate, refresh };
+  return { input, profile, preferences, hand, pending, loading, receivingBusy, starting, connection, front, calibrating, receive, calibrate, refresh };
 }
 
 function TrackingControls(props: PlayerSurfaceProps) {

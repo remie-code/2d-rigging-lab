@@ -191,6 +191,101 @@ static class FormatTests
         Invalid("Duplicate shape", m => m.shapes[0].name = m.shapes[1].name);
     }
 
+    static void FingerBindings(StageModel model, Transform root, SkinnedMeshRenderer skin)
+    {
+        if (StageFormat.Serialize(model).Contains("\"fingers\"") || StageFormat.Bind(model, root).Fingers.Count != 0)
+            throw new Exception("Legacy model gained fingers");
+        var json = JObject.Parse(fixture);
+        json["fingers"] = JValue.CreateNull();
+        Reject("fingers", () => StageFormat.Parse(json.ToString()));
+        json["fingers"] = new JArray();
+        Reject("fingers", () => StageFormat.Parse(json.ToString()));
+
+        var paths = new System.Collections.Generic.List<RolePath>();
+        foreach (string side in new[] { ".L", ".R" })
+        foreach (string digit in new[] { "Thumb", "Index", "Middle", "Ring", "Little" })
+        {
+            var path = model.bones.Single(b => b.role == "Hand" + side).path;
+            for (int i = 1; i <= 3; i++)
+            {
+                path += "/custom" + paths.Count;
+                paths.Add(new RolePath { role = digit + i + side, path = path });
+            }
+        }
+        model.fingers = paths.Take(29).ToArray();
+        Reject("Little3.R", () => StageFormat.Validate(model));
+        model.fingers = paths.AsEnumerable().Reverse().ToArray();
+        var first = model.fingers[0];
+        first.role = "Thumb1.L";
+        Reject("duplicate", () => StageFormat.Validate(model));
+        first.role = "Little3.R";
+        string saved = first.path;
+        first.path = model.bones[0].path;
+        Reject("Duplicate path", () => StageFormat.Validate(model));
+        first.path = "../outside";
+        Reject("Invalid path", () => StageFormat.Validate(model));
+        first.path = saved;
+        var transforms = model.fingers.Select(f => root.EnsurePath(f.path)).ToArray();
+        Reject("absent from skin", () => StageFormat.Bind(model, root));
+        var bones = skin.bones;
+        skin.bones = bones.Concat(transforms).ToArray();
+        skin.sharedMesh.bindposeCount = skin.bones.Length;
+        var bound = StageFormat.Bind(StageFormat.Parse(StageFormat.Serialize(model)), root);
+        if (bound.Fingers.Count != 30 || bound.Fingers[first.role] != transforms[0] || bound.Bones.Count != 85)
+            throw new Exception("Finger round trip");
+        first.path = model.bones.Single(b => b.role == "Hand.L").path + "/wrong";
+        root.EnsurePath(first.path);
+        Reject("Wrong parent", () => StageFormat.Bind(model, root));
+        first.path = saved;
+        transforms[0].position = transforms[0].parent.position;
+        Reject("Zero or invalid", () => StageFormat.Bind(model, root));
+        model.fingers = null;
+        skin.bones = bones;
+        skin.sharedMesh.bindposeCount = bones.Length;
+    }
+
+    static void SleeveBindings(StageModel model, Transform root, SkinnedMeshRenderer skin)
+    {
+        if (StageFormat.Serialize(model).Contains("\"sleeves\"") || StageFormat.Bind(model, root).Sleeves.Count != 0)
+            throw new Exception("Legacy model gained sleeves");
+        var json = JObject.Parse(fixture);
+        json["sleeves"] = JValue.CreateNull();
+        Reject("sleeves", () => StageFormat.Parse(json.ToString()));
+        json["sleeves"] = new JArray();
+        Reject("sleeves", () => StageFormat.Parse(json.ToString()));
+
+        string PathFor(string side) => model.bones.Single(b => b.role == "LowerArm" + side).path + "/cloth";
+        model.sleeves = StageFormat.SleeveRoles.Select(role => new RolePath {
+            role = role,
+            path = PathFor(role.Substring(role.Length - 2)) + (role.StartsWith("SleeveEnd.") ? "/joint/tip" : "")
+        }).ToArray();
+        foreach (var sleeve in model.sleeves) root.EnsurePath(sleeve.path);
+        Reject("absent from skin", () => StageFormat.Bind(model, root));
+        var bones = skin.bones;
+        skin.bones = bones.Concat(new[] { root.EnsurePath(PathFor(".L")), root.EnsurePath(PathFor(".R")) }).ToArray();
+        skin.sharedMesh.bindposeCount = skin.bones.Length;
+        var bound = StageFormat.Bind(StageFormat.Parse(StageFormat.Serialize(model)), root);
+        if (bound.Sleeves.Count != 4 || bound.Fingers.Count != 0)
+            throw new Exception("Sleeves must not require fingers");
+        var left = model.sleeves.Single(e => e.role == "Sleeve.L");
+        var tip = model.sleeves.Single(e => e.role == "SleeveEnd.L");
+        string saved = tip.path;
+        tip.path = left.path;
+        Reject("Duplicate path", () => StageFormat.Validate(model));
+        tip.path = PathFor(".R") + "/joint";
+        Reject("Invalid sleeve end", () => StageFormat.Bind(model, root));
+        tip.path = saved;
+        var end = root.EnsurePath(tip.path);
+        end.position = root.EnsurePath(left.path).position;
+        Reject("Invalid sleeve end", () => StageFormat.Bind(model, root));
+        left.path = PathFor(".R") + "/other";
+        root.EnsurePath(left.path);
+        Reject("Wrong parent", () => StageFormat.Bind(model, root));
+        model.sleeves = null;
+        skin.bones = bones;
+        skin.sharedMesh.bindposeCount = bones.Length;
+    }
+
     static void BindScene()
     {
         var model = Read();
@@ -213,6 +308,8 @@ static class FormatTests
             bindings.Renderers["Portrait"] != root.EnsurePath("Skins/face").skins.Single())
             throw new Exception("Incorrect binding result");
 
+        FingerBindings(model, root, bindings.Renderers["Portrait"]);
+        SleeveBindings(model, root, bindings.Renderers["Garment"]);
         void Fail(string target) => Reject(target, () => StageFormat.Bind(model, root));
         Reject("root", () => StageFormat.Bind(model, null));
         var end = rig["Fall0_End"];
@@ -323,7 +420,7 @@ static class FormatTests
         Reject("requires renderer Ink", () => StageFormat.Validate(model));
     }
 
-    static void Main(string[] args)
+    internal static void Main(string[] args)
     {
         fixture = File.ReadAllText(args[0]);
         ParseManifest();

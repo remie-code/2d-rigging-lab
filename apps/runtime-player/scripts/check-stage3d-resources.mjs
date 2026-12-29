@@ -2,12 +2,13 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import checkProductionSender, { checkSpout2Binary } from "./check-spout2-resources.mjs";
+import { includeHandResources } from "./check-hand-resources.mjs";
 
 export async function checkStage3dResources(directory, isolated = false) {
   // extraResources copies the entire Unity tree. A user export accidentally
   // placed beside the executable must never be distributed with the player.
   const files = await readdir(directory, { recursive: true });
-  if (files.some(file => /\.(bundle|stage3d\.json)$/i.test(file))) {
+  if (files.some(file => /\.(bundle|stage3d\.json|onnx)$/i.test(file))) {
     throw new Error("Remove model exports from the Stage3D build directory before packaging");
   }
   for (const file of [
@@ -39,7 +40,8 @@ export async function checkStage3dResources(directory, isolated = false) {
 
 // Only packaging requires the native runtimes. A 2D development build can run
 // without either toolchain.
-export default async function checkProductionResources() {
+export default async function checkProductionResources(context) {
   await checkProductionSender();
   await checkStage3dResources(fileURLToPath(new URL("../../player-3d/local/build/", import.meta.url)));
+  await includeHandResources(context);
 }

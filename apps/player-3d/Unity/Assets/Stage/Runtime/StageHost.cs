@@ -66,7 +66,7 @@ namespace RiggingLab.Stage3D.Runtime
                 if (!evidence.Freeze)
 #endif
                     // StageMotion handles long gaps and limits dynamics integration internally.
-                    motion.Tick(input, dt);
+                    motion.Tick(input, transport.ReadHands(), dt);
                 stage.Render();
 #if STAGE_ISOLATED
                 evidence.Frame(sender.State == StageSenderState.Active, Frame.pixelWidth, Frame.pixelHeight, preview.Visible);
@@ -211,6 +211,7 @@ namespace RiggingLab.Stage3D.Runtime
             state["modelId"] = avatar.Model.modelId;
             state["sha256"] = avatar.Model.sha256;
             state["supportsMotionMirror"] = true;
+            state["supportsHandTracking"] = true;
             state["pixelWidth"] = Output.width;
             state["pixelHeight"] = Output.height;
             state["enabled"] = false;

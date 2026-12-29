@@ -104,7 +104,9 @@ namespace RiggingLab.Stage3D.Transport
                     Check(message.Count == 4);
                     break;
                 case "input":
-                    // StageInputInbox validates all input fields and nested objects.
+                case "handInput":
+                case "handStop":
+                    // The transport validates each input independently after this common envelope.
                     break;
                 default:
                     throw new InvalidDataException("Unknown Stage IPC message");

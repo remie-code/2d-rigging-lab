@@ -7,6 +7,7 @@ import { Calibration, threeDNote, type RunProfile } from "./tracking-calibration
 import { ConnectionSettings, TrackingDialog } from "./tracking-dialog";
 import { hasCalibrationFrame } from "./tracking-status";
 import { useTracking } from "./tracking-strip";
+import { HandTrackingSettings } from "./hand-tracking-settings";
 import "./tracking-page.css";
 
 export function TrackingPage(props: PlayerSurfaceProps) {
@@ -14,7 +15,7 @@ export function TrackingPage(props: PlayerSurfaceProps) {
 }
 
 function TrackingSettings(props: PlayerSurfaceProps) {
-  const { input, profile, preferences, pending, loading, receivingBusy, starting, connection,
+  const { input, profile, preferences, hand, pending, loading, receivingBusy, starting, connection,
     front, calibrating, receive, calibrate, refresh } = useTracking(props);
   const api = window.runtimePlayer;
   const [dialog, setDialog] = useState<"connection" | "calibration" | null>(null);
@@ -129,6 +130,9 @@ function TrackingSettings(props: PlayerSurfaceProps) {
         <PlayerSwitch label="起動時に自動接続" checked={!!saved?.autoReceive} disabled={locked} onChange={autoReceive => void change({ autoReceive })}/>
       </div>
     </section>
+    {selection?.status.displayedKind === "3d" && !switching && <HandTrackingSettings
+      key={selection.status.displayedModelId} status={hand} mirror={!!saved?.motionMirror}
+      refresh={() => refresh.current()}/>}
     <section className="settings-section">
       <h2>キャリブレーション</h2>
       <div className="settings-row">

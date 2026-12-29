@@ -1,6 +1,7 @@
 param(
     [string]$EditorData = 'C:\Program Files\Unity\Hub\Editor\2022.3.22f1\Editor\Data',
-    [string]$JsonDll = "$EditorData/Managed/Newtonsoft.Json.dll"
+    [string]$JsonDll = "$EditorData/Managed/Newtonsoft.Json.dll",
+    [string]$OutputDirectory = "$PSScriptRoot/../../local/transport"
 )
 $ErrorActionPreference = 'Stop'
 $mono = Join-Path $EditorData 'MonoBleedingEdge/bin/mono.exe'
@@ -9,7 +10,7 @@ $engine = Join-Path $EditorData 'Managed/UnityEngine'
 $json = (Resolve-Path -LiteralPath $JsonDll).Path
 $stage = "$PSScriptRoot/../../Unity/Assets/Stage"
 $format = "$PSScriptRoot/../../../../packages/stage3d-format/Runtime"
-$out = (New-Item -ItemType Directory -Force -Path "$PSScriptRoot/../../local/transport").FullName
+$out = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
 # Independent reviews may compile and run another variant in this same workspace.
 $testExe = Join-Path $out ("TransportTests-" + [Guid]::NewGuid().ToString("N") + ".exe")
 $source = (Get-ChildItem -LiteralPath "$stage/Input", "$stage/Transport" -Filter '*.cs').FullName

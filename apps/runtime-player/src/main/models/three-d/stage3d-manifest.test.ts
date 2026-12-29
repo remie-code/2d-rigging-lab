@@ -57,6 +57,31 @@ it("reads the shared C# format fixture and registers a canonical path and indepe
   expect((await registry.read()).characters).toEqual([{ name: "Actor", characterId: model.characterId }]);
 });
 
+const fingers = ["L", "R"].flatMap(side =>
+  ["Thumb", "Index", "Middle", "Ring", "Little"].flatMap(name =>
+    [1, 2, 3].map(index => ({ role: name + index + "." + side, path: side + "/" + name + index }))
+  )
+);
+
+const sleeves = ["L", "R"].flatMap(side =>
+  ["Sleeve", "SleeveEnd"].map(role => ({ role: role + "." + side, path: side + "/" + role }))
+);
+
+it("accepts optional sleeve bindings independently of finger bindings", async () => {
+  const original = await readStage3dManifest(manifest);
+  for (const bindings of [{ sleeves }, { fingers, sleeves }]) {
+    await writeFile(manifest, JSON.stringify({ ...valid, ...bindings }));
+    expect(await readStage3dManifest(manifest)).toEqual(original);
+  }
+});
+
+it("accepts legacy packages and optional finger bindings without changing registration data", async () => {
+  expect(valid).not.toHaveProperty("fingers");
+  const original = await readStage3dManifest(manifest);
+  await writeFile(manifest, JSON.stringify({ ...valid, fingers }));
+  expect(await readStage3dManifest(manifest)).toEqual(original);
+});
+
 it("uses the secondary joint count and face + ink shapes for motion v2", async () => {
   const swing = { role: "Bob", parent: "Head" };
   const v2 = {
@@ -137,6 +162,16 @@ it.each([
   ["float overflow", { camera: { ...valid.camera, heightM: 1e40 } }],
   ["float underflow", { camera: { ...valid.camera, distanceM: 1e-50 } }],
   ["float precision", { camera: { ...valid.camera, verticalFovDeg: 179.999999 } }],
+  ["null sleeves", { sleeves: null }],
+  ["missing sleeve end", { sleeves: sleeves.slice(1) }],
+  ["extra sleeve", { sleeves: [...sleeves, sleeves[0]] }],
+  ["sleeve role", { sleeves: [{ path: "x" }, ...sleeves.slice(1)] }],
+  ["sleeve path", { sleeves: [{ role: "Sleeve.L", path: " " }, ...sleeves.slice(1)] }],
+  ["null fingers", { fingers: null }],
+  ["missing finger", { fingers: fingers.slice(1) }],
+  ["extra finger", { fingers: [...fingers, fingers[0]] }],
+  ["finger role", { fingers: [{ path: "x" }, ...fingers.slice(1)] }],
+  ["finger path", { fingers: [{ role: "Thumb1.L", path: " " }, ...fingers.slice(1)] }],
   ["missing bone", { bones: valid.bones.slice(1) }],
   ["extra renderer", { renderers: [...valid.renderers, valid.renderers[0]] }],
   ["missing shape", { shapes: valid.shapes.slice(1) }],

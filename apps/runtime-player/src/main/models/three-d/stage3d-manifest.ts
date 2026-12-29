@@ -72,6 +72,8 @@ function parseManifest(bytes: Buffer) {
     throw new Error("Invalid 3D camera settings.");
   }
   if (!hasBindings(value.bones, pivots && Array.isArray(swings) ? 15 + swings.length : 85, ["role", "path"]) ||
+      ("fingers" in value && !hasBindings(value.fingers, 30, ["role", "path"])) ||
+      ("sleeves" in value && !hasBindings(value.sleeves, 4, ["role", "path"])) ||
       !hasBindings(value.renderers, pivots ? 3 : 2, ["role", "path"]) ||
       !hasBindings(value.shapes, pivots ? 19 : 7, ["role", "renderer", "name"])) {
     throw new Error("Incomplete 3D model bindings.");

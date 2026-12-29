@@ -10,7 +10,7 @@ namespace RiggingLab.Stage3D.Format
         public int schemaVersion;
         public string modelId, displayName, unityVersion, target, bundle, asset, sha256;
         public StageCamera camera;
-        public RolePath[] bones, renderers;
+        public RolePath[] bones, renderers, fingers, sleeves;
         public ShapeBinding[] shapes;
         public StageMotionProfile motion;
     }
@@ -38,6 +38,8 @@ namespace RiggingLab.Stage3D.Format
     public sealed class StageBindings
     {
         public readonly Dictionary<string, Transform> Bones = new Dictionary<string, Transform>();
+        public readonly Dictionary<string, Transform> Fingers = new Dictionary<string, Transform>();
+        public readonly Dictionary<string, Transform> Sleeves = new Dictionary<string, Transform>();
         public readonly Dictionary<string, SkinnedMeshRenderer> Renderers = new Dictionary<string, SkinnedMeshRenderer>();
         public readonly Dictionary<string, int> Shapes = new Dictionary<string, int>();
         public readonly Dictionary<string, SkinnedMeshRenderer> ShapeRenderers = new Dictionary<string, SkinnedMeshRenderer>();

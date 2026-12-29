@@ -4,7 +4,7 @@ import { CalibrationStore } from "./calibration-store";
 import { FrontCalibration, zeroPose } from "./front-calibration";
 import { parseObservation, type Observation, type Pose } from "./observation";
 
-type Destination = Pick<ThreeDRuntime, "sendInput" | "discardPendingInput">;
+type Destination = Pick<ThreeDRuntime, "sendInput" | "discardPendingInput" | "hand">;
 export type LookForwardResult = { result: "ok" | "unavailable"; message: string; superseded?: true };
 type Attempt = {
   capture: FrontCalibration;

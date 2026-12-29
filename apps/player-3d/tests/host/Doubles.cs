@@ -15,6 +15,7 @@ namespace RiggingLab.Stage3D.Transport
         public bool Disconnected { get; set; }
         public double NowMs { get; set; }
         public RiggingLab.Stage3D.Input.StageInputFrame ReadInput() => default;
+        public object ReadHands() => this;
         public bool TryRead(out JObject message)
         {
             message = Requests.Count > 0 ? Requests.Dequeue() : null;
@@ -62,7 +63,11 @@ namespace RiggingLab.Stage3D.Motion
     {
         public static float LastDt;
         public StageMotion(object root, object bindings, object profile) { }
-        public void Tick(object input, float dt) => LastDt = dt;
+        public void Tick(object input, object hands, float dt)
+        {
+            if (hands != Transport.StageTransport.Current) throw new Exception("Missing hand input");
+            LastDt = dt;
+        }
     }
 }
 

@@ -9,6 +9,7 @@ import { DynamicsTuningProfileStore } from "../dynamics-tuning-profiles/dynamics
 import { RuntimePlayerDynamicsTuningState } from "../dynamics-tuning-profiles/dynamics-tuning-state";
 import { RuntimePlayerBodyFollowState } from "../models/two-d/mapping/body-follow-state";
 import { RuntimePlayerLiveMappingState } from "../models/two-d/mapping/live-mapping-state";
+import { createHandNative } from "../controllers/tracking/hand-native";
 import { RuntimePlayerVowelLipsyncState } from "../controllers/tracking/vowel-lipsync-estimator";
 import { ModelMappingProfileStore } from "../models/two-d/mapping/profiles/model-mapping-profile-store";
 import { createBrowserSourceOutput } from "../outputs/browser-source-output";
@@ -196,6 +197,11 @@ export function createRuntimePlayerStage(
     inputSubsystem = composeRuntimePlayerInputSubsystem(role, {
       windows,
       userDataPath,
+      createHandNative: () => createHandNative({
+        packaged: app.isPackaged, resourcesPath: process.resourcesPath ?? "",
+        defaultUserDataPath: launch.defaultUserDataPath,
+        ...(app.isPackaged && { appDataPath: app.getPath("appData") })
+      }),
       bodyFollowState,
       vowelLipsyncState,
       liveMappingState: new RuntimePlayerLiveMappingState(),

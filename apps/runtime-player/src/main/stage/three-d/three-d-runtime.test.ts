@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { HandTransport } from "./hand-transport";
 import {
   startThreeDRuntime, ThreeDRuntimeError, type ThreeDConfigure, type ThreeDInputSample,
   type ThreeDRuntime, type ThreeDRuntimeOptions
@@ -282,6 +283,105 @@ function sample(sampleSeq: number): ThreeDInputSample {
 async function inputs() {
   return (await events()).filter(event => event.type === "input");
 }
+
+const handFixture = JSON.parse(await readFile(new URL(
+  "../../../../../../discussion/runtime-player/architecture/hand-observation-v1.json", import.meta.url
+), "utf8"));
+
+function observation(generation: number, seq: number) {
+  return Buffer.from(JSON.stringify({ ...handFixture, generation, seq }));
+}
+
+async function handEvents() {
+  return (await events()).filter(event => event.type === "handInput" || event.type === "handStop");
+}
+
+it("does not report successful delivery when the socket closes during hand submission", () => {
+  const hand = new HandTransport({ send: () => { throw new Error("closed"); } }, 1000);
+  const timeout = vi.fn();
+  hand.begin(1, false, timeout);
+  expect(hand.submit(observation(1, 1), 0)).toBe(false);
+  expect(hand.submit(observation(1, 2), 0)).toBe(false);
+  expect(timeout).toHaveBeenCalledOnce();
+});
+
+it("keeps face-only renderers usable without hand support", async () => {
+  const runtime = await launch("input");
+  expect(runtime.hand).toBeUndefined();
+  runtime.sendInput(sample(2));
+  await runtime.ping();
+  expect(await inputs()).toMatchObject([sample(2)]);
+});
+
+it("sends hands before face calibration and while the face ACK is pending", async () => {
+  const runtime = await launch("hand-normal");
+  const hand = runtime.hand!;
+  const timeout = vi.fn();
+  expect(hand.begin(1, true, timeout)).toBe(true);
+  expect(hand.submit(observation(1, 1), 5000)).toBe(true);
+  runtime.sendInput(sample(1));
+  runtime.sendInput(sample(2));
+  hand.submit(observation(1, 2), 0);
+  hand.submit(observation(1, 3), 0);
+  await runtime.setPreview(false);
+  await runtime.setPreview(true);
+  expect(await inputs()).toMatchObject([sample(1)]);
+  const hands = await handEvents();
+  expect(hands).toMatchObject([
+    { type: "handInput", generation: 1, seq: 1, motionMirror: true },
+    { type: "handInput", generation: 1, seq: 3, motionMirror: true }
+  ]);
+  expect(hands[0].ageUs).toBeGreaterThanOrEqual(handFixture.ageUs + 5000);
+  await runtime.ping();
+  await runtime.stop();
+  expect(hand.begin(2, false, timeout)).toBe(false);
+  expect((await handEvents()).at(-1)).toMatchObject({ type: "handStop", generation: 1 });
+  expect(timeout).not.toHaveBeenCalled();
+});
+
+it("invalidates hands without waiting for an ACK and ignores a late reply from the old generation", async () => {
+  const runtime = await launch("hand-delay");
+  const hand = runtime.hand!;
+  const timeout = vi.fn();
+  hand.begin(1, true, timeout);
+  hand.submit(observation(1, 1), 0);
+  hand.submit(observation(1, 2), 0);
+  expect(hand.stop(1)).toBe(true);
+  expect(hand.begin(2, false, timeout)).toBe(true);
+  expect(hand.stop(1)).toBe(false);
+  hand.submit(observation(2, 2), 0);
+  await runtime.ping();
+  hand.submit(observation(2, 3), 0);
+  await runtime.ping();
+  expect(await handEvents()).toMatchObject([
+    { type: "handInput", generation: 1, seq: 1 }, { type: "handStop", generation: 1 },
+    { type: "handInput", generation: 2, seq: 2, motionMirror: false },
+    { type: "handInput", generation: 2, seq: 3, motionMirror: false }
+  ]);
+  expect(timeout).not.toHaveBeenCalled();
+  expect(onFailure).not.toHaveBeenCalled();
+});
+
+it.each(["hand-silent", "hand-wrong"])("isolates %s ACK failure while output and face progress", async mode => {
+  const runtime = await launch(mode, { timeouts: { inputMs: 250 } });
+  const hand = runtime.hand!;
+  const timeout = vi.fn();
+  hand.begin(1, false, timeout);
+  hand.submit(observation(1, 1), 0);
+  hand.submit(observation(1, 2), 0);
+  await runtime.setOutput(true);
+  runtime.sendInput(sample(2));
+  await runtime.ping();
+  await vi.waitFor(() => expect(timeout).toHaveBeenCalledOnce(), { timeout: 2000 });
+  expect(hand.submit(observation(1, 3), 0)).toBe(false);
+  runtime.sendInput(sample(3));
+  await runtime.ping();
+  expect(await inputs()).toMatchObject([sample(2), sample(3)]);
+  expect(await handEvents()).toMatchObject([
+    { type: "handInput", generation: 1, seq: 1 }, { type: "handStop", generation: 1 }
+  ]);
+  expect(onFailure).not.toHaveBeenCalled();
+});
 
 it("keeps only the newest input and calibration while controls proceed before the first ACK", async () => {
   let now = 10;

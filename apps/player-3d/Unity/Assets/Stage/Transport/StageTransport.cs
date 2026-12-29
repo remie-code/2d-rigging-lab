@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Newtonsoft.Json.Linq;
 using RiggingLab.Stage3D.Input;
@@ -16,6 +17,10 @@ namespace RiggingLab.Stage3D.Transport
     public sealed class StageTransport : IDisposable
     {
         readonly Stopwatch clock = Stopwatch.StartNew();
+        [DllImport("kernel32.dll")] static extern bool QueryPerformanceCounter(out long ticks);
+        [DllImport("kernel32.dll")] static extern bool QueryPerformanceFrequency(out long frequency);
+
+        readonly StageHandInbox hands = new StageHandInbox();
         readonly StageInputInbox input = new StageInputInbox();
         readonly Queue<JObject> controls = new Queue<JObject>();
         readonly BlockingCollection<byte[]> outgoing = new BlockingCollection<byte[]>(128);
@@ -32,6 +37,16 @@ namespace RiggingLab.Stage3D.Transport
         public bool Disconnected => disconnected;
         public double NowMs => clock.Elapsed.TotalMilliseconds;
         public StageInputFrame ReadInput() => input.Read(NowMs);
+        public StageHandFrame ReadHands() => hands.Read(NowMs);
+
+        // The camera process timestamps capture with Windows QPC, not a process-local epoch.
+        internal static long CounterUs()
+        {
+            if (!QueryPerformanceFrequency(out long frequency) || frequency <= 0 ||
+                !QueryPerformanceCounter(out long ticks) || ticks < 0)
+                throw new InvalidDataException("Hand clock unavailable");
+            return ticks / frequency * 1000000 + ticks % frequency * 1000000 / frequency;
+        }
 
         public StageTransport(string[] args, Action onDisconnectTimeout = null)
         {
@@ -139,6 +154,11 @@ namespace RiggingLab.Stage3D.Transport
             if (stopReceived || (type != "configure" && !ready))
                 throw new InvalidDataException("Invalid Stage IPC order");
             stopReceived = type == "stop";
+            if (type == "handInput" || type == "handStop")
+            {
+                DispatchHands(message, type == "handStop");
+                return;
+            }
             if (type == "input")
             {
                 try
@@ -160,6 +180,33 @@ namespace RiggingLab.Stage3D.Transport
                     controls.Enqueue(message);
                 }
             }
+        }
+
+        void DispatchHands(JObject message, bool stop)
+        {
+            // A bad hand payload must not tear down face input or the stage. The parent
+            // handles missing hand ACKs independently. Do not echo any raw input.
+            StageHandObservation sample;
+            try
+            {
+                if (stop)
+                {
+                    if (message.Count == 5) hands.Stop(StageHandObservation.Integer(message["generation"], 1));
+                    return;
+                }
+                if (message.Count != 6 || message["motionMirror"]?.Type != JTokenType.Boolean) return;
+                double now = NowMs;
+                sample = new StageHandObservation(message["observation"] as JObject, CounterUs());
+                hands.Accept(sample, (bool)message["motionMirror"], now);
+            }
+            catch (InvalidDataException) { return; }
+            catch (OverflowException) { return; }
+
+            // Valid but late or superseded samples still release the producer's in-flight slot.
+            Send(new JObject {
+                ["type"] = "handAck", ["replyTo"] = received,
+                ["ack"] = new JObject { ["generation"] = sample.Generation, ["seq"] = sample.Seq }
+            });
         }
 
         void Disconnect(string error = null)

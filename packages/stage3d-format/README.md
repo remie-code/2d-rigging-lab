@@ -20,6 +20,18 @@ Unity 2022.3.22f1 用のローカル UPM パッケージ。制作側の [Exporte
 - 版2（チャッピー）は共通の15役割の骨と `swings` 配列（0～32件）を使う。各要素に固有の role と親（Head、Chest、Hips のいずれか）を指定し、対応する骨を bones に登録する。短い毛束や飾りを個別の支点で揺らす。調整範囲は [StageSwing](Runtime/Motion/StageMotionProfile.cs) を参照。
 - 版2の Portrait は従来の7形状に上下左右の視線、左右のウィンク、MouthSmile を加えた14形状。Garment に加えて Ink を持ち、Ink_A ～ Ink_O の5役割で口の線を母音に同期する。登録された全形状を常に自動駆動するわけではない。
 
+## 任意の指
+
+両版ともトップレベルの `fingers` を省略できる。その場合は従来どおり手首までを解決し、`StageBindings.Fingers` は空になる。指定する場合は `bones` と同じ `{role, path}` の配列で、Thumb、Index、Middle、Ring、Little に節番号 1～3 と .L または .R を付けた全30役割を各1回指定する。例は `{"role":"Index1.L","path":"Rig/left/palm/a"}`。第1節の親は同側の Hand、第2・3節の親は直前の節。骨とメッシュを含めてパスは一意で、各節にはスキニング用の骨参照が必要。null、空配列、片手だけの定義は拒否する。
+
+制作側は `StageExporter.Export` の configure 内で、複製したモデルの Transform を論理役割に対応付け、`model.fingers = StageFingerPaths.FromRig(clone.transform, joints)` で設定する。アセット上の名称は任意。従来の `bones` の件数は変えない。旧 Runtime は未知のフィールドを拒否するため、新しい Runtime と組み合わせる。
+
+## 任意の袖
+
+両版とも `fingers` とは独立に、トップレベルの `sleeves` へ `{role, path}` を4件指定できる。左右の `Sleeve.L`、`Sleeve.R` は同側の LowerArm 直下にあるスキニング用の袖根。各 `SleeveEnd.L`、`SleeveEnd.R` は対応する袖根の子孫で、初期姿勢で袖根と異なる位置に置く。末端のスキニングは不要。パスは骨・メッシュ・指を含め一意にする。省略すると袖の補正は無効。旧 Runtime で使用するモデルには追加しない。
+
+制作側は `model.sleeves = StageFingerPaths.SleevesFromRig(clone.transform, anchors)` で設定する。挙手中に袖根から末端への向きが鉛直下から15度を超えると、左右別に初期のねじれを保った下向きの姿勢に近づける。袖口の折れや身体との衝突は解決しないため、衣装ごとに確認する。
+
 ## CPU 試験
 
 リポジトリ直下から PowerShell で `./packages/stage3d-format/Tests~/test.ps1` を実行する。Editor のインストール先が異なる場合は `-EditorData` に `Editor/Data` のパスを指定する。

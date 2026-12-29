@@ -2,6 +2,7 @@ import { parseStageFrame } from "../../../shared/stage-frame";
 import { RuntimeChild } from "./runtime-child";
 import { ThreeDRuntimeError } from "./runtime-error";
 import { InputDelivery } from "./input-delivery";
+import { HandTransport } from "./hand-transport";
 import type {
   ThreeDConfigure, ThreeDFrame, ThreeDInputSample, ThreeDRuntime, ThreeDRuntimeOptions, ThreeDView
 } from "./three-d-runtime";
@@ -42,6 +43,7 @@ interface Pending {
 }
 
 export class RuntimeSession implements ThreeDRuntime {
+  hand?: HandTransport;
   private readonly config: ThreeDConfigure;
   private readonly timeouts: typeof defaults;
   private readonly input: InputDelivery;
@@ -132,6 +134,9 @@ export class RuntimeSession implements ThreeDRuntime {
       check(message.sha256 === this.config.sha256, "3D runtime loaded a different bundle");
       check(this.sameSize(message), "3D runtime initial frame size mismatch");
       check(message.enabled === false, "3D runtime enabled output before authorization");
+      if (message.supportsHandTracking === true) {
+        this.hand = new HandTransport(this.child, this.timeouts.inputMs);
+      }
       clearTimeout(this.deadline);
       this.phase = "running";
       this.heartbeat = setInterval(() => {
@@ -165,6 +170,10 @@ export class RuntimeSession implements ThreeDRuntime {
   private receive(message: Message): void {
     check(!this.stopped);
     const { type, replyTo } = message;
+    if (type === "handAck" && this.hand) {
+      this.hand.acknowledge(replyTo, message.ack);
+      return;
+    }
     if (type === "inputAck") {
       this.input.acknowledge(replyTo);
       return;
@@ -297,6 +306,7 @@ export class RuntimeSession implements ThreeDRuntime {
   stop(): Promise<void> {
     if (this.phase === "running") {
       this.phase = "stopping";
+      this.hand?.close();
       this.input.suspend();
       clearInterval(this.heartbeat);
       this.deadline = setTimeout(() => this.fail(new Error("3D stop timeout")), this.timeouts.stopMs);
@@ -318,6 +328,7 @@ export class RuntimeSession implements ThreeDRuntime {
 
   private cleanup(error: Error): void {
     this.phase = "closed";
+    this.hand?.close();
     this.options.signal?.removeEventListener("abort", this.abort);
     this.input.suspend();
     clearInterval(this.heartbeat);

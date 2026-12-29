@@ -11,6 +11,7 @@ namespace RiggingLab.Stage3D.Motion
         readonly StageMotionProfile profile;
         readonly (Transform bone, Vector3 position, Quaternion rotation)[] rest;
         readonly (SkinnedMeshRenderer skin, int index, float weight)[] shapes;
+        readonly HandMotion hands;
         BodyDriver body;
         FaceDriver face;
         HairDriver hair;
@@ -33,6 +34,7 @@ namespace RiggingLab.Stage3D.Motion
             this.root = root;
             this.bindings = bindings;
             this.profile = profile;
+            hands = new HandMotion(bindings);
             rest = new (Transform, Vector3, Quaternion)[bindings.Bones.Count];
             int i = 0;
             foreach (var bone in bindings.Bones.Values)
@@ -74,7 +76,20 @@ namespace RiggingLab.Stage3D.Motion
             waited = observationAge = 0;
         }
 
-        public void Tick(StageInputFrame frame, float dt)
+        public void Tick(StageInputFrame frame, float dt) => Tick(frame, default, dt);
+
+        // May be called for additional ordered observations between two presentation ticks.
+        public void ObserveHands(StageHandFrame frame) => hands.Observe(frame);
+
+        public void Tick(StageInputFrame frame, StageHandFrame handFrame, float dt)
+        {
+            hands.RestoreBase();
+            hands.Observe(handFrame);
+            TickFace(frame, dt);
+            if (dt > 0 && !float.IsInfinity(dt)) hands.Apply(handFrame, dt);
+        }
+
+        void TickFace(StageInputFrame frame, float dt)
         {
             var sample = frame.Sample;
             if (sample != null)

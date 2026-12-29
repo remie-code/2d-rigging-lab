@@ -57,6 +57,7 @@
       "package.json"
     ],
     "beforePack": "./scripts/check-stage3d-resources.mjs",
+    "afterPack": "./scripts/check-hand-resources.mjs",
     "extraResources": [
       {
         "from": "native/spout2/out/production",

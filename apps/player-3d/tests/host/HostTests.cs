@@ -36,7 +36,12 @@ static class HostTests
             view = new { coordinateSpace = StageView.Space, zoomScale = 1, pan = new { x = 0, y = 0 } },
             revision = 1, senderName = "test", manifestPath = path, previewVisible = true
         });
-        if (path != "missing") Check(!(bool)Reply("ready", 1)["enabled"] && Sender.State == StageSenderState.Off);
+        if (path != "missing")
+        {
+            var ready = Reply("ready", 1);
+            Check(!(bool)ready["enabled"] && Sender.State == StageSenderState.Off);
+            Check((bool)ready["supportsHandTracking"] && (bool)ready["supportsMotionMirror"]);
+        }
     }
 
     static void Main()

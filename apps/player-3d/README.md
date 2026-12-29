@@ -2,17 +2,25 @@
 
 Unity 2022.3.22f1 の Windows x64 プレイヤー。Mono、Built-in Render Pipeline、D3D11、Linear を使用する。プロジェクトにモデルや制作側のシェーダーは入れず、[共通の形式検査](../../packages/stage3d-format/)をローカル UPM として参照する。
 
+## 手の入力
+
+`ready.supportsHandTracking` が true のセッションは [手の観測 v1](../../discussion/runtime-player/architecture/hand-observation-v1.md) を受け付ける。指の定義がないモデルも腕と手首まで動かせる。既定の顔のみの接続では手の入力を待たない。
+
+- `handInput` は既存の通信ヘッダーと同じ階層に `observation` と `motionMirror` を置く。Stage3D は Win32 QPC の絶対時刻（µs）から撮影時刻を引き、送信側の ageUs より長ければその経過を使う。120 ms 超は描画に使わない。反転は描画側で一度行う。
+- 正しいメッセージには描画を待たず `handAck` を返す。replyTo は通信ヘッダーの連番、ack は観測の `{generation,seq}`。失効・逆順でも ACK を返す。手の内容が不正なときはその観測を破棄し、顔と描画は維持する。共通ヘッダーや JSON 自体の破損は既存の IPC 検査で扱う。
+- `handStop` は generation を指定し、その世代以下の観測を無効にする。応答はない。新しいモデルのセッションには旧モデルの履歴を引き継がない。
+
 ## ビルドと静的プレビュー
 
 リポジトリ直下から PowerShell で実行する。Unity Editor の場所を変更する場合は `build.ps1 -Editor <Unity.exe のフルパス>` を使う。Unity が同じプロジェクトを開いている間はビルドできない。通常版と隔離版は Visual Studio C++ x64 ビルドツール、Windows SDK、[2D と同じ Spout2 SDK 2.007.017](../runtime-player/native/spout2/README.md) が必要。SDK の場所を環境変数 `SPOUT2_ROOT` または引数 `-SpoutRoot` に指定する。
 
 ```powershell
 ./apps/player-3d/build.ps1
-$model = (Resolve-Path experiments/player-stage-phase3/export/local/model/model.stage3d.json).Path
+$model = (Resolve-Path 'C:\models\my-avatar\model.stage3d.json').Path
 & ./apps/player-3d/local/build/Stage3D.exe -stageModel $model -stageFrame 1620,1080,1280
 ```
 
-信頼できる専用 Exporter で書き出した `model.stage3d.json` と隣の `avatar.bundle` を使う。[モデル形式](../../packages/stage3d-format/README.md)の motion.version 1（長髪とネクタイ）と 2（短い毛束や飾りの個別の支点）を読み込める。SHA-256 は取り違えや破損を検出する。配布時は `local/build/` 内の実行ファイルとデータ、DLL、Mono ランタイム、`Spout2-LICENSE.txt` を同じ配置で扱う。
+[専用 Exporter の制作手順と登録先の変更](../../packages/stage3d-exporter/README.md)を参照。信頼できる専用 Exporter で書き出した `model.stage3d.json` と隣の `avatar.bundle` を使う。[モデル形式](../../packages/stage3d-format/README.md)の motion.version 1（長髪とネクタイ）と 2（短い毛束や飾りの個別の支点）を読み込める。SHA-256 は取り違えや破損を検出する。配布時は `local/build/` 内の実行ファイルとデータ、DLL、Mono ランタイム、`Spout2-LICENSE.txt` を同じ配置で扱う。
 
 版2の演技比較には下記の Replay ビルドを使う。新規の出力先に空ファイル `prepared` と、モデルと対になる汎用 AnimationClip を `performance` として収録した `review.bundle` を置く。入力試験を tracking に書き、同じ演技から揺れのキーだけを除いた fixed と、通常版と共通の揺れを適用した live を出力する。この検証用クリップは通常版での起動や配布には不要。
 

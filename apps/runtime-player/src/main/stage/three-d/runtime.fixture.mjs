@@ -37,6 +37,7 @@ let parentSeq = 0;
 let config;
 let frame;
 let delayed;
+let delayedHand;
 let enabled = false;
 
 function line(type, fields = {}) {
@@ -57,7 +58,10 @@ for await (const text of lines) {
   assert.equal(request.session, session);
   assert.equal(request.seq, ++parentSeq);
   const { type, seq: replyTo, session: _, ...data } = request;
-  record({ type, ...data });
+  if (type === "handInput") {
+    const { generation, seq, ageUs } = request.observation;
+    record({ type, generation, seq, ageUs, motionMirror: request.motionMirror });
+  } else record({ type, ...data });
   switch (type) {
     case "configure": {
       assert.equal(replyTo, 1);
@@ -78,6 +82,7 @@ for await (const text of lines) {
       }[mode];
       socket.write(line("ready", {
         replyTo, modelId: config.modelId, sha256: config.sha256, enabled, supportsMotionMirror: true,
+        supportsHandTracking: mode.startsWith("hand-") || undefined,
         pixelWidth: frame.pixelWidth, pixelHeight: frame.pixelHeight, ...wrong
       }));
       break;
@@ -119,6 +124,24 @@ for await (const text of lines) {
       assert.equal(enabled, false);
       frame = request.frame;
       socket.write(line("frameState", { replyTo }));
+      break;
+    case "handInput": {
+      const { generation, seq } = request.observation;
+      const ack = { generation, seq };
+      assert.equal(typeof request.motionMirror, "boolean");
+      if (delayedHand && delayedHand.ack.generation !== generation) {
+        socket.write(line("handAck", delayedHand));
+        delayedHand = undefined;
+      }
+      if (mode === "hand-delay" && seq === 1) delayedHand = { replyTo, ack };
+      else if (mode === "hand-wrong") {
+        socket.write(line("handAck", { replyTo: replyTo - 1, ack }) +
+          line("handAck", { replyTo, ack: { generation, seq: seq + 1 } }));
+      } else if (mode !== "hand-silent") socket.write(line("handAck", { replyTo, ack }));
+      break;
+    }
+    case "handStop":
+      assert.ok(Number.isSafeInteger(request.generation));
       break;
     case "input":
       if (mode === "input-failed") {

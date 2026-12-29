@@ -16,6 +16,7 @@ import type {
 } from "./channel-bridge-contract";
 import type { RuntimePlayerInputApi } from "./input-bridge-contract";
 import type { InputPreferencesApi } from "./input-preferences-bridge-contract";
+import type { HandTrackingApi } from "./hand-tracking-bridge-contract";
 import type { RuntimePlayerInputProfileApi } from "./input-profile-bridge-contract";
 import type { RuntimePlayerLiveParameterApi } from "./live-parameter-bridge-contract";
 import type { RuntimePlayerModelMappingApi } from "./model-mapping-bridge-contract";
@@ -253,6 +254,7 @@ export type RuntimePlayerApi = {
     close(): Promise<void>;
   };
   readonly inputPreferences: InputPreferencesApi;
+  readonly handTracking: HandTrackingApi;
   readonly characters: CharacterApi;
   readonly outputs: RuntimePlayerOutputApi;
   readonly runtimeExport: RuntimeExportApi;

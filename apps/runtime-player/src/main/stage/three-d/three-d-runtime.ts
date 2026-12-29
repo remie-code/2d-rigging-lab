@@ -60,7 +60,16 @@ export interface ThreeDRuntimeOptions {
   onInputResumed?: () => void;
 }
 
+export interface ThreeDHandChannel {
+  /** A missed ACK invalidates this generation before calling onTimeout. */
+  begin(generation: number, motionMirror: boolean, onTimeout: () => void): boolean;
+  stop(generation: number): boolean;
+  submit(bytes: Uint8Array, transitUs: number): boolean;
+}
+
 export interface ThreeDRuntime {
+  /** Absent for older renderers that only support face input. */
+  readonly hand?: ThreeDHandChannel;
   /** Only available while this session owns a live runtime. */
   readonly pid: number;
   /** Checked after an abnormal stop before releasing sender ownership. */

@@ -49,6 +49,9 @@ export interface RegisterInputBridgeHandlersInput {
   readonly createReceiver?: RuntimePlayerInputReceiverFactory;
   readonly nowMs?: () => number;
   readonly onTrackingFrame?: (rawFrame: string, observedMs: number) => void | Promise<void>;
+  /** Intent is independent of UDP binding, packet arrival and face errors. */
+  readonly onConnect?: () => void;
+  readonly onDisconnect?: () => Promise<void>;
   readonly onInputReset?: () => void | Promise<void>;
 }
 
@@ -147,6 +150,7 @@ export function registerInputBridgeHandlers(
       }
       config = readInputConnectRequest(prefs?.preferences);
     }
+    input.onConnect?.();
     await stopReceiver();
     if (current !== generation) return state.getStatus();
     await input.onInputReset?.();
@@ -197,13 +201,15 @@ export function registerInputBridgeHandlers(
   async function disconnect(): Promise<RuntimePlayerInputStatus> {
     starting = undefined;
     const current = ++generation;
+    const hands = input.onDisconnect?.();
     await stopReceiver();
     if (current !== generation) return state.getStatus();
     const status = state.setIdle();
     await input.onInputReset?.();
     if (current !== generation) return state.getStatus();
     publishSnapshot();
-    return status;
+    await hands;
+    return current === generation ? status : state.getStatus();
   }
 
   ipcMain.handle(inputBridgeChannels.getStatus, event => {

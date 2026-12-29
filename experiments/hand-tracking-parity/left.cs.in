@@ -1,0 +1,130 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using RiggingLab.Stage3D.Input;
+using RiggingLab.Stage3D.Motion;
+using RiggingLab.Stage3D.Runtime;
+using UnityEngine;
+
+// The omitted sections are extracted from the pinned LiveViewer and RenderArms.
+public sealed class OfflineViewer
+{
+    /* PACKETS */
+    [Serializable] class Row { public int frame; public long tUs; public Packet[] observations; public Packet face; }
+    readonly RenderArms.Arm rest = new RenderArms.Arm();
+    readonly object gate = new object();
+    Packet pendingFrame, pendingFace, current;
+    string requestedMode = "raised", mode;
+    StageAvatar avatar;
+    StageMotion motion;
+    StageInputCalibration calibration;
+    StageInputSample face;
+    RenderArms.Driver left, right;
+    Transform chest;
+    double lastFace = double.NegativeInfinity;
+    float roll, leftBlend, rightBlend;
+    bool sawRaised;
+    Display display;
+
+    /* ADVANCE */
+
+    void Segment(string path, StageAvatar model, Camera camera, Texture2D pixels, bool prefix,
+                 Dictionary<SkinnedMeshRenderer, Mesh> meshes)
+    {
+        avatar = model;
+        /* RIG */
+        long lastSeq = -1, previousVideo = -1;
+        int index = 0;
+        var destination = Path.Combine(path, "left");
+        if (Directory.Exists(destination)) throw new IOException();
+        Directory.CreateDirectory(destination);
+        foreach (var line in File.ReadLines(Path.Combine(path, "left.jsonl")))
+        {
+            var row = JsonUtility.FromJson<Row>(line);
+            if (row.frame != index || row.tUs != (index * 1000000L + 30)/60) throw new InvalidDataException();
+            foreach (var packet in row.observations)
+            {
+                if (packet.type != "frame" || packet.t_us > row.tUs || packet.seq != ++previousVideo)
+                    throw new InvalidDataException();
+                packet.arrival = packet.t_us / 1e6;
+                pendingFrame = packet;
+            }
+            if (row.face?.type == "face" && row.face.seq != lastSeq)
+            {
+                if (row.face.seq < lastSeq || row.face.t_us > row.tUs) throw new InvalidDataException();
+                lastSeq = row.face.seq;
+                row.face.arrival = row.face.t_us / 1e6;
+                pendingFace = row.face;
+            }
+            Advance(row.tUs / 1e6, 1f/60);
+            foreach (var entry in meshes) entry.Key.BakeMesh(entry.Value, false);
+            // The first editor render can be background-only. Warm the camera without ticking motion.
+            if (index == 0 && Path.GetFileName(path) == "talk")
+            {
+                camera.Render();
+                RenderTexture.active = camera.targetTexture;
+                pixels.ReadPixels(new Rect(0, 0, 960, 540), 0, 0, false);
+                RenderTexture.active = null;
+                foreach (var entry in meshes) entry.Key.BakeMesh(entry.Value, false);
+            }
+            camera.Render();
+            RenderTexture.active = camera.targetTexture;
+            pixels.ReadPixels(new Rect(0, 0, 960, 540), 0, 0, false);
+            RenderTexture.active = null;
+            using (var stream = new FileStream(Path.Combine(destination, index.ToString("D8") + ".png"), FileMode.CreateNew))
+            {
+                var png = pixels.EncodeToPNG();
+                stream.Write(png, 0, png.Length);
+            }
+            index++;
+            if (prefix && index == 2) return;
+        }
+        if (index == 0 || lastSeq < 0 || previousVideo < 0 || calibration == null) throw new InvalidDataException();
+    }
+
+    public static void Run()
+    {
+        var project = Directory.GetParent(Application.dataPath);
+        var job = project.Parent;
+        if (job.Parent.FullName != @"C:\workspace\remie\private\hand-tracking\product\D" ||
+            !Guid.TryParseExact(job.Name, "N", out _)) throw new InvalidDataException();
+        UnityEditor.SceneManagement.EditorSceneManager.NewScene(
+            UnityEditor.SceneManagement.NewSceneSetup.EmptyScene, UnityEditor.SceneManagement.NewSceneMode.Single);
+        var avatar = new StageAvatar(RenderArms.Manifest, null, RenderArms.Hash);
+        var root = avatar.Actor.transform;
+        var joints = avatar.Bindings.Bones.Where(p => p.Key.StartsWith("UpperArm.") ||
+            p.Key.StartsWith("LowerArm.") || p.Key.StartsWith("Hand."))
+            .Select(p => new Bone { name = p.Key, position = p.Value.position }).ToArray();
+        var probe = JsonUtility.ToJson(new Hello { joints = joints });
+        var rig = Path.Combine(job.FullName, "rig.json");
+        if (Environment.GetCommandLineArgs().Contains("-probeOnly"))
+        {
+            using var s = new StreamWriter(new FileStream(rig, FileMode.CreateNew));
+            s.Write(probe);
+            return;
+        }
+        if (File.ReadAllText(rig) != probe) throw new InvalidDataException();
+        /* CAMERA */
+        camera.targetTexture = new RenderTexture(960, 540, 24);
+        camera.enabled = false;
+        /* KEY */
+        var pixels = new Texture2D(960, 540, TextureFormat.RGB24, false);
+        var restPose = root.GetComponentsInChildren<Transform>().Select(t => (t, t.localPosition, t.localRotation)).ToArray();
+        /* BAKE */
+        bool prefix = Environment.GetCommandLineArgs().Contains("-prefixOnly");
+        foreach (var segment in new[] {"talk","raise","wave","gestures","both","touch","return","free"})
+        {
+            foreach (var item in restPose)
+            {
+                item.t.localPosition = item.localPosition;
+                item.t.localRotation = item.localRotation;
+            }
+            foreach (var shape in avatar.Bindings.Shapes)
+                avatar.Bindings.ShapeRenderers[shape.Key].SetBlendShapeWeight(shape.Value, 0);
+            new OfflineViewer().Segment(Path.Combine(job.FullName, segment), avatar, camera, pixels, prefix, meshes);
+            if (prefix) break;
+        }
+        using var done = File.Open(Path.Combine(job.FullName, prefix ? "prefix.done" : "left.done"), FileMode.CreateNew);
+    }
+}

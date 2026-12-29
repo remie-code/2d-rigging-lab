@@ -10,6 +10,28 @@ namespace RiggingLab.Stage3D.Format
     public static partial class StageFormat
     {
         static readonly Dictionary<string, string> Parents = BoneParents();
+        static readonly Dictionary<string, string> FingerParents = BuildFingerParents();
+
+        public static IEnumerable<string> SleeveRoles => new[] { "Sleeve.L", "SleeveEnd.L", "Sleeve.R", "SleeveEnd.R" };
+        public static IEnumerable<string> FingerRoles => FingerParents.Keys.ToArray();
+
+        static Dictionary<string, string> BuildFingerParents()
+        {
+            var parents = new Dictionary<string, string>();
+            foreach (var side in new[] { ".L", ".R" })
+            foreach (var digit in new[] { "Thumb", "Index", "Middle", "Ring", "Little" })
+            {
+                string parent = "Hand" + side;
+                for (int i = 1; i <= 3; i++)
+                {
+                    string role = digit + i + side;
+                    parents.Add(role, parent);
+                    parent = role;
+                }
+            }
+            return parents;
+        }
+
         static readonly string[] RendererRoles = { "Portrait", "Garment" };
         static readonly string[] ShapeRoles = { "Blink", "EyeSmile", "Mouth_A", "Mouth_I", "Mouth_U", "Mouth_E", "Mouth_O" };
         static readonly string[] FaceRoles = ShapeRoles.Concat(new[] {
@@ -109,6 +131,10 @@ namespace RiggingLab.Stage3D.Format
 
             var paths = new HashSet<string>();
             ValidatePaths("bones", model.bones, RequiredBones(model.motion), paths);
+            if (model.fingers != null)
+                ValidatePaths("fingers", model.fingers, FingerParents.Keys, paths);
+            if (model.sleeves != null)
+                ValidatePaths("sleeves", model.sleeves, SleeveRoles, paths);
             ValidatePaths("renderers", model.renderers, model.motion?.version == 2 ?
                 new[] { "Portrait", "Garment", "Ink" } : RendererRoles, paths);
 
@@ -160,20 +186,49 @@ namespace RiggingLab.Stage3D.Format
             var parents = ParentsFor(model.motion);
             foreach (var bone in model.bones)
                 bindings.Bones.Add(bone.role, Resolve(root, bone));
-            foreach (var pair in bindings.Bones)
+            if (model.fingers != null)
+                foreach (var finger in model.fingers)
+                    bindings.Fingers.Add(finger.role, Resolve(root, finger));
+
+            void CheckJoint(string role, Transform node, string parent, Transform expected)
             {
-                var node = pair.Value;
                 var q = node.rotation;
                 if (!Finite(node.position) || !Finite(node.lossyScale) ||
                     !Finite(q.x) || !Finite(q.y) || !Finite(q.z) || !Finite(q.w))
-                    throw new InvalidDataException($"Non-finite transform for {pair.Key}");
-                string parent = parents[pair.Key];
-                if (parent == null) continue;
-                if (node.parent != bindings.Bones[parent])
-                    throw new InvalidDataException($"Wrong parent for {pair.Key}, expected {parent}");
+                    throw new InvalidDataException($"Non-finite transform for {role}");
+                if (parent == null) return;
+                if (node.parent != expected)
+                    throw new InvalidDataException($"Wrong parent for {role}, expected {parent}");
                 float length = (node.position - node.parent.position).sqrMagnitude;
                 if (!Finite(length) || length <= 0)
-                    throw new InvalidDataException($"Zero or invalid link length for {pair.Key} from {parent}");
+                    throw new InvalidDataException($"Zero or invalid link length for {role} from {parent}");
+            }
+
+            foreach (var pair in bindings.Bones)
+            {
+                string parent = parents[pair.Key];
+                CheckJoint(pair.Key, pair.Value, parent, parent == null ? null : bindings.Bones[parent]);
+            }
+            foreach (var pair in bindings.Fingers)
+            {
+                string parent = FingerParents[pair.Key];
+                CheckJoint(pair.Key, pair.Value, parent,
+                    bindings.Fingers.TryGetValue(parent, out var joint) ? joint : bindings.Bones[parent]);
+            }
+
+            if (model.sleeves != null)
+            {
+                foreach (var entry in model.sleeves)
+                    bindings.Sleeves.Add(entry.role, Resolve(root, entry));
+                foreach (var side in new[] { ".L", ".R" })
+                {
+                    var sleeve = bindings.Sleeves["Sleeve" + side];
+                    var end = bindings.Sleeves["SleeveEnd" + side];
+                    CheckJoint("Sleeve" + side, sleeve, "LowerArm" + side, bindings.Bones["LowerArm" + side]);
+                    float length = (end.position - sleeve.position).sqrMagnitude;
+                    if (!end.IsChildOf(sleeve) || !Finite(length) || length < 1e-10f)
+                        throw new InvalidDataException("Invalid sleeve end: " + side);
+                }
             }
 
             foreach (var entry in model.renderers)
@@ -209,8 +264,12 @@ namespace RiggingLab.Stage3D.Format
                 if (component is SkinnedMeshRenderer skin)
                     ValidateSkin(root, skin, skinned);
             }
+            // A sleeve end is a direction marker and need not deform the mesh.
+            foreach (var pair in bindings.Sleeves)
+                if (pair.Key.StartsWith("Sleeve.", StringComparison.Ordinal) && !skinned.Contains(pair.Value))
+                    throw new InvalidDataException("Role absent from skin bones: " + pair.Key);
             // TieChest is a collision anchor, not a deforming bone.
-            foreach (var pair in bindings.Bones)
+            foreach (var pair in bindings.Bones.Concat(bindings.Fingers))
                 if (pair.Key != "TieChest" && !skinned.Contains(pair.Value))
                     throw new InvalidDataException("Role absent from skin bones: " + pair.Key);
         }

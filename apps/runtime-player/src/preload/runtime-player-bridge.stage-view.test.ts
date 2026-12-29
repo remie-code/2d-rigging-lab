@@ -33,6 +33,7 @@ import { inputBridgeChannels } from "./input-bridge-channels";
 import { inputProfileBridgeChannels } from "./input-profile-bridge-channels";
 import { channelBridgeChannels } from "./channel-bridge-channels";
 import { inputPreferencesBridgeChannels } from "./input-preferences-bridge-channels";
+import { handTrackingBridgeChannels as hand } from "./hand-tracking-bridge-channels";
 
 describe("installRuntimePlayerBridge stageView", () => {
   beforeEach(() => {
@@ -40,6 +41,31 @@ describe("installRuntimePlayerBridge stageView", () => {
     electronMocks.invoke.mockReset();
     electronMocks.on.mockReset();
     electronMocks.removeListener.mockReset();
+  });
+
+  it("routes hand controls independently and removes the exact preview and status subscriptions", () => {
+    const api = installAndReadRuntimePlayerApi().handTracking;
+    api.getStatus();
+    api.listCameras();
+    api.update({ enabled: false });
+    api.update({ cameraId: "test" });
+    api.setPreview(true);
+    api.setPreview(false);
+    expect(electronMocks.invoke.mock.calls).toEqual([
+      [hand.getStatus], [hand.listCameras], [hand.update, { enabled: false }], [hand.update, { cameraId: "test" }],
+      [hand.setPreview, true], [hand.setPreview, false]
+    ]);
+    const status = vi.fn(), preview = vi.fn();
+    const unsubscribe = api.onStatusChanged(status), close = api.onPreview(preview);
+    const calls = electronMocks.on.mock.calls.slice(-2);
+    expect(calls.map(([channel]) => channel)).toEqual([hand.statusChanged, hand.preview]);
+    calls[0]![1]({}, { state: "idle" });
+    calls[1]![1]({}, { preview: "mock" });
+    expect(status).toHaveBeenCalledWith({ state: "idle" });
+    expect(preview).toHaveBeenCalledWith({ preview: "mock" });
+    unsubscribe();
+    close();
+    expect(electronMocks.removeListener.mock.calls.slice(-2)).toEqual(calls);
   });
 
   it("routes window operations without target IDs and preserves saved input defaults", () => {

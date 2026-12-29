@@ -3,6 +3,8 @@ import type { RuntimePlayerInputSessionNeutralSnapshot } from "../../preload/inp
 import type { RuntimeExportLoadedPayload } from "../../preload/runtime-export-bridge-contract";
 import type { InputProfile } from "../controllers/tracking/input-profiles/input-profile-document";
 import { registerInputBridgeHandlers as defaultRegisterInputBridgeHandlers } from "../controllers/tracking/input-bridge-handlers";
+import type { HandNative } from "../controllers/tracking/hand-native";
+import { registerHandTracking } from "../controllers/tracking/hand-tracking";
 import { registerInputPreferences } from "../controllers/tracking/input-preferences";
 import { registerInputProfileBridgeHandlers as defaultRegisterInputProfileBridgeHandlers } from "../controllers/tracking/input-profile-bridge-handlers";
 import { ThreeDCalibrationController } from "../controllers/tracking/three-d/three-d-calibration-controller";
@@ -102,6 +104,7 @@ export type RuntimePlayerInputSubsystemDependencies = {
   readonly resetStageMotion: () => void;
   readonly requestStageMotionRepublish: () => void;
   // Injection seams for tests (default to the real registrars).
+  readonly createHandNative?: () => HandNative;
   readonly registerInputBridgeHandlers?: typeof defaultRegisterInputBridgeHandlers;
   readonly registerInputProfileBridgeHandlers?: typeof defaultRegisterInputProfileBridgeHandlers;
   readonly registerModelMappingBridgeHandlers?: typeof defaultRegisterModelMappingBridgeHandlers;
@@ -148,10 +151,17 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
       controlWindow: deps.windows.controlWindow,
       onMirrorChanged: () => {
         tracking.refreshMotionMirror();
+        hands.refreshMotionMirror();
         deps.bodyFollowState.resetLateral();
         deps.requestStageMotionRepublish();
         void modelMappingBridge.publishLatestParameterFrame(true);
       }
+    });
+    const hands = registerHandTracking({
+      controlWindow: deps.windows.controlWindow,
+      userDataPath: deps.userDataPath,
+      native: deps.createHandNative?.(),
+      getMotionMirror: preferences.getMotionMirror
     });
     const tracking = new ThreeDCalibrationController({
       getMotionMirror: preferences.getMotionMirror,
@@ -167,6 +177,8 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
     const inputBridge = registerInput({
       windows: deps.windows,
       getPreferences: preferences.getStatus,
+      onConnect: hands.connect,
+      onDisconnect: hands.disconnect,
       onTrackingFrame: (rawFrame, observedMs) => {
         tracking.observe(rawFrame, observedMs);
         return publishLatestParameterFrame();
@@ -214,7 +226,14 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
       startAutoReceive: inputBridge.startAutoReceive,
       getMotionMirror: preferences.getMotionMirror,
       threeDTracking: {
-        bind: runtime => tracking.bind(runtime),
+        bind: runtime => {
+          const unbindFace = tracking.bind(runtime);
+          const unbindHands = hands.bind(runtime.hand);
+          return () => {
+            unbindHands();
+            unbindFace();
+          };
+        },
         getStatus: () => tracking.getStatus()
       },
       // The Tracking Host body is driven by tracking, not a physiology generator.
@@ -239,10 +258,10 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
       },
       setProfileWritesBlocked: blocked => modelMappingBridge.setProfileWritesBlocked?.(blocked),
       flushPendingProfileSave: async () => {
-        await Promise.all([modelMappingBridge.flushPendingProfileSave(), preferences.flush(), inputProfileBridge.flushPendingSave()]);
+        await Promise.all([modelMappingBridge.flushPendingProfileSave(), preferences.flush(), hands.flush(), inputProfileBridge.flushPendingSave()]);
       },
       disconnect: async () => {
-        const [status] = await Promise.all([inputBridge.disconnect(), preferences.close(), inputProfileBridge.flushPendingSave()]);
+        const [status] = await Promise.all([inputBridge.disconnect(), preferences.close(), hands.close(), inputProfileBridge.flushPendingSave()]);
         return status;
       }
     };

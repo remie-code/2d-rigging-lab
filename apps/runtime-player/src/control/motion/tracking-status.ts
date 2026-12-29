@@ -26,9 +26,13 @@ type Connection = {
   detail?: string;
 };
 
-export function connectionView({ input, preferences }: TrackingSnapshot): Connection {
+export function connectionView({ input, preferences }: TrackingSnapshot, handConnected = false): Connection {
   const retry = { action: "refresh", button: "再確認", tone: "error" } as const;
   const stop = { action: "stop", button: "停止" } as const;
+  // Keep common stop reachable even if the face receiver failed to bind.
+  if (handConnected && (!input || input.connectionState === "error" || input.connectionState === "idle")) {
+    return { ...stop, label: input?.connectionState === "error" ? "受信失敗" : "顔の受信待ち", tone: "warning" };
+  }
   if (!input) return { ...retry, label: "取得失敗" };
   switch (input.connectionState) {
     case "receiving":

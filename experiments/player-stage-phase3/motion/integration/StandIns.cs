@@ -52,8 +52,22 @@ namespace UnityEngine
     }
 }
 
+namespace RiggingLab.Stage3D.Input
+{
+    public readonly struct StageHandFrame { }
+}
+
 namespace RiggingLab.Stage3D.Motion
 {
+    // This CPU fixture only drives face input. Hand tests use Unity's real transform hierarchy.
+    internal sealed class HandMotion
+    {
+        internal HandMotion(StageBindings bindings) { }
+        internal void RestoreBase() { }
+        internal void Observe(Input.StageHandFrame frame) { }
+        internal void Apply(Input.StageHandFrame frame, float dt) { }
+    }
+
     // This fixture exercises the version 1 rig only.
     internal sealed class SwingDriver
     {

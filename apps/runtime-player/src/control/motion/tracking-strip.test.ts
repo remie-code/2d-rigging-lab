@@ -43,6 +43,12 @@ function threeSample(patch: Partial<RuntimePlayerThreeDCalibrationStatus> = {}) 
 }
 
 describe("tracking strip", () => {
+  it("keeps stop available during a hand session even if the face receiver failed", () => {
+    for (const input of [null, sample("idle").input, sample("error").input]) {
+      expect(connectionView({ ...sample(), input }, true)).toMatchObject({ action: "stop", button: "停止" });
+    }
+  });
+
   it("does not access any input API on the partner surface", () => {
     const props: PlayerSurfaceProps = {
       capabilities: { tracking: false, channel: true }, selection: null, notify: vi.fn(), showStage: vi.fn()

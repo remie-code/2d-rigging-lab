@@ -16,6 +16,7 @@ import { physiologyBridgeChannels } from "./physiology-bridge-channels";
 import { channelBridgeChannels } from "./channel-bridge-channels";
 import { inputBridgeChannels } from "./input-bridge-channels";
 import { createInputPreferencesBridge } from "./input-preferences-bridge";
+import { createHandTrackingBridge } from "./hand-tracking-bridge";
 import { windowBridgeChannels } from "./window-bridge-channels";
 import { inputProfileBridgeChannels } from "./input-profile-bridge-channels";
 import { liveParameterBridgeChannels } from "./live-parameter-bridge-channels";
@@ -86,6 +87,7 @@ export function installRuntimePlayerBridge(): void {
       close: () => ipcRenderer.invoke(windowBridgeChannels.close)
     },
     inputPreferences: createInputPreferencesBridge(),
+    handTracking: createHandTrackingBridge(),
     characters: createCharacterBridge(),
     outputs: createOutputBridge(),
     runtimeExport: {

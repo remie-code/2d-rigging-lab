@@ -39,7 +39,28 @@ const fixture = `
     events.push(["align", request]);
     return { result: "ok" };
   };
-  window.runtimePlayer = { input, inputProfile, inputPreferences };
+  const handTracking = source({revision: 0, preferences: {enabled: false, cameraId: null},
+    saveState: "saved", state: "off", connected: false, message: "手の追跡はオフです" });
+  const handEvents = window.handEvents = [];
+  handTracking.listCameras = async () => [{id: "mf-id", name: "合成カメラ"}];
+  handTracking.update = async patch => {
+    handEvents.push(patch);
+    const previous = await handTracking.getStatus();
+    const preferences = { ...previous.preferences, ...patch };
+    const state = preferences.enabled ? "running" : "off";
+    handTracking.emit({ ...previous, revision: previous.revision + 1, preferences, connected: true,
+      state, message: preferences.enabled ? "追跡中" : "オフ" });
+    return handTracking.getStatus();
+  };
+  handTracking.onPreview = listener => { window.frame = listener; return () => { window.frame = null; }; };
+  handTracking.setPreview = async enabled => {
+    handEvents.push(enabled);
+    if (!enabled) return;
+    const preview = document.createElement("canvas").toDataURL("image/jpeg").split(",")[1];
+    const side = {arm: [{x:10,y:30},{x:35,y:60},null], hand: []};
+    window.frame({preview, width: 300, height: 150, left: side, right: side});
+  };
+  window.runtimePlayer = { input, inputProfile, inputPreferences, handTracking };
   const root = createRoot(document.querySelector("#root"));
   window.show = (tracking, kind, inputWarning = null) => root.render(<TrackingStrip
     capabilities={{ tracking }} selection={{ status: { displayedModelId: kind, displayedKind: kind, inputWarning } }}
@@ -176,6 +197,7 @@ async function checkSettings(page) {
     window.settings();
   });
   await button("開始").waitFor();
+  assert.equal(await toggle("手の動きを反映").count(), 0);
   await page.evaluate(async () => {
     const prefs = window.runtimePlayer.inputPreferences;
     const current = await prefs.getStatus();
@@ -275,10 +297,64 @@ async function checkSettings(page) {
   await button("正面に合わせる").click();
   await page.waitForFunction(() => window.events.at(-1)[0] === "toast");
   assert.deepEqual(await page.evaluate(() => window.events.at(-2)), ["align", { kind: "3d", profileId: "saved", generation: 10 }]);
+  const hand = toggle("手の動きを反映");
+  const preview = button("プレビューを表示");
+  assert.equal(await hand.getAttribute("aria-checked"), "false");
+  assert(await preview.isDisabled());
+  await page.getByRole("combobox", { name: "カメラ" }).selectOption("mf-id");
+  await hand.click();
+  await page.getByText("追跡中", { exact: true }).waitFor();
+  assert.equal(await page.locator(".hand-preview").count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.handEvents), [{ cameraId: "mf-id" }, { enabled: true }]);
+  await preview.click();
+  await dialog.getByAltText("カメラ映像").waitFor();
+  assert.equal(await dialog.locator("svg line").count(), 2);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !window.frame && window.handEvents.at(-1) === false);
+  await preview.click();
+  await dialog.getByAltText("カメラ映像").waitFor();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { value: true, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    delete document.hidden;
+  });
+  await dialog.waitFor({ state: "detached" });
+  await preview.click();
+  await dialog.getByAltText("カメラ映像").waitFor();
+  await page.evaluate(() => window.settings(true, "2d"));
+  await dialog.waitFor({ state: "detached" });
+  assert.equal(await hand.count(), 0);
+  await page.evaluate(() => window.settings(true, "3d"));
+  await page.waitForFunction(() => document.querySelector("#hand-camera")?.value === "mf-id");
+  assert.equal(await hand.getAttribute("aria-checked"), "true");
+  assert.deepEqual(await page.evaluate(() => window.handEvents.slice(2)), [true, false, true, false, true, false]);
+  for (const change of [{ connected: false }, { preferences: { enabled: true, cameraId: "other" } }]) {
+    await preview.click();
+    await dialog.getByAltText("カメラ映像").waitFor();
+    await page.evaluate(async patch => {
+      const hands = window.runtimePlayer.handTracking;
+      const current = await hands.getStatus();
+      hands.emit({ ...current, revision: current.revision + 1, ...patch });
+    }, change);
+    await dialog.waitFor({ state: "detached" });
+    await page.waitForFunction(() => !window.frame && window.handEvents.at(-1) === false);
+    await page.evaluate(async () => {
+      const hands = window.runtimePlayer.handTracking;
+      const current = await hands.getStatus();
+      hands.emit({ ...current, revision: current.revision + 1, connected: true,
+        preferences: { enabled: true, cameraId: "mf-id" } });
+    });
+    await page.waitForFunction(() => document.querySelector("#hand-camera")?.value === "mf-id");
+    assert.equal(await dialog.count(), 0);
+  }
+  assert(await page.locator(".settings-scroll").evaluate(el => el.scrollWidth <= el.clientWidth));
+  await hand.click();
+  await page.waitForFunction(() => window.handEvents.at(-1).enabled === false);
+  assert.equal(await page.evaluate(() => window.events.filter(([action]) => action === "stop").length), 1);
   await page.evaluate(() => window.settings(false));
   await select.waitFor({ state: "detached" });
   await page.evaluate(() => window.settings());
   await select.waitFor();
   assert.equal(await page.evaluate(() => window.events.filter(([action]) => action === "start").length), 2);
-  console.log("Passed input settings, retry, endpoint lock, profile choice, calibration, session resumption and 3D transitions.");
+  console.log("Passed input settings, calibration, 3D transitions, camera selection, preview cleanup and hand-only stop.");
 }
