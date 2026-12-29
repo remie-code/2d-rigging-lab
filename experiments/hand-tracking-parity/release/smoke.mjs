@@ -5,8 +5,11 @@ import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const { _electron } = createRequire(new URL('../../../apps/editor/package.json', import.meta.url))('@playwright/test')
-const [root, trial] = process.argv.slice(2)
-const dir = join(root, 'win-unpacked')
+const [root, trial, mode, location] = process.argv.slice(2)
+const checkPreferences = mode === '--integration'
+const dir = location === '--installed'
+  ? join('C:/workspace/remie/code/ai-native-live2d-editor/apps/runtime-player/dist/win-unpacked')
+  : join(root, 'win-unpacked')
 const data = join(trial, 'data')
 const slot = join(data, 'slots/hand-release')
 const json = file => JSON.parse(readFileSync(file, 'utf8'))
@@ -30,8 +33,9 @@ async function until(check, label) {
 }
 
 async function verify(from, to) {
+  const restored = checkPreferences && from === furisode
   assert.equal(json(join(slot, 'input-preferences.json')).autoReceive, false)
-  assert.equal(json(join(slot, 'hand-tracking.json')).enabled, false)
+  assert.equal(json(join(slot, 'hand-tracking.json')).enabled, restored)
   for (const output of ['browser','spout2']) assert.equal(json(join(slot, 'outputs', output + '.json')).enabled, false)
   const app = await _electron.launch({
     executablePath: join(dir, 'Runtime Player.exe'), cwd: dir, timeout: 45000,
@@ -43,8 +47,9 @@ async function verify(from, to) {
     const [where, packaged, name] = await app.evaluate(({app}) => [app.getPath('userData'), app.isPackaged, app.getName()])
     assert.equal(where, slot)
     assert.equal(packaged, true)
+    assert.equal(await app.evaluate(({app}) => app.getPath('exe')), join(dir, 'Runtime Player.exe'))
     console.log('Packaged app:', name)
-    async function displayed(model) {
+    async function displayed(model, enabled) {
       await until(async () => {
         const { status, list } = await control.evaluate(() => window.runtimePlayer.characters.read())
         if (status.errorMessage) throw Error('3D load failed')
@@ -60,14 +65,27 @@ async function verify(from, to) {
       assert.equal(face.connectionState, 'idle')
       assert.equal(prefs.preferences.autoReceive, false)
       assert.equal(hand.connected, false)
-      assert.equal(hand.state, 'off')
-      assert.equal(hand.preferences.cameraId, null)
+      assert.equal(hand.state, enabled ? 'idle' : 'off')
+      assert.equal(hand.preferences.enabled, enabled)
+      assert.equal(hand.preferences.cameraId, enabled ? 'synthetic-unconnected' : null)
+      assert.equal(hand.saveState, 'saved')
       for (const key of ['spout2', 'browser']) assert.equal(outputs[key].state, 'stopped')
     }
-    await displayed(from)
+    await displayed(from, restored)
+    if (checkPreferences) {
+      await control.evaluate(() => window.runtimePlayer.windows.openSettings())
+      const settings = await until(() => app.windows().find(p => p.url().endsWith('/settings/index.html')), 'settings')
+      const saved = await settings.evaluate(enabled => window.runtimePlayer.handTracking.update({
+        enabled, cameraId: enabled ? 'synthetic-unconnected' : null
+      }), !restored)
+      assert.equal(saved.saveState, 'saved')
+      assert.equal(saved.connected, false)
+      await settings.close()
+      await displayed(from, !restored)
+    }
     await control.locator('button.character-trigger').click()
     await control.getByRole('dialog').getByRole('button', {name: new RegExp('、3D、' + to.name.replaceAll('.', '\\.') + '$')}).click()
-    await displayed(to)
+    await displayed(to, checkPreferences && !restored)
     console.log('Five models, 3D costume switch, inputs and outputs idle.')
   } finally {
     await app.close()

@@ -30,6 +30,12 @@ Undineが設計、領域間の境界、ユーザーゲート、目視評価を�
 
 - Wave 5　[A](../reviews/hand-tracking-product/w5-a.md)・[B](../reviews/hand-tracking-product/w5-b.md)・[C](../reviews/hand-tracking-product/w5-c.md)・[D](../reviews/hand-tracking-product/w5-d.md) が独立レビューを通過。Windows x64 本人用を別置きで完成。既存のタスクバー先・登録を保全した。[起動と設定](../../../../apps/runtime-player/HAND-TRACKING.md)・[設置と切り戻し](../../../../experiments/hand-tracking-parity/release/README.md)。製品実行ファイルを試験設定で検査。実機での本人確認はWave 4版。重みの利用条件が未確定なので収益化配信と第三者提供は保留。通常環境への統合時は別作業のGPU待機変更と整合させる。
 
+## 通常環境への統合
+
+本人のゲート3承認および別置き製品の確認工程を経て、GPU待機処理 a3da0dc2 と手の追跡 5673e889 を 9d355df4 で統合。通常のタスクバー起動先を維持して両機能を含むビルドへ更新した。既存の登録と設定は維持。通常・振袖の定義を更新し、本人保有の重みをユーザーデータ内に別置きした。普段の配信者用Playerで[手の設定](../../../../apps/runtime-player/HAND-TRACKING.md)を行う。別置き版の設定は引き継がない。
+
+[Stage3D](../reviews/hand-tracking-product/integration-b.md)・[Player](../reviews/hand-tracking-product/integration-c.md)・[配布と復旧](../reviews/hand-tracking-product/integration-d.md)。通常版の起動検査には隔離設定を使った。収益化配信・第三者への再配布に関する留保は継続。
+
 ## Wave 0　技術選定・再現基準
 
 - A　C++とONNX Runtime DirectMLの最小試作。カメラ取得の成立性は合成や録画で検証可能な部分と実機待ちを分ける。入力変換、推定、復号、CPU割当、同一入力での差と性能、配布依存を調べる。品質や費用に難があればPython同梱も比較する。

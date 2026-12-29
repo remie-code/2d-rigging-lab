@@ -4,9 +4,15 @@ import { constants, copyFileSync, cpSync, mkdirSync, readFileSync, readdirSync, 
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
-// install.ps1 creates and verifies an empty, ACL-protected destination first.
-const [job, source, model, root] = process.argv.slice(2)
-assert.equal(dirname(root), join(process.env.LOCALAPPDATA, 'Remie/RuntimePlayer-Hand'))
+// The caller creates and verifies an empty, ACL-protected destination first.
+const [job, source, model, root, mode] = process.argv.slice(2)
+if (mode === '--integration') {
+  assert.equal(dirname(job), join('C:/workspace/remie/private/hand-tracking/product/D'))
+  assert.equal(root, join(job, 'test-client'))
+} else {
+  assert.equal(mode, undefined)
+  assert.equal(dirname(root), join(process.env.LOCALAPPDATA, 'Remie/RuntimePlayer-Hand'))
+}
 assert.equal(realpathSync.native(root), root)
 assert.deepEqual(readdirSync(root), [])
 const json = file => JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
