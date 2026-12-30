@@ -11,12 +11,14 @@ using UnityEngine;
 
 internal static class HandTests
 {
-    internal static Action RestorePoint(StageAvatar avatar)
+    internal static Action RestorePoint(StageAvatar avatar) => RestorePoint(avatar.Actor.transform, avatar.Bindings);
+
+    static Action RestorePoint(Transform root, StageBindings bindings)
     {
-        var rest = avatar.Actor.GetComponentsInChildren<Transform>()
+        var rest = root.GetComponentsInChildren<Transform>()
             .Select(t => (t, t.localPosition, t.localRotation)).ToArray();
-        var shapes = avatar.Bindings.Shapes.Select(p => (avatar.Bindings.ShapeRenderers[p.Key], p.Value,
-            avatar.Bindings.ShapeRenderers[p.Key].GetBlendShapeWeight(p.Value))).ToArray();
+        var shapes = bindings.Shapes.Select(p => (bindings.ShapeRenderers[p.Key], p.Value,
+            bindings.ShapeRenderers[p.Key].GetBlendShapeWeight(p.Value))).ToArray();
         return () => {
             foreach (var (t, p, q) in rest) { t.localPosition = p; t.localRotation = q; }
             foreach (var (skin, i, weight) in shapes) skin.SetBlendShapeWeight(i, weight);
@@ -27,18 +29,21 @@ internal static class HandTests
 
     internal static int Run(string path, StageAvatar avatar)
     {
+        var root = avatar.Actor.transform;
+        var legacy = StageFormat.Bind(StageFormat.Parse(File.ReadAllText(Path.Combine(path, "legacy", "model.stage3d.json"))), root);
+        return Run(path, root, avatar.Bindings, legacy, avatar.Model.motion);
+    }
+
+    internal static int Run(string path, Transform root, StageBindings bindings, StageBindings legacy, StageMotionProfile motionProfile)
+    {
         int checks = 0;
         void Check(bool ok, string label)
         {
             if (!ok) throw new InvalidDataException("Motion test: " + label);
             checks++;
         }
-        var root = avatar.Actor.transform;
-        var bindings = avatar.Bindings;
-        var legacy = StageFormat.Bind(StageFormat.Parse(File.ReadAllText(Path.Combine(path, "legacy", "model.stage3d.json"))), root);
-        var restore = RestorePoint(avatar);
+        var restore = RestorePoint(root, bindings);
         var source = StageJson.ReadObject(File.ReadAllText(Path.Combine(path, "sample.json")));
-        var motionProfile = avatar.Model.motion;
         var bone = bindings.Bones;
         var left = bone["UpperArm.L"];
         var right = bone["UpperArm.R"];
@@ -184,7 +189,8 @@ internal static class HandTests
                 foreach (var p in side["hand"]) p["x"] = 860 - (double)p["x"];
             }
             if (i >= 32) side["arm"][2]["y"] = 360;
-            tracking.Observe(new StageHandObservation(row).Left, stamp, scale, 1);
+            var sample = new StageHandObservation(row);
+            tracking.Observe(sample, sample.Left, scale, 1);
             var target = tracking.Target;
             rows.Add(new JObject { ["input"] = row, ["raised"] = target.raised, ["hand"] = target.hand != null,
                 ["sign"] = target.palmSign, ["wrist"] = Point(target.wrist), ["elbow"] = Point(target.elbow) });

@@ -20,8 +20,8 @@ namespace RiggingLab.Stage3D.Motion
         readonly Vector3 restForward;
         float blend, handBlend;
         internal float Blend => blend;
-        Quaternion upperGoal, lowerGoal, handGoal;
-        bool initialized, palmInitialized;
+        Quaternion upperGoal, lowerGoal, handGoal, blendedWrist, previousWristGoal;
+        bool initialized, continuingTurn;
 
         internal ArmDriver(StageBindings bindings, string side)
         {
@@ -74,7 +74,63 @@ namespace RiggingLab.Stage3D.Motion
         internal void Reset()
         {
             blend = handBlend = 0;
-            initialized = palmInitialized = false;
+            initialized = false;
+        }
+
+        void BlendWrist(float previousBlend)
+        {
+            if (handBlend >= 1)
+            {
+                hand.rotation = handGoal;
+                return;
+            }
+
+            // The shortest arc from rest changes sides at 180 degrees. Compare
+            // its end points in the forearm frame, with rest in the +w hemisphere.
+            var relative = Quaternion.Inverse(hand.rotation) * handGoal;
+            if (relative.w < 0) relative = new Quaternion(-relative.x, -relative.y, -relative.z, -relative.w);
+            if (previousBlend <= 0 || previousBlend >= 1) continuingTurn = false;
+            else if (Quaternion.Dot(previousWristGoal, relative) < 0) continuingTurn = true;
+            previousWristGoal = relative;
+
+            // Once the arc flips, finish this fade from the last local pose.
+            // Using the remaining fraction also allows a reversal mid-fade.
+            if (!continuingTurn)
+                hand.rotation = Quaternion.Slerp(hand.rotation, handGoal, handBlend);
+            else if (handBlend > previousBlend)
+                hand.localRotation = Quaternion.Slerp(blendedWrist, handRest * relative,
+                    (handBlend - previousBlend) / (1 - previousBlend));
+            else
+                hand.localRotation = Quaternion.Slerp(blendedWrist, handRest, 1 - handBlend / previousBlend);
+            blendedWrist = hand.localRotation;
+        }
+
+        void FollowFingers(HandPose pose, float smooth, float dt, bool first)
+        {
+            for (int i = 0; i < fingers.Length / 3; i++)
+            {
+                float spread = pose.Spread(i, restSpread[i]);
+                if (first) spreads[i] = spread;
+                else if (i == 0) spreads[i] = Mathf.MoveTowards(spreads[i], spread, 260 * dt);
+                else if (Mathf.Abs(spread - spreads[i]) > 1.6f)
+                    spreads[i] = Mathf.MoveTowards(spreads[i],
+                        Mathf.Lerp(spreads[i], spread, 1 - Mathf.Exp(-dt / .071f)), 115 * dt);
+                for (int j = 0; j < 3; j++)
+                {
+                    int n = 3 * i + j;
+                    float goal = pose.Curls[n];
+                    float error = Mathf.Abs(goal - curls[n]);
+                    if (first) curls[n] = goal;
+                    else if (i == 0)
+                        curls[n] = Mathf.MoveTowards(curls[n], Mathf.Lerp(curls[n], goal, smooth), 620 * dt);
+                    else if (error > 2.5f)
+                    {
+                        float tau = Mathf.Lerp(.086f, .031f, Mathf.InverseLerp(4, 36, error));
+                        curls[n] = Mathf.MoveTowards(curls[n],
+                            Mathf.Lerp(curls[n], goal, 1 - Mathf.Exp(-dt / tau)), 650 * dt);
+                    }
+                }
+            }
         }
 
         internal void Apply(ArmTarget arm, float dt)
@@ -105,52 +161,23 @@ namespace RiggingLab.Stage3D.Motion
             }
             else initialized = false;
 
-            var h = arm.hand;
-            bool palm = active && h != null && h.Length == 21 &&
-                (arm.palmSign != 0 ? h[9].sqrMagnitude > 1e-6f :
-                 Vector3.Cross(h[9], h[5] - h[17]).sqrMagnitude > 1e-10f);
+            var pose = arm.pose;
+            bool palm = active && pose != null;
+            // Hand tracking can restart its estimate while the previous pose
+            // is still visible. Seed only from rest or after a stream reset.
+            float previousBlend = handBlend;
+            bool first = previousBlend <= 0;
             handBlend = Mathf.MoveTowards(handBlend, palm ? 1 : 0, dt / (palm ? .10f : .18f));
             if (palm)
             {
-                var across = arm.palmSign == 0 ? h[5] - h[17] :
-                    Vector3.Cross(Vector3.forward * arm.palmSign, h[9]);
                 var orientation = fingers.Length == 0
-                    ? Quaternion.FromToRotation(hand.TransformDirection(restForward), h[9]) * hand.rotation
-                    : Quaternion.LookRotation(h[9], across) * palmOffset;
-                handGoal = palmInitialized ? Follow(handGoal, orientation, smooth, dt, 630) : orientation;
-                var normal = Vector3.Cross(h[9], across).normalized;
-                for (int i = 0; i < fingers.Length / 3; i++)
-                {
-                    int k = 1 + 4 * i;
-                    var p = h[k + 1] - h[k];
-                    var q = h[k + 2] - h[k + 1];
-                    var r = h[k + 3] - h[k + 2];
-                    float bend = Mathf.Clamp01(1 - (h[k + 3] - h[k]).magnitude /
-                        Mathf.Max(.0001f, p.magnitude + q.magnitude + r.magnitude));
-                    {
-                        // Splay the proximal bone in the palm plane. A closed or
-                        // foreshortened finger does not supply a stable direction.
-                        var projected = Vector3.ProjectOnPlane(p, normal);
-                        float angle = Vector3.SignedAngle(h[9], projected, normal);
-                        float limit = i == 0 ? 28 : 21;
-                        float spread = Mathf.Clamp(Mathf.DeltaAngle(restSpread[i], angle), -limit, limit);
-                        spread *= Mathf.Clamp01(1 - 2 * bend) * Mathf.Clamp01(projected.magnitude / .012f);
-                        spreads[i] = palmInitialized ? Mathf.MoveTowards(spreads[i], spread, 260 * dt) : spread;
-                    }
-                    for (int j = 0; j < 3; j++)
-                    {
-                        float angle = j == 0 ? Vector3.Angle(h[k], p) : j == 1 ? Vector3.Angle(p, q) : Vector3.Angle(q, r);
-                        float goal = Mathf.Clamp(Mathf.Max(angle - 6, bend * (j == 1 ? 150 : 90)), 0, j == 1 ? 90 : 70);
-                        if (i == 0) goal *= .55f;
-                        int n = i * 3 + j;
-                        var next = Mathf.Lerp(curls[n], goal, palmInitialized ? smooth : 1);
-                        curls[n] = palmInitialized ? Mathf.MoveTowards(curls[n], next, 620 * dt) : next;
-                    }
-                }
-                palmInitialized = true;
+                    ? Quaternion.FromToRotation(hand.TransformDirection(restForward), pose.Forward) * hand.rotation
+                    : pose.Orientation * palmOffset;
+                handGoal = first ? orientation : Follow(handGoal, orientation, smooth, dt, 630);
+                FollowFingers(pose, smooth, dt, first);
             }
-            if (handBlend <= 0) { palmInitialized = false; return; }
-            hand.rotation = Quaternion.Slerp(hand.rotation, handGoal, handBlend);
+            if (handBlend <= 0) return;
+            BlendWrist(previousBlend);
             var forearm = hand.position - lower.position;
             var direction = fingers.Length == 0 ? hand.TransformDirection(restForward) : fingers[6].position - hand.position;
             if (Vector3.Angle(forearm, direction) > 68)

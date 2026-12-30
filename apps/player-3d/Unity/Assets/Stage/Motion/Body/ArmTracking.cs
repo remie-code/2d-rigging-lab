@@ -11,6 +11,7 @@ namespace RiggingLab.Stage3D.Motion
         public int palmSign;
         public Vector3 shoulder, elbow, wrist;
         public Vector3[] hand;
+        public HandPose pose;
     }
 
     // Observation-rate state. Only complete, freshly detected hands may start a raise.
@@ -18,6 +19,8 @@ namespace RiggingLab.Stage3D.Motion
     {
         readonly Vector3 shoulder, restElbow;
         readonly float upper, lower;
+        readonly float sideSign;
+        readonly bool hasFingers;
         readonly Vector3[] points = new Vector3[21];
         Vector3 lastRaw;
         ArmTarget prior;
@@ -29,6 +32,8 @@ namespace RiggingLab.Stage3D.Motion
 
         internal ArmTracking(StageBindings bindings, string side)
         {
+            sideSign = side == ".L" ? 1 : -1;
+            hasFingers = bindings.Fingers.Count != 0;
             shoulder = bindings.Bones["UpperArm" + side].position;
             restElbow = bindings.Bones["LowerArm" + side].position;
             upper = Vector3.Distance(shoulder, restElbow);
@@ -107,15 +112,21 @@ namespace RiggingLab.Stage3D.Motion
             return true;
         }
 
-        internal void Observe(HandSide side, long stamp, float scale, float direction)
+        internal void Observe(StageHandObservation sample, HandSide side, float scale, float direction)
         {
+            long stamp = sample.CaptureUs;
             if (stamp - lastArm > 120000) Reset();
+            if (stamp - lastHand > 220000)
+            {
+                prior.hand = null;
+                prior.pose = null;
+                sign = pending = 0;
+            }
             var a = side.Arm;
             if (!(scale > 0) || !a[0].HasValue || !a[1].HasValue || !a[2].HasValue)
             {
                 pending = 0;
                 var held = prior;
-                if (stamp - lastHand > 220000) held.hand = null;
                 if (stamp - lastHand > 320000) held.raised = false;
                 Target = held;
                 return;
@@ -138,9 +149,22 @@ namespace RiggingLab.Stage3D.Motion
             if (detected) lastHand = stamp;
             else pending = 0;
             arm.hand = stamp - lastHand <= 220000 ? points : null;
-            if (arm.hand == null) sign = 0;
             arm.palmSign = sign;
             arm.raised = prior.raised ? gap > -.012f && stamp - lastHand <= 320000 : gap > .012f && detected;
+            arm.pose = arm.raised ? prior.pose : null;
+            if (detected && arm.raised)
+            {
+                bool valid = sign != 0 ? points[9].sqrMagnitude > 1e-6f :
+                    Vector3.Cross(points[9], points[5] - points[17]).sqrMagnitude > 1e-10f;
+                if (!valid) arm.pose = null;
+                else
+                {
+                    var middle = side.Hand[9].Value;
+                    var position = new Vector2((float)(middle.X * 1280 / sample.Width), (float)(middle.Y * 720 / sample.Height));
+                    arm.pose ??= new HandPose();
+                    arm.pose.Observe(points, sign, sideSign, hasFingers, stamp, position);
+                }
+            }
             prior = Target = arm;
         }
     }

@@ -1,4 +1,7 @@
-. "$PSScriptRoot/private-root.ps1"
+param([switch]$Temporary)
+$ErrorActionPreference = 'Stop'
+if ($Temporary) { $private = [IO.Path]::GetTempPath() }
+else { . "$PSScriptRoot/private-root.ps1" }
 $out = (New-Item -ItemType Directory -Path (Join-Path $private ("contract-" + [guid]::NewGuid().ToString('N')))).FullName
 Write-Output $out
 $root = "$PSScriptRoot/../.."

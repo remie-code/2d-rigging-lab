@@ -1,5 +1,7 @@
 # Runtime Player Implementation Map
 
+2026-12-30　[RTMWの手首・指の製品化](orchestration/rtmw-hand-motion-plan.md)
+
 2026-12-29　[ハンドトラッキング製品統合](orchestration/hand-tracking-product-plan.md)
 2026-12-26　[GPU完了待ちの検証計画](orchestration/stage3d-gpu-wait-plan.md)
 
