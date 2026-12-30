@@ -43,7 +43,7 @@ namespace RiggingLab.Stage3D.Motion
         float spanPx, roll, goalRoll;
         long generation, sequence, lastStamp;
         int width, height;
-        bool applied;
+        bool applied, interrupted;
 
         internal HandMotion(StageBindings bindings)
         {
@@ -74,10 +74,19 @@ namespace RiggingLab.Stage3D.Motion
         internal void Observe(StageHandFrame frame)
         {
             var sample = frame.Observation;
-            if (frame.State != HandInputState.Fresh || !frame.IsNewSample || sample == null) return;
-            if (sample.Generation < generation || sample.Generation == generation && sample.Seq <= sequence) return;
-            if (sample.Generation != generation || width != sample.Width || height != sample.Height)
+            if (frame.State != HandInputState.Fresh)
             {
+                // Let the driver fade out, but never seed a recovery from an expired stream.
+                interrupted = true;
+                return;
+            }
+            if (!frame.IsNewSample || sample == null) return;
+            if (sample.Generation < generation || sample.Generation == generation && sample.Seq <= sequence) return;
+            if (interrupted || sample.Generation != generation || width != sample.Width || height != sample.Height ||
+                sample.CaptureUs - lastStamp > 120000)
+            {
+                interrupted = false;
+                lastStamp = sample.CaptureUs;
                 generation = sample.Generation;
                 width = sample.Width;
                 height = sample.Height;
@@ -107,15 +116,15 @@ namespace RiggingLab.Stage3D.Motion
                 }
             }
             float scale = spanPx > 0 ? spanM / spanPx : 0;
-            left.Observe(l, lastStamp, scale, direction);
-            right.Observe(r, lastStamp, scale, direction);
+            left.Observe(sample, l, scale, direction);
+            right.Observe(sample, r, scale, direction);
         }
 
         internal void Apply(StageHandFrame frame, float dt)
         {
             if (generation == 0) return;
             dt = Mathf.Min(dt, .1f);
-            bool fresh = frame.State == HandInputState.Fresh && frame.Observation.Generation == generation;
+            bool fresh = !interrupted && frame.State == HandInputState.Fresh && frame.Observation.Generation == generation;
             var l = fresh ? left.Target : default;
             var r = fresh ? right.Target : default;
             for (int i = 0; i < joints.Length; i++) baseline[i] = joints[i].localRotation;

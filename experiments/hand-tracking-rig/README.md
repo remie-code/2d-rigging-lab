@@ -2,6 +2,22 @@
 
 [製品判断](../../discussion/runtime-player/architecture/hand-tracking-product.md)と[統合計画](../../discussion/runtime-player/implementation/orchestration/hand-tracking-product-plan.md)に対応する検査。2衣装の固定名とハッシュはこの試験専用。製品コード、登録、配布物を変更しない。
 
+## RTMW の手振り、手返し、指の合成試験
+
+[手首と指の製品化計画](../../discussion/runtime-player/implementation/orchestration/rtmw-hand-motion-plan.md) の Wave 1 用。Windows の PowerShell 7、Unity 2022.3.22f1、Node.js 24 で、専用 worktree のルートから実行する。私有モデル・録画・カメラは使わない。
+
+```powershell
+.\experiments\player-stage-phase3\motion\integration\test.ps1
+.\experiments\hand-tracking-rig\test-contract.ps1 -Temporary
+.\experiments\hand-tracking-rig\test-hand-motion.ps1
+```
+
+- 1 本目は顔と身体、2 本目は製品・再生用コンパイル、形式、観測とホスト、TCP ループバックの回帰試験。`-Temporary` を付けると OS の一時領域に新設した `contract-<GUID>` に出力する。
+- 3 本目は OS の一時領域に `hand-<GUID>` を作り、Unity を非表示の `-batchmode -nographics` で実行する。実際の Transform で組み立てた合成リグに対し、既存 HandTests の通常・指なし、顔の初回校正・停止後の姿勢復帰なども実行する。結果は表示されたディレクトリの `done` と `test.log` で確認する。隣に `hand-tracking` worktree（4f3990d4）があれば合成36観測の `targets.json` を liveInput と照合し、`comparison.txt` を残す。参照元がなければ比較を省いた旨を警告する。
+- 手首は側面を通る回転、手前の向き、ピースでの誤回転、左右反転を検査する。指は手振りの振り返しに2観測続けて誤握りを入れ、4指の第2関節の曲げが8度未満、その後に静止して握ると人差し指が80度を超えることを確認する。基準画素は1280×720で、横・縦それぞれの比で換算する。同時刻の新規観測は速度判定の根拠にしない。
+- 観測の重複、保持、部分欠測、腕と手形の失効、再取得、停止・世代と解像度変更を検査する。30 Hz の同じ観測を 30 Hz、60 Hz、不均等な刻みで描画し、各観測区間末の角度差を手首3度未満・人差し指第2関節6度未満とする。実衣装での見え方と負荷は Wave 2 の確認対象。
+- 挙手したまま手だけを約200 ms保持または部分欠測させ、約233 msで再取得する。30 Hzと60 Hzの描画で、同じ握りなら最初の描画での手首と人差し指第2関節の変化は各0.1度未満、開きながら手首を返す場合は各630度/秒と650度/秒の追従上限内に収まることを検査する。
+
 ## 再現
 
 Windows の本人アカウントで PowerShell 7、Unity 2022.3.22f1、Node.js 24 を使用する。Unity と負荷計測の空きを確認し、製品 worktree のルートから実行する。
