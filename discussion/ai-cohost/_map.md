@@ -8,6 +8,7 @@
 - [長期的直観を本人に届ける](cognition/long-term-intuition-live.md)　[照合結果](experiments/long-term-intuition-sequences.md)から[無言検索と実運用の6 Wave](implementation/orchestration/long-term-intuition-live-wave-plan.md)へ。
 - [長期的直観の録画実験](cognition/long-term-intuition.md) → [「マジで」から始まった読み合わせ](cognition/recall-cues.md)　12月28日。経験の流れと将来の手掛かりを比べる前提。
 
+- [写真の思い出しと整理役の関連付け](memory/photo-recall-2027-01-01.md)　2027-01-01。別の話題の日記に残った写真の想起と、検索時間の実測。
 - [チャッピー自身による一日の振り返りと絵日記](memory/reflection-and-photo-diary.md)　12月27日。本人の振り返りから後日写真を見直すところまで[合成資料で確認](implementation/waves/reflection-photo-diary/wave-5-c.md)。
 - [長期的直観の前に](cognition/medium-term-intuition.md#長期的直観の前に)　中期の追加実装を保留。[直観の先行研究と日記の調査](research/intuition-2026-12/_map.md)。
 - [視覚の直感と黙る選択](cognition/visual-intuition-live.md)・[実配信に向けた4 Wave](implementation/orchestration/visual-intuition-live-wave-plan.md)

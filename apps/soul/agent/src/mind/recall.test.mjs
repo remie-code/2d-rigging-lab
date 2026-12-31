@@ -82,8 +82,8 @@ test("runRecall: 頼みには頼みごと・直近 1 分の会話（視聴者名
   assert.deepEqual(result, { found: false, summary: "" });
   const content = calls.asked[0];
   assert.match(content, /頼みごと: 「エルデンリング 前回どこまで」/);
-  assert.match(content, /`_conventions\.md` を読む/);
-  assert.match(content, /\n2\. `_conventions\.md` のたどり方に従って、目次からたどって探す。/);
+  assert.match(content, /_conventions\.md.*記憶のたどり方に従って/);
+  assert.match(content, /十分に答えられる記録.*探索を終えて/);
   assert.ok(!content.includes("→ トピックの目次 →"), "たどり方は `_conventions.md` に一本化（記憶の整理 Domain D）");
   assert.match(content, /短い要約（数行）/);
   assert.match(content, /「見つかった」/);
@@ -96,11 +96,11 @@ test("runRecall: 頼みには頼みごと・直近 1 分の会話（視聴者名
   assert.match(RECALL_SYSTEM_PROMPT, /読むだけ/);
 });
 
-test("写真を明示しない場面の依頼でも、別トピックの添え書きと本文を照合して写真を返すよう促す", () => {
+test("場面の写真を求めつつ、探し方は整理役の規約と思い出し役に委ねる", () => {
   const input = { request: "手紙を書いていた場面を思い出して", recentText: "" };
   const prompt = buildRecallRequest({ ...input, photoDiary: true });
-  assert.match(prompt, /添え書きをトピック横断で検索/);
-  assert.match(prompt, /同じ場面と判断できる写真だけ/);
+  assert.doesNotMatch(prompt, /トピック横断|目次からたどって|本文が見つかっても/);
+  assert.match(prompt, /その場面の写真があれば/);
   assert.match(prompt, /写真の指定がなくても/);
   assert.doesNotMatch(buildRecallRequest(input), /写真|photo:/);
 });

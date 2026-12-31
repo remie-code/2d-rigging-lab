@@ -858,6 +858,17 @@ test("startMemoryOrganiser: 始めてすぐ打ち切ると、控えも頭も作�
   }
 });
 
+test("整理役は大トピックをまたぐ候補を本体で確かめ、保存先を保って目次から案内する", () => {
+  const prompt = buildOrganiserRequest("2026-12-31");
+  assert.match(prompt, /整理済みの記録も含め.*写真の添え書き.*双方の本体/);
+  assert.match(prompt, /別トピックの本体への相対リンク/);
+  assert.match(prompt, /日付を覚えていない人が話題から探す.*日付を手がかりに探す/);
+  assert.match(prompt, /掲載先は関連ごとにあなたが決める/);
+  assert.match(prompt, /複数の経路や逆向き/);
+  assert.match(prompt, /日付や人物の一致だけで結び付けず/);
+  assert.match(prompt, /関連リンクは本体の件数や話題別の整理済み判定に含めない/);
+});
+
 test("organiseMemory: 打ち切り済みの signal なら何もせずに戻る（git も呼ばない）", async () => {
   const m = await setupMemory();
   try {

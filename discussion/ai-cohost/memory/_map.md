@@ -1,5 +1,7 @@
 # Memory Map
 
+[話題をまたぐ写真の思い出しと所要時間](photo-recall-2027-01-01.md)（2027-01-01）。日付を知らなくても写真にたどり着ける目次と、探索方法を委ねた実験。28.07秒の内訳と高速化を見送った理由を記録。
+
 [チャッピー自身による一日の振り返りと絵日記](reflection-and-photo-diary.md)。[短期記憶の引き継ぎ](../cognition/conversation-continuity.md)後に本人が選び、後日写真も見返せることを[合成資料で確認](../implementation/waves/reflection-photo-diary/wave-5-c.md)。長期的直観は[認知と自発的な思考](../cognition/_map.md)へ。
 
 > ai-cohost の子トピック: チャッピーの**配信をまたぐ記憶**(何を残し、どう整理し、どう思い出すか)。
