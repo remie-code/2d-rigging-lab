@@ -18,6 +18,7 @@
 | [research/lipsync-inputs-2026-10.md](research/lipsync-inputs-2026-10.md) | 口パクの入力を ElevenLabs でどう作るか。今の口パク(文を均等割り・母音だけ)、ElevenLabs の文字時刻(入力 1 文字に 1 組・80ms 刻み・タグも文字として入る)、読みの取り方の選択肢。読みは AivisSpeech、区間で区切って今より良く、開き量は今のまま(2026-10-18 合意) |
 | [experiments/01-stt-behavior.md](experiments/01-stt-behavior.md) | 実マイクでリアルタイム STT を観測。partial は約1秒おき・言葉から0.5〜1.3秒遅れ。commit は喋り終わりから既定 VAD で≈1.6〜1.9秒、VAD 0.3秒指定(実効0.5秒)で≈0.9秒。無音中に「うん/はい」の partial が出る |
 | [experiments/02-tts-voice.md](experiments/02-tts-voice.md) | TTS の声選び(共有ボイス → Voice Design の「案3」に決定、Remix では超えず)と手触り(案3の印象が保たれるのは v4 / v4 Turbo。v4 Turbo は HTTP で鳴り始め≈0.2秒。日本語文の頭の英語タグが効く) |
+| [experiments/03-scribe-v3-live-vs-zipformer.md](experiments/03-scribe-v3-live-vs-zipformer.md) | 2026-12-31。会話中の発話終了判定後から転写確定までの中央値はローカルの Zipformer 227ms、Scribe v3 Live 1,216ms。Zipformer を継続し、先行推論は保留 |
 
 ## 3. Observations (第三者事例。画像はリポジトリに置かない)
 

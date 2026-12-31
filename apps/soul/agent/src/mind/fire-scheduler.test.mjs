@@ -540,6 +540,17 @@ test("turn-end: armed 成立後、転写到着までに busy になったら静�
   sch.dispose();
 });
 
+test("絵文字だけの無音行は pending turn-end を解除しない", () => {
+  const clock = makeFakeClock();
+  const { sch, reqs } = makeTurnEndScheduler(clock, { rng: rngHit });
+  sch.handleVadEvent({ type: "speechEnd" });
+  clock.advance(TURN_END_SILENCE_MS);
+  sch.handleTranscript({ ...soul("👋"), spoken: false });
+  sch.handleTranscript(you("遅れて届いた発話"));
+  assert.equal(reqs.length, 1);
+  sch.dispose();
+});
+
 test("turn-end: armed 中に soul（魂）が実際に喋ったら pending は解除される（別の発火の後に発火しない）", () => {
   const clock = makeFakeClock();
   const { sch, reqs } = makeTurnEndScheduler(clock, { rng: rngHit });

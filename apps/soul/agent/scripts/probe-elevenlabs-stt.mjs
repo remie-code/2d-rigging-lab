@@ -2,7 +2,7 @@
 /**
  * ElevenLabs リアルタイム STT 観測「probe-elevenlabs-stt」— apps/soul/agent。**従量（Free 枠）を消費する**。
  *
- * 実マイク（S2 の ffmpeg 取り込み・16kHz mono s16le）の音声を 100ms ごとに `scribe_v2_realtime` の
+ * 実マイク（S2 の ffmpeg 取り込み・16kHz mono s16le）の音声を 100ms ごとに Scribe の
  * WebSocket へ流し、届く partial / committed を時刻付きで全部記録する。目的は STT の挙動観察
  * （partial の書き換わり方、commit の出方、確定方式ごとの遅延）。設計の合意は
  * discussion/ai-cohost/elevenlabs/ を参照。
@@ -23,10 +23,9 @@
  *
  * 実行（話しかけながら。--seconds で上限を切る。既定 60 秒、最大 300 秒）:
  *   node --env-file=apps/soul/agent/.env.elevenlabs.local apps/soul/agent/scripts/probe-elevenlabs-stt.mjs \
- *     --strategy vad [--vad-silence 1.5] [--seconds 60] [--device "マイク (2- Shure MV7+)"]
- *  --strategy: vad | manual。manual は手元 VAD の speechEnd（無音 --local-silence ms、既定 400）で commit を送る。
- *  サーバー VAD の無音しきい値は 0.3〜3.0 秒しか受け付けない（0.2 は invalid_request。2026-10-16 実機確認）ので、
- *  それより短く確定させたいときは manual + --local-silence を使う。
+ *     [--model scribe_v3_live] [--strategy turn_prediction] [--vad-silence 1.5] [--seconds 60] [--device "マイク (2- Shure MV7+)"]
+ *  --strategy: turn_prediction | vad | manual。manual は手元 VAD の speechEnd（無音 --local-silence ms、既定 400）で commit を送る。
+ *  無音しきい値は v3 の turn_prediction で 0.192〜3.0 秒、従来の vad 比較では 0.3〜3.0 秒。
  *  （turn_prediction は scribe_v2_realtime では invalid_request になる。2026-10-16 実機確認）
  *  --buffer-ms: dshow の -audio_buffer_size（既定 50）。既定のままだとマイク音声が約 0.5 秒ずつ
  *  まとめて届き、送信も物差しも 0.5 秒刻みになる（experiments/01 の 1 回目で観測）。0 で指定なし。
@@ -36,6 +35,7 @@ import { mkdir, writeFile, appendFile, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { buildElevenLabsRealtimeUrl, ELEVENLABS_STT_DEFAULTS } from "../src/ears/elevenlabs-stt.mjs";
 import { createFfmpegCapture, buildFfmpegArgs } from "../src/ears/ffmpeg-capture.mjs";
 import { createPcmFramer, int16ToFloat32 } from "../src/ears/pcm-framing.mjs";
 import { createSileroVad } from "../src/ears/silero-vad.mjs";
@@ -59,7 +59,8 @@ async function loadLastDevice() {
 async function main() {
   const { values } = parseArgs({
     options: {
-      strategy: { type: "string", default: "vad" },
+      model: { type: "string", default: ELEVENLABS_STT_DEFAULTS.modelId },
+      strategy: { type: "string" },
       "vad-silence": { type: "string" },
       seconds: { type: "string", default: "60" },
       device: { type: "string" },
@@ -69,28 +70,30 @@ async function main() {
       "local-silence": { type: "string", default: "400" },
     },
   });
+  const modelId = values.model;
+  if (!["scribe_v3_live", "scribe_v2_realtime"].includes(modelId)) throw new Error("unknown --model");
+  if (values.strategy !== undefined && !["turn_prediction", "vad", "manual"].includes(values.strategy)) throw new Error("unknown --strategy");
+  const silence = values["vad-silence"] === undefined ? undefined : Number(values["vad-silence"]);
+  const url = new URL(buildElevenLabsRealtimeUrl({
+    modelId, languageCode: values.language, commitStrategy: values.strategy, vadSilenceThresholdSecs: silence
+  }));
+  const query = url.searchParams;
+  const strategy = query.get("commit_strategy");
+  const minSilence = strategy === "turn_prediction" ? 0.192 : 0.3;
+  if (silence !== undefined && (!(silence >= minSilence && silence <= 3) || strategy === "manual")) throw new Error("invalid --vad-silence");
+  const vadSilence = query.get("vad_silence_threshold_secs");
   const apiKey = process.env.ELEVENLABS_API_KEY;
   if (!apiKey) throw new Error("ELEVENLABS_API_KEY is not set (run with --env-file=apps/soul/agent/.env.elevenlabs.local)");
-  const strategy = values.strategy;
-  if (!["vad", "manual"].includes(strategy)) throw new Error(`unknown --strategy: ${strategy}`);
   const seconds = Math.min(Number(values.seconds), MAX_SECONDS);
   const deviceName = values.device ?? (await loadLastDevice());
   if (!deviceName) throw new Error("--device is required (no lastDevice in cockpit-settings.local.json)");
-
-  const query = new URLSearchParams({
-    model_id: "scribe_v2_realtime",
-    audio_format: "pcm_16000",
-    language_code: values.language,
-    commit_strategy: strategy,
-  });
-  if (values["vad-silence"]) query.set("vad_silence_threshold_secs", values["vad-silence"]);
 
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const outDir = resolve(REPO_ROOT, "tmp", "elevenlabs-stt", "runs");
   await mkdir(outDir, { recursive: true });
   const bufferMs = Number(values["buffer-ms"]);
   const localSilenceMs = Number(values["local-silence"]);
-  const tag = `${stamp}-${strategy}${values["vad-silence"] ? `-${values["vad-silence"]}s` : ""}-buf${bufferMs}${strategy === "manual" ? `-local${localSilenceMs}` : ""}`;
+  const tag = `${stamp}-${modelId}-${strategy}${vadSilence ? `-${vadSilence}s` : ""}-buf${bufferMs}${strategy === "manual" ? `-local${localSilenceMs}` : ""}`;
   const logPath = resolve(outDir, `${tag}.jsonl`);
 
   const t0 = performance.now();
@@ -132,7 +135,7 @@ async function main() {
   let vadChain = Promise.resolve();
 
   // --- ElevenLabs WebSocket
-  const ws = new WebSocket(`wss://api.elevenlabs.io/v1/speech-to-text/realtime?${query}`, {
+  const ws = new WebSocket(url.href, {
     // @ts-ignore undici の WebSocketInit は headers を受け付ける（Node 24 同梱）。
     headers: { "xi-api-key": apiKey },
   });
@@ -145,7 +148,8 @@ async function main() {
     const type = data.message_type;
     if (type === "partial_transcript") {
       const text = data.text ?? "";
-      if (text === lastPartial) return; // keepalive / 変化なし
+      if (typeof data.turn_probability === "number") void log({ kind: "turn_probability", probability: data.turn_probability });
+      if (text === lastPartial) return; // 確率だけの更新は文字列の変更に数えない
       const rewrite = lastPartial.length > 0 && text.length > 0 && !text.startsWith(lastPartial);
       events.push({ t, kind: "partial", text, rewrite });
       void log({ kind: "partial", text, rewrite });
@@ -218,7 +222,7 @@ async function main() {
     onError: () => {},
   });
 
-  console.log(`録音開始（${seconds} 秒、方式=${strategy}${values["vad-silence"] ? `、無音しきい値=${values["vad-silence"]}s` : ""}）。話しかけてください。`);
+  console.log(`録音開始（${seconds} 秒、${modelId}、方式=${strategy}${vadSilence ? `、無音しきい値=${vadSilence}s` : ""}）。話しかけてください。`);
   await new Promise((r) => setTimeout(r, seconds * 1000));
   capture.dispose();
   await vadChain;
@@ -247,7 +251,7 @@ async function main() {
   });
   const sorted = [...chunkGaps].sort((a, b) => a - b);
   const chunkGapMs = { median: sorted[Math.floor(sorted.length / 2)] ?? null, max: sorted.at(-1) ?? null, n: sorted.length };
-  const summary = { strategy, vadSilence: values["vad-silence"] ?? null, localSilenceMs, bufferMs, chunkGapMs, rows };
+  const summary = { modelId, strategy, vadSilence, localSilenceMs, bufferMs, chunkGapMs, rows };
   await writeFile(resolve(outDir, `${tag}.summary.json`), JSON.stringify(summary, null, 2));
   console.log(`
 マイク取り込みのチャンク間隔: 中央値 ${chunkGapMs.median}ms / 最大 ${chunkGapMs.max}ms`);

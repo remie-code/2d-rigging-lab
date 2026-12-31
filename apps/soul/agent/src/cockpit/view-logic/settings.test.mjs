@@ -240,7 +240,7 @@ test("STT_ENGINE_OPTIONS / sttEngineSelection: 文字起こしの選択肢（whi
     STT_ENGINE_OPTIONS.map((o) => [o.value, o.label]),
     [
       ["whisper", "ローカル（whisper）"],
-      ["elevenlabs", "ElevenLabs"],
+      ["elevenlabs", "ElevenLabs（Scribe v3 Live）"],
       ["zipformer", "Zipformer（ローカル）"],
       ["parakeet", "Parakeet（ローカル）"],
       ["haas", "Haas-ja（ローカル）"]

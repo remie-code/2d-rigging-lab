@@ -155,7 +155,6 @@ import { LOCAL_TASK_WORD, RECALL_WORD } from "./recall-tag.mjs";
 import { captureWindow as defaultCaptureWindow } from "../eyes/window-capture.mjs";
 import { addDiscordChatMaterials } from "../discord/discord-chat-materials.mjs";
 import {
-  computeSpokenPrefix,
   BARGE_IN_NOTE,
   KILL_NOTE,
   MOUTH_CLOSE_SLOT_ID,
@@ -163,6 +162,8 @@ import {
 } from "./barge-in.mjs";
 import { containsNgWord, NG_BLOCKED_NOTE } from "./ng-words.mjs";
 import { createIncrementalSentenceTagBuffer, hasSpeechContent, isIntentionalSilence, parseConversationReply } from "./incremental-sentence-tag-buffer.mjs";
+import { speechReading, transcriptCut } from "./speech-reading.mjs";
+import { speechUsageRecord } from "./session-usage-log.mjs";
 import { createSpeechSentenceDelivery } from "./speech-sentence-delivery.mjs";
 import { DEFAULT_MODEL_IDENTITY, normalizeModelIdentity } from "./model-identity.mjs";
 import { createFireTiming } from "./fire-latency.mjs";
@@ -359,6 +360,7 @@ export const FIRE_SYSTEM_PROMPT = appendSoulSkills(buildFireSystemPrompt(), load
  * @param {boolean} [options.progressivePlayback=false] production Cockpit enables the Wave 2 queue adapter.
  * @param {typeof createSpeechStreamer} [options.speechStreamerFactory]  Codex の文ごとの読み上げの運び手（既定 createSpeechStreamer）。
  * @param {(outcome: object) => void} [options.onProgressiveTerminal] C3 projection seam.
+ * @param {(record: Record<string, unknown>) => void | Promise<void>} [options.onSpeechRecord] 本文なしの発話診断。
  * @param {typeof setTimeout} [options.setTimeoutImpl=setTimeout]  発話の見張りタイマの注入（SpeechStreamer へ渡す）。
  * @param {typeof clearTimeout} [options.clearTimeoutImpl=clearTimeout]  見張りタイマの解除（注入）。
  * @param {(info: { fireId: number | null; windowFirstSeq: number | null; windowLastSeq: number | null; windowSeqs: number[]; includedCount: number; vision: boolean; atMs: number }) => void} [options.onAsk]
@@ -817,7 +819,7 @@ export function createFireOrchestrator(options) {
         pendingProgressiveCorrection = Object.freeze({ sourceGenerationId: outcome.generationId });
         trace("progressive.partial.projected", {
           generationId: outcome.generationId,
-          playedChars: outcome.playedText.length,
+          playedChars: outcome.playedChars,
           completedSentenceCount: outcome.completedSentenceCount,
           terminalCause: outcome.terminalCause
         });
@@ -863,7 +865,8 @@ export function createFireOrchestrator(options) {
     let sentenceCount = 0;
     let safeChars = 0;
     let sentenceQueueText = "";
-    let skippedWhitespace = false;
+    let pendingSilentText = "";
+    let skippedEmojiOnly = 0;
     /** @type {ReturnType<typeof parseConversationReply>["requests"]} */
     const requests = [];
 
@@ -874,7 +877,8 @@ export function createFireOrchestrator(options) {
         if (stopped) break;
         // The sentence was assembled by the pure buffer, so this catches an NG
         // word even when the source word was fragmented across transport deltas.
-        if (containsNgWord(text)) {
+        const reading = speechReading(text);
+        if (containsNgWord(text) || containsNgWord(reading)) {
           stopped = true;
           blocked = true;
           sentenceDelivery?.interrupt();
@@ -882,18 +886,25 @@ export function createFireOrchestrator(options) {
           trace("progressive.boundary.blocked", { sentenceCount, safeChars });
           break;
         }
+        // 合成失敗後も制御要求と NG は最後まで調べる。新たな合成・演技は準備しない。
+        if (delivery && !delivery.canEnqueue()) continue;
         sentenceQueueText += text;
-        if (!hasSpeechContent(text)) {
-          skippedWhitespace = true;
+        if (!hasSpeechContent(reading)) {
+          pendingSilentText += text;
+          if (hasSpeechContent(text)) {
+            skippedEmojiOnly++;
+            trace("progressive.sentence.skipped", { reason: "emoji-only" });
+          }
           continue;
         }
         const index = sentenceCount;
         sentenceCount += 1;
-        safeChars += text.length;
-        if (index === 0) trace("progressive.first_safe_sentence", { speechChars: text.length, final });
-        trace("progressive.sentence.enqueued", { index, speechChars: text.length, final });
+        safeChars += reading.length;
+        if (index === 0) trace("progressive.first_safe_sentence", { speechChars: reading.length, final });
+        trace("progressive.sentence.enqueued", { index, speechChars: reading.length, final });
         sentenceDelivery?.text(text, index);
-        delivery?.enqueue({ text, index, final });
+        delivery?.enqueue({ text: reading, transcriptText: pendingSilentText + text, index, final });
+        pendingSilentText = "";
         if (typeof onProgressiveSentence === "function") {
           onProgressiveSentence({ text, index, final });
         }
@@ -928,10 +939,10 @@ export function createFireOrchestrator(options) {
         sealed = true;
       },
       snapshot() {
-        return { sawDelta, flushed, stopped, blocked, sentenceCount, safeChars, requests, recallOnly: incremental.isRecallOnly() };
+        return { sawDelta, flushed, stopped, blocked, sentenceCount, safeChars, skippedEmojiOnly, requests, recallOnly: incremental.isRecallOnly() };
       },
       outcome(outcome) {
-        return sentenceDelivery || skippedWhitespace ? { ...outcome, sentenceQueueText } : outcome;
+        return pendingSilentText ? { ...outcome, sentenceQueueText } : outcome;
       }
     };
   };
@@ -948,13 +959,30 @@ export function createFireOrchestrator(options) {
     return { fired: false, reason };
   };
 
+  // 音声は LLM より先に終了し得る。識別子とエンジンを発話開始時に固定する。
+  const speechIdentity = (resources, utteranceId) => ({
+    sceneId: `${motionSessionId}:${resources.speechMotionScene ?? "local"}`,
+    utteranceId, fireId: currentFire?.fireId ?? null,
+    voiceEngine: resources.engine?.kind ?? DEFAULT_VOICE_ENGINE_KIND
+  });
+  const recordSpeech = async (identity, outcome, skippedEmojiOnly) => {
+    // 差分のない返答では空の列の後に一括再生が来る。空の列は二重計上しない。
+    if (!outcome.enqueuedSentenceCount && !skippedEmojiOnly && !outcome.synthesisFailure) return;
+    try {
+      await options.onSpeechRecord?.(speechUsageRecord({ ...identity, outcome, skippedEmojiOnly }));
+    } catch {
+      // 診断の成否は再生・会話の結果に影響させない。
+    }
+  };
+
   const makeDelivery = (resources, motion, motionContext) => {
     const generation = ++nextProgressiveGeneration;
     const generationId = `fire-${generation}`;
-    const originFireId = currentFire?.fireId ?? null;
+    const identity = speechIdentity(resources, generationId);
+    const originFireId = identity.fireId;
     const sentenceDelivery = motion ? createSpeechSentenceDelivery({
       motion,
-      sceneId: `${motionSessionId}:${resources.speechMotionScene ?? "local"}`,
+      sceneId: identity.sceneId,
       utteranceId: generationId,
       generation,
       context: motionContext,
@@ -979,7 +1007,11 @@ export function createFireOrchestrator(options) {
       setTimeoutImpl,
       clearTimeoutImpl
     });
-    return { delivery, sentenceDelivery };
+    const boundary = createProgressiveBoundary(delivery, sentenceDelivery);
+    if (typeof delivery.whenSettled === "function") {
+      void delivery.whenSettled().then((outcome) => recordSpeech(identity, outcome, boundary.snapshot().skippedEmojiOnly));
+    }
+    return { delivery, sentenceDelivery, boundary };
   };
 
   /**
@@ -1010,9 +1042,9 @@ export function createFireOrchestrator(options) {
         ).text }
       : null;
     if (motion && !motion.isActive()) return { cancellation: "disposed" };
-    const { delivery, sentenceDelivery } = progressivePlayback && progressiveEligible
+    const { delivery, sentenceDelivery, boundary } = progressivePlayback && progressiveEligible
       ? makeDelivery(resources, motion, motionContext)
-      : { delivery: null, sentenceDelivery: null };
+      : { delivery: null, sentenceDelivery: null, boundary: createProgressiveBoundary() };
     currentProgressiveDelivery = delivery;
     if (delivery) {
       progressiveProjectionOwners.set(delivery.snapshot().generationId, { buffer, fireId: currentFire?.fireId ?? null });
@@ -1020,10 +1052,10 @@ export function createFireOrchestrator(options) {
     if (delivery && typeof delivery.whenSettled === "function") {
       void delivery.whenSettled().then(emitProgressiveTerminalOnce);
     }
-    const boundary = createProgressiveBoundary(delivery, sentenceDelivery);
     currentProgressiveBoundary = boundary;
-    if (sentenceDelivery) void delivery.whenSettled().then(({ status }) => {
-      if (status !== "completed") boundary.stop();
+    if (sentenceDelivery) void delivery.whenSettled().then(({ status, terminalCause }) => {
+      // 合成失敗の後始末は文ごとの terminal で済む。残る制御要求の受信は続ける。
+      if (status !== "completed" && terminalCause !== "prepare-failed") boundary.stop();
     });
     let hasChatMaterials = false;
     let hasRecallPhotos = false;
@@ -1183,10 +1215,12 @@ export function createFireOrchestrator(options) {
     const replyText = asked && typeof asked.replyText === "string" ? asked.replyText : "";
 
     const { speechText, requests, recallOnly } = parseConversationReply(replyText);
+    const reading = speechReading(speechText);
+    const blocked = containsNgWord(speechText) || containsNgWord(reading);
     if (currentFire) currentFire.controls ??= { requests, recallOnly };
     trace("llm.response.parsed", {
       modelOutputChars: replyText.length,
-      speechChars: speechText.length,
+      speechChars: reading.length,
       ...(isBodyless(resources) ? { bodyless: true } : {})
     });
     // 生成中のキルは復帰後もこの返事を破棄する。
@@ -1200,22 +1234,22 @@ export function createFireOrchestrator(options) {
     }
 
     const only = !!currentFire?.canSpeak;
-    const hasSpeech = hasSpeechContent(speechText);
+    const hasSpeech = hasSpeechContent(reading);
     if (currentFire?.canSpeak && !currentFire.canSpeak()) {
       // 声の取り消しと、場・資料の失効は別。NG を含む生成の依頼は丸ごと捨てる。
-      if (!currentFire.intuition?.isCurrent() || !currentFire.memory.canRecall() || containsNgWord(speechText)) {
+      if (!currentFire.intuition?.isCurrent() || !currentFire.memory.canRecall() || blocked) {
         currentFire.controls = null;
       } else if (currentFire.controls) {
         currentFire.controls.requests = currentFire.controls.requests.filter(({ word }) => word === RECALL_WORD);
       }
-      if (hasSpeech) return { fired: false, reason: "intuition-muted", ...extra };
+      if (hasSpeechContent(speechText)) return { fired: false, reason: "intuition-muted", ...extra };
     }
 
     // S8: NG 最終検査（Domain C・キル検査と同じ検問所）。命中したら丸ごと没にする——speak せず・
     // speechText 本文はどこにも載せない（soul 本文・診断・戻り値・ログのいずれにも秘匿）。正本へは
     // 固定の事実文字列 NG_BLOCKED_NOTE（本文なし）だけを append する。containsNgWord("") は false
     // ゆえ空の speechText（この後の hasSpeech 判定より前）はここを素通りする。
-    if (containsNgWord(speechText)) {
+    if (blocked) {
       // 没にした返事の目印も渡さない（返事を丸ごと捨てる）。
       if (progressiveDelivery && progressiveDelivery.completedSentenceCount > 0) {
         emit(onDiagnostic, { type: "ngBlocked" });
@@ -1239,8 +1273,7 @@ export function createFireOrchestrator(options) {
     const deliverFullReply = useSentenceJobs && hasSpeech && (!progressiveDelivery || progressiveDelivery.status === "completed") &&
       !(progressiveDelivery?.enqueuedSentenceCount > 0);
     if (deliverFullReply) {
-      const { delivery, sentenceDelivery } = makeDelivery(resources, replyMotion, motionContext);
-      const boundary = createProgressiveBoundary(delivery, sentenceDelivery);
+      const { delivery, sentenceDelivery, boundary } = makeDelivery(resources, replyMotion, motionContext);
       currentProgressiveDelivery = delivery;
       currentProgressiveBoundary = boundary;
       progressiveProjectionOwners.set(delivery.snapshot().generationId, { buffer, fireId: currentFire?.fireId ?? null });
@@ -1289,7 +1322,7 @@ export function createFireOrchestrator(options) {
     }
     const hasProgressiveAudio = progressiveDelivery && progressiveDelivery.enqueuedSentenceCount > 0;
     const deliveredText = progressiveDelivery?.sentenceQueueText ?? progressiveDelivery?.playedText;
-    if (hasProgressiveAudio && deliveredText !== speechText) {
+    if ((hasProgressiveAudio || hasSpeechContent(deliveredText ?? "")) && deliveredText !== speechText) {
       if (currentFire) currentFire.controls = null;
       throw withDiagnostic(
         new Error(
@@ -1301,6 +1334,17 @@ export function createFireOrchestrator(options) {
     }
 
     if (!hasSpeech) {
+      if (hasSpeechContent(speechText)) {
+        if (!progressiveDelivery?.sentenceQueueText) {
+          void recordSpeech(speechIdentity(resources, `fire-${++nextProgressiveGeneration}`), {
+            terminalCause: "completed", completedSentenceCount: 0, playedChars: 0
+          }, 1);
+        }
+        const appended = buffer.append({ startMs: 0, endMs: 0, text: speechText, speaker: "soul",
+          spoken: false, ...soulSpeakerFields() });
+        if (appended?.entry) emit(onSoulTranscript, withFireId(appended.entry));
+        return { fired: false, reason: "intentional-silence", replyText: speechText, ...extra };
+      }
       // 完了した ask の既読・usage は発話時と共通。声、会話行、空応答の警告は作らない。
       if (isIntentionalSilence(replyText) || currentFire?.controls?.recallOnly) {
         return { fired: false, reason: "intentional-silence", ...extra };
@@ -1327,15 +1371,17 @@ export function createFireOrchestrator(options) {
 
     setState("speaking");
 
-    // 発話あり → 口 + 声（speechText のみ）。鳴らし始める前の失敗（合成・器の拒否・送信失敗）は
+    // 発話あり → 口 + 声（絵文字を除いた読み上げ）。鳴らし始める前の失敗（合成・器の拒否・送信失敗）は
     // speakImpl が投げ、呼び出し元の catch（fireError）へ。遅延の「声」の終わりは STARTED
     // （voice.player.started のトレース・trace() が拾う）。
-    const spoken = await speakImpl(speechText, {
+    const identity = speechIdentity(resources, `fire-${++nextProgressiveGeneration}`);
+    const spoken = await speakImpl(reading, {
       ...resources.speakDeps,
       engine: resolveEngine(resources),
       channel: resources.channel,
       player: resources.player,
-      generationId: `fire-${++nextProgressiveGeneration}`,
+      generationId: identity.utteranceId,
+      onSettled: (outcome) => recordSpeech(identity, outcome, 0),
       releaseMouth: streamReleaseMouth(resources),
       onTrace: (event, fields) => trace(event, fields),
       ...(resolveSentencePlayback(resources) ? {
@@ -1433,7 +1479,7 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
         }
         trace("speech.partial.projected", {
           playedChars: partial.charsSpoken,
-          totalChars: speechText.length,
+          totalChars: reading.length,
           terminalCause: completion.cause ?? null
         });
         return {
@@ -1525,11 +1571,7 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
     // ③ 切断点算出（モーラタイムライン × 再生経過・過大評価しない純関数）。
     const severAtMs = typeof atMs === "number" && Number.isFinite(atMs) ? atMs : nowImpl();
     const elapsedMs = startedAtMs == null ? 0 : severAtMs - startedAtMs;
-    const cut = computeSpokenPrefix({
-      speechText: pb.speechText,
-      timeline,
-      elapsedMs
-    });
+    const cut = transcriptCut(pb.speechText, timeline, elapsedMs);
 
     // ④ soul 追記（接頭辞 + note・1 回・上書きせず append）。broadcast は onSoulTranscript 経由。
     const soulText = cut.prefix + note;
@@ -1544,7 +1586,7 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
       type: diagnosticType,
       elapsedMs,
       charsSpoken: cut.charsSpoken,
-      totalChars: pb.speechText.length,
+      totalChars: speechReading(pb.speechText).length,
       prefix: cut.prefix
     });
 
@@ -1576,11 +1618,11 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
       const after = progressive.snapshot();
       emit(onDiagnostic, {
         type: "bargeIn",
-        charsSpoken: after.playedText.length,
-        totalChars: after.playedText.length,
+        charsSpoken: after.playedChars,
+        totalChars: after.playedChars,
         prefix: after.playedText
       });
-      return { interrupted: true, charsSpoken: after.playedText.length, prefix: after.playedText };
+      return { interrupted: true, charsSpoken: after.playedChars, prefix: after.playedText };
     }
     const pb = currentPlayback;
     if (!pb || pb.interrupted) {
@@ -1612,11 +1654,11 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
       // 鳴っていた文は SpeechStreamer が player.stop → 口の release（kill… の診断名）まで済ませる。
       if (changed) await progressive.whenSettled();
       const after = progressive.snapshot();
-      emit(onDiagnostic, { type: "kill", charsSpoken: after.playedText.length, prefix: after.playedText });
+      emit(onDiagnostic, { type: "kill", charsSpoken: after.playedChars, prefix: after.playedText });
       return {
         killed: true,
         severed: changed && before.activePlaybackId != null,
-        charsSpoken: after.playedText.length,
+        charsSpoken: after.playedChars,
         prefix: after.playedText
       };
     }
@@ -2238,7 +2280,7 @@ function spokenBeforeFailure(spoken, speechText, fallbackTimeline, failedAtMs) {
   if (startedAtMs == null || typeof failedAtMs !== "number" || !Number.isFinite(failedAtMs)) return null;
   const timeline = snap && Array.isArray(snap.timeline) ? snap.timeline : fallbackTimeline;
   const elapsedMs = Math.max(0, failedAtMs - startedAtMs);
-  const cut = computeSpokenPrefix({ speechText, timeline, elapsedMs });
+  const cut = transcriptCut(speechText, timeline, elapsedMs);
   if (!(cut.charsSpoken > 0) || cut.prefix.length === 0) return null;
   return { prefix: cut.prefix, charsSpoken: cut.charsSpoken, elapsedMs };
 }
@@ -2250,7 +2292,7 @@ function progressivePublicState(outcome) {
     terminalCause: outcome.terminalCause,
     enqueuedSentenceCount: outcome.enqueuedSentenceCount,
     completedSentenceCount: outcome.completedSentenceCount,
-    playedChars: typeof outcome.playedText === "string" ? outcome.playedText.length : 0
+    playedChars: outcome.playedChars
   };
 }
 

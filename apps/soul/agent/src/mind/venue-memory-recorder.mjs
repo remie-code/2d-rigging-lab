@@ -41,7 +41,7 @@ export function shouldSkipMemoryCheckpoint(currentSeq, lastRecordedSeq) {
 export function countSpokenEntries(entries) {
   if (!Array.isArray(entries)) return 0;
   let n = 0;
-  for (const entry of entries) if (!isEventEntry(entry)) n += 1;
+  for (const entry of entries) if (!isEventEntry(entry) && entry?.spoken !== false) n += 1;
   return n;
 }
 

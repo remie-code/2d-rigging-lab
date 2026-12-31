@@ -96,6 +96,15 @@ test("runRecall: 頼みには頼みごと・直近 1 分の会話（視聴者名
   assert.match(RECALL_SYSTEM_PROMPT, /読むだけ/);
 });
 
+test("写真を明示しない場面の依頼でも、別トピックの添え書きと本文を照合して写真を返すよう促す", () => {
+  const input = { request: "手紙を書いていた場面を思い出して", recentText: "" };
+  const prompt = buildRecallRequest({ ...input, photoDiary: true });
+  assert.match(prompt, /添え書きをトピック横断で検索/);
+  assert.match(prompt, /同じ場面と判断できる写真だけ/);
+  assert.match(prompt, /写真の指定がなくても/);
+  assert.doesNotMatch(buildRecallRequest(input), /写真|photo:/);
+});
+
 test("formatRecentConversation: 窓は 1 分・空行は捨てる・視聴者の名前を付ける", () => {
   assert.equal(RECALL_CONTEXT_MS, 60_000);
   const text = formatRecentConversation([...sampleEntries(), { speaker: "you", text: "  ", appendedAtMs: NOW }], { nowMs: NOW });

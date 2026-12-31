@@ -93,11 +93,11 @@ export function isBlankTranscript(text) {
  */
 
 /**
- * @typedef {Readonly<{ seq: number; startMs: number; endMs: number; text: string; speaker: Speaker; displayName: string | undefined; speakerId: string | undefined; appendedAtMs: number } & Partial<GameScreenBlock>>} TranscriptEntry
+ * @typedef {Readonly<{ seq: number; startMs: number; endMs: number; text: string; speaker: Speaker; spoken?: false; displayName: string | undefined; speakerId: string | undefined; appendedAtMs: number } & Partial<GameScreenBlock>>} TranscriptEntry
  */
 
 /**
- * @typedef {{ startMs: number; endMs: number; text: string; speaker?: Exclude<Speaker, "game">; displayName?: string; speakerId?: string }} TranscriptInput
+ * @typedef {{ startMs: number; endMs: number; text: string; speaker?: Exclude<Speaker, "game">; spoken?: false; displayName?: string; speakerId?: string }} TranscriptInput
  */
 
 /** 出来事の行の種類（話者の 3 種類とは別・Discord モード Domain J）。 */
@@ -227,7 +227,9 @@ export function createTranscriptBuffer(options = {}) {
         }
         return { appended: false, entry: null, reason: "blank" };
       }
-      const entry = publish({ startMs, endMs, text, speaker, displayName, speakerId });
+      // 絵文字だけの返答は表示と履歴に残すが、発声実績にはしない。
+      const entry = publish({ startMs, endMs, text, speaker, displayName, speakerId,
+        ...(speaker === "soul" && input.spoken === false ? { spoken: input.spoken } : {}) });
       return { appended: true, entry, reason: "appended" };
     },
 

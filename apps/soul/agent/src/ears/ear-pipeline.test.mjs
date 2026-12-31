@@ -549,6 +549,34 @@ test("ear-pipeline: 常駐既定（maxSpeechMs=20000 / threads=6）が部品へ�
 // ── 文字起こしの分岐: ElevenLabs（操縦席の文字起こし選択・cockpit-stt-selection.md §3/§8）────────
 //  WebSocket は fake（test-support/fake-websocket.mjs）を注入し、実 ElevenLabs には繋がない。
 
+test("Scribe の先読みは確定まで転写せず、取り消し後の最後の候補だけを照合する", async () => {
+  let clock = 0;
+  const h = makeElevenLabsHarness({ nowImpl: () => clock });
+  try {
+    await h.startConnected();
+    const ws = h.wsClass.last();
+    ws.serverSend({ message_type: "eager_end_of_turn", text: "途中" });
+    ws.serverSend({ message_type: "turn_resumed" });
+    clock = 100;
+    ws.serverSend({ message_type: "partial_transcript", text: "途中です", turn_probability: .72 });
+    ws.serverSend({ message_type: "eager_end_of_turn", text: "途中です" });
+    assert.equal(h.pipeline.transcriptBuffer.size(), 0);
+    assert.equal(h.record.transcripts.length, 0);
+    clock = 600;
+    ws.serverCommit("途中です");
+    ws.serverSend({ message_type: "eager_end_of_turn", text: "はい" });
+    ws.serverCommit("はい。");
+    ws.serverCommit("次");
+    const rows = h.record.diagnostics.filter(d => d.type === "scribeTurn");
+    assert.deepEqual(rows[0], { type:"scribeTurn", triggerSeq:h.pipeline.transcriptBuffer.all()[0].seq,
+      eagerCount:2, resumedCount:1, leadMs:500, matched:true, chars:4, lastProbability:.72, localSilenceMs:null });
+    assert.equal(rows[1].matched, false);
+    assert.equal(rows[2].matched, null);
+    assert.equal(rows[2].lastProbability, null);
+    assert.equal(h.record.transcripts.length, 3);
+  } finally { await h.pipeline.dispose(); }
+});
+
 /** ElevenLabs engine のハーネス（既存 makeHarness に stt と fake WebSocket を足すだけ）。 */
 function makeElevenLabsHarness({ nowImpl } = {}) {
   const wsClass = createFakeWebSocketClass();

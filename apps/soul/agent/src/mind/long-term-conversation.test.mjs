@@ -57,6 +57,7 @@ test("本人の発声済み部分だけを残す。人の引用は制御と解�
     say(buffer, note, soul);
   }
   say(buffer, "別の本人", { ...soul, speakerId: "beta" });
+  say(buffer, "👋", { ...soul, spoken: false });
   say(buffer, "先頭" + BARGE_IN_NOTE, soul);
   say(buffer, "途中" + KILL_NOTE, soul);
   say(buffer, "一文。\n" + PROGRESSIVE_INTERRUPTION_NOTE, soul);

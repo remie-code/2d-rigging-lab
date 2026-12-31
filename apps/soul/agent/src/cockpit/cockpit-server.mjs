@@ -999,6 +999,7 @@ const MAX_PORT_REROLLS = 50;
  *   担う。**cockpit-server は engine の実体もキーも知らない**）。耳を開く前に呼び、`ok:false` なら Start を失敗に
  *   する（理由は STT のキー切れと同じく Start の応答とエラー欄へ。理由にキーは含めない前提）。未注入なら呼ばない。
  *   engine の状態は cockpit.mjs が `setVoiceEngineStatus` で知らせる。
+ * @param {(info: any) => void} [options.onScribeTurn]
  * @param {(info: { engine: string; latencyMs: number | null }) => void} [options.onSttLatency]
  *   you の転写 1 件ごとの遅延（数字のみ・本文は渡さない）。cockpit.mjs が標準出力に 1 行書く
  *   （画面の行の横の遅延表示は出さない方針・合意 §4.2）。
@@ -2145,6 +2146,10 @@ export function createCockpitServer(options = {}) {
 
   /** @param {any} d  pipeline の診断イベント。 */
   function handleDiagnostic(d) {
+    if (d?.type === "scribeTurn") {
+      try { options.onScribeTurn?.(d); } catch { /* 記録のみ */ }
+      return;
+    }
     if (d && d.type === "whisperDown") {
       const reason = `whisper-server down (${d.phase ?? "runtime"}; code=${d.code ?? "?"}, signal=${d.signal ?? "?"})`;
       setHealth("whisper", "down", reason);

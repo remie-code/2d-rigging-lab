@@ -731,12 +731,13 @@ export function createFireScheduler(options) {
    * （call）照合を行い、命中すれば call が勝つ（emitFire("call") のみ・pending turn-end は破棄 = 二重発火
    * させない）。call に負けなければ、この転写到着そのものが turn-end の発火トリガーになる（引き金になった
    * 発話が転写バッファに載った状態で発火する）。
-   * @param {{ text?: string; speaker?: string }} entry
+   * @param {{ text?: string; speaker?: string; spoken?: false }} entry
    */
   const handleTranscript = (entry) => {
     if (disposed || entry == null || typeof entry !== "object") return;
     const now = nowImpl();
     if (entry.speaker === "soul") {
+      if (entry.spoken === false) return;
       // 魂が実際に喋った（手動 Fire を含む任意の発火の結果）= 不応期の基点 + 活動。
       // pending turn-end はもう古い（別の発火が既に起きた後に発火するのはおかしい）ので解除する。
       lastFireAtMs = now;

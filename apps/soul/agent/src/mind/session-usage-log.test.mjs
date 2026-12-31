@@ -180,6 +180,7 @@ test("遅延の 1 行: SSE latency と同じレコードから、区間・合計
     fireId: 7,
     causeType: "speak-now",
     causeChoice: "respond",
+    triggerSeq: 12,
     spoken: true,
     vision: true,
     level: "ok",

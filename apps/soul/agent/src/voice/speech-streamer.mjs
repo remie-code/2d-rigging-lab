@@ -11,6 +11,7 @@
  * ── 1 世代（= 1 Fire）の流れ ────────────────────────────────────────────────
  *  - `enqueue(文)` のたびに engine.synthesize を始める（次の文は前の文が鳴っている間に裏で溜めてよい）。
  *  - 再生は FIFO で 1 本ずつ。準備の終わる順が前後しても、鳴らす順は enqueue 順のまま。
+ *  - 合成に失敗したらその文以降だけを打ち切る。先行文が残っている間は再生も明示停止も通常どおり。
  *  - 鳴らす番が来て、形式（format）と最初の音（または end）が揃ったら:
  *      器へ openSpeech → accepted を受けたら player.open → 溜めた口の時間割を appendSpeech（音より先）→
  *      溜めた音を player.write → 続きも届くたびに同じ順で流す → engine の end で player.end + endSpeech。
@@ -42,6 +43,7 @@
  */
 
 import { isVoiceEngine } from "./engines/voice-engine.mjs";
+import { playbackCode, speechStage, synthesisCode } from "./speech-diagnostic.mjs";
 import { MOUTH_CLOSE_SLOT_ID, MOUTH_CLOSE_TTL_MS } from "../mind/barge-in.mjs";
 
 /** STARTED を待つ上限（最初の音を書いてから）。 */
@@ -62,10 +64,13 @@ let nextGenerationNumber = 0;
  *   generationId: string;
  *   status: "open" | "completed" | "cancelled" | "failed";
  *   terminalCause: string | null;
+ *   synthesisFailure: { index: number; code: string } | null;
+ *   playbackFailure: { index: number; code: string } | null;
  *   llmCompleted: boolean;
  *   enqueuedSentenceCount: number;
  *   completedSentenceCount: number;
  *   playedText: string;
+ *   playedChars: number;
  *   hasAudiblyStarted: boolean;
  *   playedChunks: Array<{ jobId: string; index: number; text: string; playbackId: string | null }>;
  *   activePlaybackId: string | null;
@@ -159,10 +164,16 @@ export function createSpeechStreamer(options) {
   let terminalCause = null;
   /** @type {unknown} */
   let failure = null;
+  /** @type {{ index: number; code: string; error: unknown } | null} */
+  let synthesisFailure = null;
+  /** @type {{ index: number; code: string } | null} */
+  let playbackFailure = null;
+  const canEnqueue = () => !closed && !settled && !llmCompleted && synthesisFailure === null;
   let hasAudiblyStarted = false;
   let enqueuedSentenceCount = 0;
   let completedSentenceCount = 0;
   let playedText = "";
+  let playedChars = 0;
   /** @type {Promise<void> | null} */
   let releasing = null;
   /** @type {(value: SpeechStreamerSnapshot) => void} */
@@ -194,14 +205,17 @@ export function createSpeechStreamer(options) {
     generationId,
     status,
     terminalCause,
+    synthesisFailure: synthesisFailure ? { index: synthesisFailure.index, code: synthesisFailure.code } : null,
+    playbackFailure,
     llmCompleted,
     enqueuedSentenceCount,
     completedSentenceCount,
     playedText,
+    playedChars,
     hasAudiblyStarted,
     playedChunks: jobs
       .filter((job) => job.completed)
-      .map((job) => ({ jobId: job.jobId, index: job.index, text: job.text, playbackId: job.playbackId })),
+      .map((job) => ({ jobId: job.jobId, index: job.index, text: job.transcriptText, playbackId: job.playbackId })),
     activePlaybackId: active && active.openAttempted ? active.playbackId : null,
     active: active
       ? {
@@ -240,8 +254,8 @@ export function createSpeechStreamer(options) {
             jobId: job.jobId,
             playbackId: job.playbackId,
             cause,
-            failureName: error instanceof Error ? error.name : typeof error,
-            failureCode: typeof error?.code === "string" ? error.code : null
+            failureName: "Error",
+            failureCode: playbackCode(error?.code)
           })
       );
     releasing = releasing ? releasing.then(() => run) : run;
@@ -263,7 +277,7 @@ export function createSpeechStreamer(options) {
         terminalCause,
         enqueuedSentenceCount,
         completedSentenceCount,
-        playedChars: playedText.length
+        playedChars
       });
       resolveCompletion(snapshot());
     };
@@ -287,8 +301,8 @@ export function createSpeechStreamer(options) {
       cause,
       speechChars: job.text.length,
       completedSentenceCount,
-      failureName: error instanceof Error ? error.name : error == null ? null : typeof error,
-      failureCode: typeof (/** @type {any} */ (error)?.code) === "string" ? /** @type {any} */ (error).code : null
+      failureName: error == null ? null : "Error",
+      failureCode: cause === "prepare-failed" ? synthesisCode(synthesisFailure?.code) : playbackFailure?.code ?? null
     });
     notify(options.onJobTerminal, {
       index: job.index, playbackId: job.playbackId, cause, started: job.started, ended: cause === "completed",
@@ -309,6 +323,11 @@ export function createSpeechStreamer(options) {
     status = CANCEL_CAUSES.has(cause) ? "cancelled" : "failed";
     terminalCause = cause;
     const oldActive = active;
+    // 後続文の合成失敗と、先行文の再生器・口の失敗は同じ発話に併存できる。
+    if (oldActive && (cause === "error" || cause === "play-failed" || cause === "stopped")) {
+      playbackFailure = { index: oldActive.index,
+        code: cause === "stopped" ? "player_stopped" : playbackCode(/** @type {any} */ (error)?.code) };
+    }
     active = null;
     if (oldActive) {
       stoppedActive = {
@@ -324,10 +343,10 @@ export function createSpeechStreamer(options) {
     if (oldActive && (oldActive.phase === "open" || oldActive.phase === "ending")) {
       try {
         player.stop();
-      } catch (stopError) {
+      } catch {
         trace("speech.player.stop_failed", {
           jobId: oldActive.jobId,
-          failureName: stopError instanceof Error ? stopError.name : typeof stopError
+          failureName: "Error"
         });
       }
     }
@@ -340,7 +359,8 @@ export function createSpeechStreamer(options) {
   const completeJob = (/** @type {any} */ job) => {
     job.completed = true;
     completedSentenceCount += 1;
-    playedText += job.text;
+    playedText += job.transcriptText;
+    playedChars += job.text.length;
     markTerminal(job, "completed");
     // endSpeech が届かなかった文は、鳴り終わりで口を release する（開けっぱなしにしない）。
     if (job.endSpeechFailed) releaseMouth(job, "end-failed");
@@ -399,9 +419,9 @@ export function createSpeechStreamer(options) {
     trace("speech.channel.failed", {
       jobId: job.jobId,
       op,
-      failureName: error.name,
-      failureCode: error.code,
-      failureStage: error.diagnosticStage,
+      failureName: "Error",
+      failureCode: playbackCode(error.code),
+      failureStage: speechStage(error.diagnosticStage, "control_channel.reply"),
       ...fields
     });
     if (op === "end") {
@@ -488,9 +508,9 @@ export function createSpeechStreamer(options) {
       trace("speech.channel.failed", {
         jobId: job.jobId,
         op: "open",
-        failureName: failed.name,
-        failureCode: failed.code,
-        failureStage: failed.diagnosticStage
+        failureName: "Error",
+        failureCode: playbackCode(failed.code),
+        failureStage: speechStage(failed.diagnosticStage, "control_channel.reply")
       });
       if (active === job && !closed) abort("play-failed", failed);
       return;
@@ -539,12 +559,7 @@ export function createSpeechStreamer(options) {
   const advance = (/** @type {any} */ job) => {
     if (job !== active || closed) return;
     if (job.phase === "queued") {
-      if (job.format == null) {
-        if (job.synthDone) {
-          abort("prepare-failed", diagnosticError("voice engine ended without a format", "voice_format_missing", "voice.synthesis"));
-        }
-        return;
-      }
+      if (job.format == null) return;
       if (job.audio.length === 0 && !job.synthDone) return;
       void activate(job);
       return;
@@ -555,7 +570,11 @@ export function createSpeechStreamer(options) {
   const pump = () => {
     if (closed || active != null) return;
     const job = jobs.find((candidate) => !candidate.terminal);
-    if (!job) return;
+    if (!job) {
+      // 失敗位置より前の文をすべて鳴らし終えた。LLM の続きは待たない。
+      if (synthesisFailure) abort("prepare-failed", synthesisFailure.error);
+      return;
+    }
     active = job;
     advance(job);
   };
@@ -587,6 +606,9 @@ export function createSpeechStreamer(options) {
         return;
       }
       case "end":
+        if (job.format == null) {
+          throw diagnosticError("voice engine ended without a format", "voice_format_missing", "voice.synthesis");
+        }
         job.synthDone = true;
         trace("voice.synthesis.completed", {
           jobId: job.jobId,
@@ -604,19 +626,30 @@ export function createSpeechStreamer(options) {
     const failSynthesis = (/** @type {unknown} */ error) => {
       if (job.terminal || closed || job.controller.signal.aborted) return;
       const failed = withDiagnostic(error, "voice_synthesis_failed", "voice.synthesis");
-      trace("voice.synthesis.failed", { jobId: job.jobId, failureName: failed.name, failureCode: failed.code });
-      abort("prepare-failed", failed);
+      const code = /^[a-zA-Z0-9_]{1,64}$/.test(failed.code) ? failed.code : "voice_synthesis_failed";
+      // 境界以降は直ちに terminal になるので、次に失敗できるのは必ずそれより前の文。
+      // エラー本体は failure() 専用。世代の結果には位置とコードだけを渡す。
+      synthesisFailure = { index: job.index, code, error: failed };
+      trace("voice.synthesis.failed", { jobId: job.jobId, failureName: "Error", failureCode: synthesisCode(code) });
+      for (const later of jobs.slice(jobs.indexOf(job) + 1)) {
+        markTerminal(later, "skipped-after-failure");
+      }
+      if (active === job) abort("prepare-failed", failed);
+      else markTerminal(job, "prepare-failed", failed);
     };
     /** @type {AsyncIterable<any>} */
     let iterable;
     try {
       iterable = engine.synthesize(job.text, {
         signal: job.controller.signal,
-        onTrace: (event, fields) => trace(event, { jobId: job.jobId, ...fields })
+        onTrace: (event, fields) => trace(event, { jobId: job.jobId, ...fields,
+          ...(fields?.failureCode != null ? { failureCode: synthesisCode(fields.failureCode) } : {}),
+          ...(fields?.failureName != null ? { failureName: "Error" } : {})
+        })
       });
     } catch (error) {
-      // 同期に投げる engine でも、enqueue の呼び出し元を巻き込まない（世代の失敗として扱う）。
-      queueMicrotask(() => failSynthesis(error));
+      // 同じ受信分の次の文を準備する前に、同期の失敗も反映する。
+      failSynthesis(error);
       return;
     }
     void (async () => {
@@ -642,7 +675,7 @@ export function createSpeechStreamer(options) {
     const job = active;
     if (!job || (job.phase !== "open" && job.phase !== "ending")) return;
     if (event.type === "exit") {
-      trace("speech.player.exit", { jobId: job.jobId, playbackId: job.playbackId, code: event.code ?? null });
+      trace("speech.player.exit", { jobId: job.jobId, playbackId: job.playbackId, code: Number.isInteger(event.code) ? event.code : null });
       abort("error", diagnosticError("stream player process exited", "player_exited", "player.exit"), event.atMs);
       return;
     }
@@ -707,13 +740,14 @@ export function createSpeechStreamer(options) {
 
   return {
     generationId,
+    canEnqueue,
     /**
      * 文を足す（同期）。合成はすぐ始め、鳴らすのは前の文が鳴り終わってから。
-     * @param {{ text: string; index?: number; final?: boolean }} chunk
+     * @param {{ text: string; transcriptText?: string; index?: number; final?: boolean }} chunk
      * @returns {{ jobId: string }}
      */
     enqueue(chunk) {
-      if (closed || settled || llmCompleted) {
+      if (!canEnqueue()) {
         throw new Error(`speech streamer generation is not accepting sentences (${status}).`);
       }
       if (!chunk || typeof chunk.text !== "string" || chunk.text.length === 0) {
@@ -726,6 +760,7 @@ export function createSpeechStreamer(options) {
         jobId,
         index,
         text: chunk.text,
+        transcriptText: chunk.transcriptText ?? chunk.text,
         final: chunk.final === true,
         playbackId: `${playbackPrefix}-s${index + 1}`,
         controller: new AbortController(),
@@ -810,6 +845,7 @@ export function createSpeechStreamer(options) {
  * @param {(event: string, fields?: Record<string, unknown>) => void} [deps.onTrace]
  * @param {(info: { cause: string; jobId: string; playbackId: string }) => unknown} [deps.releaseMouth]
  * @param {(info: any) => void} [deps.onPlaybackStarted]
+ * @param {(outcome: SpeechStreamerSnapshot) => void} [deps.onSettled]
  * @param {() => number} [deps.nowImpl]
  * @param {typeof setTimeout} [deps.setTimeoutImpl]
  * @param {typeof clearTimeout} [deps.clearTimeoutImpl]
@@ -848,11 +884,27 @@ export async function speakOnce(text, deps) {
   });
   streamer.enqueue({ text, index: 0, final: true });
   const settled = streamer.finish();
+  // 一括の例外は fire.failed にも渡る。エンジンの自由な例外名・コード・段名を持ち出さない。
+  const reportedFailure = (/** @type {SpeechStreamerSnapshot} */ outcome) => {
+    const error = streamer.failure();
+    const stage = /** @type {any} */ (error)?.diagnosticStage;
+    if (outcome.synthesisFailure) {
+      return diagnosticError("voice synthesis failed", synthesisCode(outcome.synthesisFailure.code), speechStage(stage, "voice.synthesis"));
+    }
+    if (outcome.playbackFailure && error instanceof Error) {
+      if (outcome.playbackFailure.code === "speech_rejected" && error.name === "Error" &&
+          stage === "control_channel.rejection") return error;
+      return diagnosticError("speech playback failed", outcome.playbackFailure.code, speechStage(stage, "speech.playback"));
+    }
+    return error;
+  };
+  // 開始前に throw する場合も同じ最終結果を一度だけ通知する。
+  if (deps.onSettled) void settled.then(deps.onSettled).catch(() => {});
   const first = await Promise.race([activated, settled.then(() => false)]);
   if (!first) {
     const outcome = await settled;
     if (outcome.status !== "completed") {
-      const error = streamer.failure();
+      const error = reportedFailure(outcome);
       throw error instanceof Error
         ? error
         : diagnosticError(`speech delivery failed (${outcome.terminalCause ?? "unknown"}).`, "speech_delivery_failed", "speech.delivery");
@@ -875,7 +927,7 @@ export async function speakOnce(text, deps) {
       return {
         status: outcome.status,
         cause: outcome.terminalCause,
-        error: streamer.failure(),
+        error: reportedFailure(outcome),
         atMs: outcome.stoppedActive ? outcome.stoppedActive.stoppedAtMs : null
       };
     }),

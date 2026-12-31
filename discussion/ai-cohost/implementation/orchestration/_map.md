@@ -4,6 +4,7 @@
 
 | Path | Status | Content |
 |---|---|---|
+| [逐次発話の中断対策](speech-failure-isolation.md) | 計画参照 | 絵文字、失敗境界、診断・通常環境 |
 | [長期的直観 D6](long-term-intuition-d6.md) | 4 Wave合格・実機待ち | 8発言・0.70、重複への慣れ、4条件再生 |
 | [長期的直観と無言検索](long-term-intuition-live-wave-plan.md) | 全6波検証済み | ローカル照合、発話と独立した検索、配信・VCへの統合 |
 | [経験と想起の手掛かり](recall-cues-wave-plan.md) | 第2回・全6波合格 | 前日固定、過去5方式と現在4方式を同期比較。[読み合わせ7例](../waves/recall-cues/wave-6-c.md) |
