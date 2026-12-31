@@ -90,7 +90,8 @@
 import { createFfmpegCapture } from "./ffmpeg-capture.mjs";
 import { createPcmFramer, int16ToFloat32 } from "./pcm-framing.mjs";
 import { createSileroVad } from "./silero-vad.mjs";
-import { createSpeechSegmenter } from "./speech-segmenter.mjs";
+import { createSpeechSegmenter, DEFAULT_SEGMENTER_OPTIONS } from "./speech-segmenter.mjs";
+import { createTurnObserver } from "./scribe-turn-observer.mjs";
 import { createPcmRingBuffer } from "./pcm-ring-buffer.mjs";
 import { createDirectAudioHistory } from "./direct-audio-history.mjs";
 import { encodeWav } from "../voice/wav-encode.mjs";
@@ -230,6 +231,9 @@ export function createEarPipeline(options = {}) {
     throw new RangeError(`createEarPipeline: unknown stt engine ${JSON.stringify(sttEngine)}.`);
   }
   const useElevenLabs = sttEngine === "elevenlabs";
+  const el = /** @type {any} */ (options.stt?.elevenLabs);
+  const turns = useElevenLabs && (el?.modelId ?? "scribe_v3_live") === "scribe_v3_live" &&
+    (el?.commitStrategy ?? "turn_prediction") === "turn_prediction" ? createTurnObserver(options.nowImpl) : null;
   const useLocal = isLocalSttEngine(sttEngine);
   const localSettings = normalizeLocalSttSettings(options.stt?.local ?? null);
   const localSttFactory = options.localSttFactory ?? (sttEngine === "haas" ? createHaasLocalSttClient : createLocalSttClient);
@@ -324,6 +328,7 @@ export function createEarPipeline(options = {}) {
     if (disposed) return;
     if (event.type === "speechStart") counters.speechStarts += 1;
     else if (event.type === "speechCancel") counters.speechCancels += 1;
+    turns?.vad(event, segmenterOptions.speechPadMs ?? DEFAULT_SEGMENTER_OPTIONS.speechPadMs);
     onVadEvent(event);
     if (event.type === "speechEnd") {
       counters.speechEnds += 1;
@@ -506,11 +511,17 @@ export function createEarPipeline(options = {}) {
     lastSpeechEndWallMs = null; // 物差しは「直前の commit 以降で最後の speechEnd」。
     currentMeta = { latencyMs: /** @type {any} */ (latencyMs), audioCtx: null };
     try {
-      const result = buffer.append({ startMs: tMs, endMs: tMs, text: typeof commit.text === "string" ? commit.text : "" });
+      const text = typeof commit.text === "string" ? commit.text : "";
+      const observation = turns?.commit(text, tMs);
+      const result = buffer.append({ startMs: tMs, endMs: tMs, text });
       if (!result.appended) {
         onDiagnostic({ type: "transcriptDiscarded", reason: result.reason, startMs: tMs, endMs: tMs, latencyMs });
       } else {
         notifyOwnAppend(result, currentMeta, { startMs: tMs, endMs: tMs });
+        if (observation && result.entry) {
+          try { onDiagnostic({ type: "scribeTurn", triggerSeq: result.entry.seq, ...observation }); }
+          catch { /* best effort */ }
+        }
       }
     } catch (error) {
       // 外部購読者の listener 契約違反（whisper 経路の transcribeAndAppend と同じ扱い）。
@@ -618,7 +629,11 @@ export function createEarPipeline(options = {}) {
           setTimeoutImpl,
           clearTimeoutImpl,
           onCommit: handleCommit,
-          onStatus: (status, info) => onSttStatus(status, info),
+          onTurnSignal: turns?.signal,
+          onStatus: (status, info) => {
+            if (status === "reconnecting" || status === "down") turns?.reset();
+            onSttStatus(status, info);
+          },
           onDiagnostic: (d) => onDiagnostic(d)
         });
         try {
@@ -753,6 +768,7 @@ export function createEarPipeline(options = {}) {
     async dispose() {
       if (disposed) return;
       disposed = true;
+      turns?.reset();
       directAudio.configure({ enabled: false });
       capture?.dispose();
       asrQueue.length = 0;

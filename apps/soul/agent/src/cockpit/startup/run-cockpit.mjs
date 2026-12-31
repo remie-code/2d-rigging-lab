@@ -32,6 +32,7 @@ import {
   fireUsageRecord,
   replyLatencyUsageRecord,
   judgmentUsageRecord,
+  scribeTurnUsageRecord,
   fireRefusedUsageRecord,
   controlUsageRecord
 } from "../../mind/session-usage-log.mjs";
@@ -914,6 +915,7 @@ export async function runCockpit(args, remoteVenueId) {
   const fireOrchestratorFactory = (/** @type {any} */ hooks) =>
     createFireOrchestrator({
       ...hooks,
+      onSpeechRecord: (record) => sessionUsageLog.append(record),
       onFire: (info) => {
         if (info?.accepted === true) {
           fireDiagnostics.begin({
@@ -1140,6 +1142,7 @@ export async function runCockpit(args, remoteVenueId) {
     // モデルの存在確認は cockpit-server の既定（vendor/models）に任せる。
     // 配信の組み直し Domain A: hotwords は今のロールの名前の手がかり（ロールに無ければ設定ファイルか既定）。
     localSttSettings: () => applyRoleHotwords(settings.getLocalStt(), effectiveRole()),
+    onScribeTurn: (info) => recordSessionUsage(scribeTurnUsageRecord(info)),
     onSttLatency: (info) => process.stdout.write(formatSttLatencyLine(info)),
     // 声の方式（声の差し替え Wave 3）: 起動時に前回の選択を復元・Start ごとに記憶する。engine の用意（耳を開く前・用意
     // できなければ Start は理由つきで失敗する）と再生器はロールの束（venueRole.voice）が持つ。

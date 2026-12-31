@@ -2483,6 +2483,49 @@ test("C2 barge gate: PLAY issuedでもmatching STARTED前のinterruptはno-opで
   orch.dispose();
 });
 
+for (const stop of ["interrupt", "kill"]) {
+  test("進行中の " + stop + " は完了した本文を残し、絵文字を発声文字数に含めない", { timeout: 5000 }, async (t) => {
+    const buffer = bufferWithYou();
+    const player = makeProgressivePlayer();
+    const first = deferred();
+    const second = deferred();
+    const traces = [], diagnostics = [];
+    const orch = createFireOrchestrator({
+      getBuffer: () => buffer, channel: streamChannel(fakeChannel), player,
+      engine: makeProgressiveEngine(), progressivePlayback: true,
+      session: { async ask(_, { onTextDelta }) {
+        const replyText = "前👋🏻。後。";
+        onTextDelta(replyText);
+        return { replyText };
+      } },
+      onTrace(entry) {
+        traces.push(entry);
+        if (entry.event === "speech.playback.input_completed") {
+          (entry.jobId.endsWith("-1") ? first : second).resolve();
+        }
+      },
+      onDiagnostic: event => diagnostics.push(event)
+    });
+    t.after(() => orch.dispose());
+    const firing = orch.fire();
+    await first.promise;
+    emitProgressiveOwned(player, "STARTED", 0);
+    emitProgressiveOwned(player, "ENDED", 0);
+    await second.promise;
+    emitProgressiveOwned(player, "STARTED", 1);
+    const result = await orch[stop]();
+    const outcome = await firing;
+    if (stop === "interrupt") assert.equal(outcome.progressive.playedChars, 2);
+    assert.equal(result.charsSpoken, 2);
+    assert.equal(result.prefix, "前👋🏻。");
+    assert.equal(buffer.all().at(-1).text, "前👋🏻。\n" + PROGRESSIVE_INTERRUPTION_NOTE);
+    assert.equal(diagnostics.find(d => d.prefix)?.charsSpoken, 2);
+    for (const event of ["speech.delivery.settled", "progressive.partial.projected"]) {
+      assert.equal(traces.find(t => t.event === event)?.playedChars, 2);
+    }
+  });
+}
+
 test("C2 barge gate: audible prefix後のinter-sentence gapはbarge可能でlate deltaを復活させず次Fireが回復する", { timeout: 5000 }, async () => {
   const buffer = bufferWithYou("gap race");
   const player = makeProgressivePlayer();

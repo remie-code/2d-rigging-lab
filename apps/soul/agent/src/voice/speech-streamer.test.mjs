@@ -277,6 +277,151 @@ test("失敗: 合成の失敗は prepare-failed（鳴らす前なら release し
   assert.throws(() => s2.enqueue({ text: "もう一つ。" }), /not accepting/);
 });
 
+for (const failures of [[1], [2], [3], [3, 2]]) {
+  test(`先行合成の失敗通知が第${failures.join("→")}文の順でも、文順の境界まで完走する`, { timeout: 5000 }, async () => {
+    const { player, channel } = makeRig();
+    const texts = ["一。", "二。", "三。", "四。"];
+    const gates = texts.map(() => deferred());
+    const engine = createFakeVoiceEngine({
+      async *synthesizeImpl(text, _, index) {
+        await gates[index].promise;
+        yield* defaultFakeChunks(text);
+      }
+    });
+    const terminals = [];
+    const streamer = createSpeechStreamer({ engine, player, channel, onJobTerminal: (info) => terminals.push(info) });
+    texts.forEach((text) => streamer.enqueue({ text }));
+    assert.deepEqual(engine.requests.map((r) => r.text), texts);
+    if (failures[0] > 1) {
+      gates[0].resolve();
+      await settle();
+      player.emitFor("started", 0);
+    }
+    // 失敗位置より後ろの準備済み音声も捨てる。
+    gates[3].resolve();
+    for (const number of failures) {
+      gates[number - 1].reject(Object.assign(new Error("非公開の詳細"), { code: "failure_" + number }));
+      await settle();
+      assert.deepEqual(streamer.snapshot().synthesisFailure, { index: number - 1, code: "failure_" + number });
+      assert.equal(streamer.canEnqueue(), false);
+      assert.throws(() => streamer.enqueue({ text: "遅着。" }), /not accepting/);
+      assert.deepEqual(engine.requests.map((r) => r.signal.aborted), texts.map((_, index) => index >= number - 1));
+      if (number > 1) {
+        assert.equal(streamer.snapshot().status, "open");
+        assert.equal(streamer.snapshot().active?.started, true);
+      }
+    }
+    const count = Math.min(...failures) - 1;
+    const done = streamer.finish();
+    // 中止を無視して遅れて返るエンジンでも後続は鳴らない。
+    for (const gate of gates) gate.resolve();
+    await settle();
+    for (let index = 0; index < count; index++) {
+      assert.equal(player.opened.length, index + 1);
+      if (index) player.emitFor("started", index);
+      player.emitFor("ended", index);
+      await settle();
+    }
+    const result = await done;
+    assert.equal(result.status, "failed");
+    assert.equal(result.terminalCause, "prepare-failed");
+    assert.equal(result.completedSentenceCount, count);
+    assert.equal(result.playedText, texts.slice(0, count).join(""));
+    assert.equal(/** @type {any} */ (streamer.failure()).code, "failure_" + (count + 1));
+    assert.doesNotMatch(JSON.stringify(result), /非公開/);
+    assert.equal(player.opened.length, count);
+    assert.equal(player.stops, 0);
+    assert.equal(player.listenerCount(), 0);
+    assert.deepEqual(channel.ops(), texts.slice(0, count).flatMap(() => ["open", "append", "end"]));
+    assert.deepEqual(terminals.map((t) => t.index).sort(), [0, 1, 2, 3]);
+    assert.equal(terminals.find((t) => t.index === count).cause, "prepare-failed");
+    assert.equal(terminals.find((t) => t.index === 3).cause, "skipped-after-failure");
+  });
+}
+
+test("後続の失敗で中止した列と、キルで止めた先行文からの遅いエラーは失敗境界を動かさない", async () => {
+  const { player, channel } = makeRig();
+  const gates = [deferred(), deferred(), deferred()];
+  const failures = [];
+  const engine = createFakeVoiceEngine({
+    async *synthesizeImpl(text, _, index) {
+      await gates[index].promise;
+      yield* defaultFakeChunks(text);
+    }
+  });
+  const streamer = createSpeechStreamer({
+    engine, player, channel,
+    onTrace(event, fields) { if (event === "voice.synthesis.failed") failures.push(fields.failureCode); }
+  });
+  for (const text of ["一。", "二。", "三。"]) streamer.enqueue({ text });
+  gates[1].reject(Object.assign(new Error("障害"), { code: "failure_2" }));
+  await settle();
+  gates[2].reject(new Error("後続中止"));
+  gates[0].reject(new Error("先行中止"));
+  assert.equal(streamer.kill(), true);
+  await settle();
+  const result = await streamer.whenSettled();
+  assert.deepEqual(failures, ["voice_synthesis_failed"]);
+  assert.deepEqual(result.synthesisFailure, { index: 1, code: "failure_2" });
+  assert.equal(result.terminalCause, "killed");
+  assert.equal(streamer.failure(), null);
+  assert.deepEqual(player.calls, []);
+  assert.deepEqual(channel.sent, []);
+});
+
+test("先行文が準備中でも後続の形式欠落を検知し、先行文を待って finish 前に失敗確定する", async () => {
+  const { player } = makeRig();
+  const first = deferred();
+  const engine = createFakeVoiceEngine({
+    async *synthesizeImpl(text, _, index) {
+      if (index !== 0) return;
+      await first.promise;
+      yield* defaultFakeChunks(text);
+    }
+  });
+  const streamer = createSpeechStreamer({ engine, player });
+  streamer.enqueue({ text: "先。" });
+  streamer.enqueue({ text: "後。" });
+  await settle();
+  assert.deepEqual(streamer.snapshot().synthesisFailure, { index: 1, code: "voice_format_missing" });
+  assert.equal(engine.requests[0].signal.aborted, false);
+  first.resolve();
+  await settle();
+  player.emit("started");
+  player.emit("ended");
+  const result = await streamer.whenSettled();
+  assert.equal(result.llmCompleted, false);
+  assert.equal(result.playedText, "先。");
+  assert.equal(result.terminalCause, "prepare-failed");
+});
+
+test("後続の失敗後に再生中の文自身も合成失敗したら、その場で止めて口を閉じる", async () => {
+  const { player, channel } = makeRig();
+  const fail = deferred();
+  const engine = createFakeVoiceEngine({
+    async *synthesizeImpl(text, _, index) {
+      if (index) throw new Error("後続の失敗");
+      yield* defaultFakeChunks(text).slice(0, -1);
+      await fail.promise;
+      throw Object.assign(new Error("再生中の失敗"), { code: "秘密を含む自由記述" });
+    }
+  });
+  const streamer = createSpeechStreamer({ engine, player, channel });
+  streamer.enqueue({ text: "先。" });
+  streamer.enqueue({ text: "後。" });
+  const done = streamer.finish();
+  await settle();
+  player.emit("started");
+  assert.equal(streamer.snapshot().synthesisFailure.index, 1);
+  fail.resolve();
+  const result = await done;
+  assert.deepEqual(result.synthesisFailure, { index: 0, code: "voice_synthesis_failed" });
+  assert.equal(result.stoppedActive.started, true);
+  assert.equal(result.completedSentenceCount, 0);
+  assert.equal(player.stops, 1);
+  assert.deepEqual(channel.ops(), ["open", "append", "set"]);
+});
+
 test("失敗: 器の open 拒否・送信失敗は play-failed（code 付き）・口の release を送る・player は開かない", async () => {
   const rejected = makeRig({
     channel: { reply: (/** @type {string} */ op) => (op === "open" ? { result: "rejected", error: { code: "slotNotWritable", message: "x" }, rttMs: 1 } : undefined) }
@@ -315,6 +460,7 @@ test("失敗: player の ERROR / 外からの STOPPED / 異常終了は世代を
     player.emit(/** @type {any} */ (type), type === "exit" ? null : player.opened[0]);
     const outcome = await streamer.whenSettled();
     assert.equal(outcome.terminalCause, cause, type);
+    assert.deepEqual(outcome.playbackFailure, { index: 0, code: type === "exit" ? "player_exited" : "player_" + type });
     assert.equal(channel.sent.filter((s) => s.op === "set").length, 1, type);
   }
 });
@@ -337,6 +483,7 @@ test("見張り: STARTED が来ない・ENDED が来ないと error で閉じる
   timers[0].fn();
   assert.equal((await s1.whenSettled()).terminalCause, "error");
   assert.equal(/** @type {any} */ (s1.failure()).code, "player_start_timeout");
+  assert.deepEqual(s1.snapshot().playbackFailure, { index: 0, code: "player_start_timeout" });
 
   timers.length = 0;
   const rig = makeRig();
@@ -356,6 +503,7 @@ test("見張り: STARTED が来ない・ENDED が来ないと error で閉じる
   assert.equal(completion?.ms, 1750);
   completion?.fn();
   assert.equal(/** @type {any} */ (s2.failure()).code, "player_end_timeout");
+  assert.deepEqual(s2.snapshot().playbackFailure, { index: 0, code: "player_end_timeout" });
 });
 
 test("音のない文: STARTED なしの ENDED で完了する", async () => {

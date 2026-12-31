@@ -34,6 +34,9 @@ export function createSpeechSentenceDelivery({ motion, sceneId, utteranceId, gen
       const state = observedStart && ended ? "completed"
         : observedStart ? "started-incomplete" : playerOpened ? "unknown" : "not-started";
       void motion.finish(job.section, { interrupted: aborted });
+      // 同じ演技を前の文から継続している場合も、鳴っていた文自身の失敗なら解除する。
+      // 先行合成の失敗では再生中・完走済みの先行文に cancel を送らない。
+      if (observedStart && cause === "prepare-failed") void motion.releaseCurrent();
       void motion.finalize(job.section, {
         audioPlayback: { ranges: [{ start: 0, end: job.text.length, playbackId, cause, state,
           ...(observedStart ? { startedAtMs: job.started.atMs } : {}) }] },

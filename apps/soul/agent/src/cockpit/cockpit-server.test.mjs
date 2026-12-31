@@ -4873,6 +4873,22 @@ test("cockpit 文字起こし選択: whisper の死は stt も down にする", 
   }
 });
 
+test("Scribe の未確定候補の統計は計測専用の口に届く", async () => {
+  const fake = makeFakePipeline();
+  const logged = [];
+  const server = createCockpitServer({
+    pipelineFactory: /** @type {any} */ (fake.factory),
+    elevenLabsApiKeyProvider: () => ({ ok: true, apiKey: FAKE_EL_KEY }),
+    onScribeTurn: (info) => logged.push(info)
+  });
+  const url = await server.listen(0);
+  try {
+    await postJson(url + "/api/ears/start", { device: "Mic", sttEngine: "elevenlabs" });
+    fake.record.options.onDiagnostic({ type: "scribeTurn", triggerSeq: 0, leadMs: 250 });
+    assert.equal(logged[0].leadMs, 250);
+  } finally { await server.close(); }
+});
+
 test("cockpit 文字起こし選択: you の転写ごとに遅延（数字のみ・本文なし）をログの口へ渡す（SSE の latencyMs は従来どおり）", async () => {
   const fake = makeFakePipeline();
   /** @type {any[]} */

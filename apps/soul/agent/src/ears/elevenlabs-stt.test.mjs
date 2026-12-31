@@ -49,17 +49,30 @@ function assertNoSecret(...values) {
   }
 }
 
-test("buildElevenLabsRealtimeUrl: 合意の設定（scribe_v2_realtime / vad 0.3 / pcm_16000 / ja）をクエリに載せる", () => {
+test("buildElevenLabsRealtimeUrl: Scribe v3 Live は発話終了予測と無音1.5秒で確定", () => {
   const url = new URL(buildElevenLabsRealtimeUrl());
   assert.equal(url.origin + url.pathname, "wss://api.elevenlabs.io/v1/speech-to-text/realtime");
-  assert.equal(url.searchParams.get("model_id"), "scribe_v2_realtime");
-  assert.equal(url.searchParams.get("commit_strategy"), "vad");
-  assert.equal(url.searchParams.get("vad_silence_threshold_secs"), "0.3");
+  assert.equal(url.searchParams.get("model_id"), "scribe_v3_live");
+  assert.equal(url.searchParams.get("commit_strategy"), "turn_prediction");
+  assert.equal(url.searchParams.get("vad_silence_threshold_secs"), "1.5");
+  assert.equal(url.searchParams.get("eager_end_of_turn_threshold"), "0.6");
   assert.equal(url.searchParams.get("audio_format"), "pcm_16000");
   assert.equal(url.searchParams.get("language_code"), "ja");
   // キーは URL に載せない（ヘッダで送る）。
   assert.equal([...url.searchParams.keys()].some((k) => /key/i.test(k)), false);
   assert.equal(ELEVENLABS_STT_DEFAULTS.sendChunkBytes, 3200);
+});
+
+test("v2の旧条件・手動確定を比較でき、非対応の組み合わせは接続前に拒否する", () => {
+  const modelId = "scribe_v2_realtime";
+  const old = new URL(buildElevenLabsRealtimeUrl({ modelId })).searchParams;
+  assert.equal(old.get("model_id"), modelId);
+  assert.equal(old.get("commit_strategy"), "vad");
+  assert.equal(old.has("eager_end_of_turn_threshold"), false);
+  assert.equal(old.get("vad_silence_threshold_secs"), "0.3");
+  assert.throws(() => buildElevenLabsRealtimeUrl({ modelId, commitStrategy: "turn_prediction" }), /requires/);
+  const manual = new URL(buildElevenLabsRealtimeUrl({ commitStrategy: "manual" }));
+  assert.equal(manual.searchParams.has("vad_silence_threshold_secs"), false);
 });
 
 test("loadElevenLabsApiKey: env ファイルから ELEVENLABS_API_KEY を読む（process.env には入れない）", () => {
@@ -183,9 +196,14 @@ test("commit: committed_transcript を 1 件ずつ渡す（空も渡す）・par
   const { stt, wsClass, record } = makeStt();
   const p = stt.connect();
   const ws = wsClass.last();
+  assert.equal(ws.url, buildElevenLabsRealtimeUrl());
   ws.serverSessionStarted();
   await p;
-  ws.serverSend({ message_type: "partial_transcript", text: "こんに" });
+  ws.serverSend({ message_type: "partial_transcript", text: "こんに", turn_probability: 0.95 });
+  ws.serverSend({ message_type: "eager_end_of_turn", text: "こんに" });
+  ws.serverSend({ message_type: "turn_resumed" });
+  assert.deepEqual(record.commits, []);
+  assert.deepEqual(record.diagnostics, []);
   ws.serverCommit("こんにちは");
   ws.serverSend({ message_type: "partial_transcript", text: "だから" });
   ws.serverCommit("だから-");

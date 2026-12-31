@@ -270,6 +270,44 @@ GPT-6.3 Astra を選び、「配信の準備」または「Discord の準備」�
 - `apps/soul/agent/` で `node scripts/preflight-fire.mjs` を実行すると、模擬応答を使い、
   本文だけが声と会話行に届き、思い出しの係に依頼が一度届くことを確認できる。
 
+#### Scribe v3 Live で文字起こしを試す
+
+Cockpit の「配信の準備」→「詳細設定」→「音声の文字起こし」で「ElevenLabs（Scribe v3 Live）」を選び、配信を始める。選択は自動保存される。Discord は「Discord の準備」で別に選ぶ。以前から ElevenLabs を選択していた場合も次の接続から v3 Live になる。外部に音声を送る従量制のため、試用後は必要に応じて元のローカル方式に戻す。声の設定は変わらない。
+
+日本語・16 kHz・モノラルで、[発話終了予測](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/transcripts-and-commit-strategies)と無音1.5秒のいずれかで確定。確定した本文だけを会話に渡す。手元の割り込み検出は維持する。試す際は言いよどみを挟んだ長文と短い相づちで、区切りと返事までの待ち時間を比べる。
+
+普段の会話でも Scribe v3 Live の先読み通知（しきい値 0.6）を観測する。先読みで判定・推論・読み上げは開始しない。リポジトリ直下で `node apps/soul/agent/scripts/report-scribe-turns.mjs` を実行すると、記録がある最新の場を集計する。末尾に JSONL パスを指定してもよい。既存の `agent/session-usage/` に確定発話ごとの件数・時間・文字数・確率・一致の有無・連番のみを追加し、音声や本文は追加保存しない。空の確定や切断で破棄された途中の候補は集計外。
+
+発話再開率は繰り返しを含む全候補が分母。先行時間は取り消されず句読点まで一致した候補から確定まで。短文の無音待ちは手元の無音が1.5秒以上かつ最後の終了確率が0.9未満の場合を数えた推定で、サーバーの確定理由は不明。短縮の試算は同じ連番で照合できた Codex の音声応答に限り、先行時間と実測処理時間（判定のみ、または判定＋最初の出力まで）の小さい方を使う。文脈変化、再実行や追加負荷は考慮しない。
+
+単独計測は agent で `node --env-file=.env.elevenlabs.local scripts/probe-elevenlabs-stt.mjs --seconds 60`。旧条件は `--model scribe_v2_realtime` を加える。マイク入力を外部へ送信し、文字起こしと時刻、発話終了確率をリポジトリ直下の tmp/elevenlabs-stt/runs に保存する。実音声は保存しない。
+
+#### 読み上げが途中で止まったとき
+
+操縦席では `apps/soul/agent/session-usage/*.jsonl` の `type: "speech"` 行を調べる。
+起動や場の切り替えで作られる直近20ファイルに、発話ごとの結果が残る。
+リポジトリのルートで次を実行すると、合成や再生の失敗を新しい順に10件確認できる。
+
+```powershell
+Get-Content -Encoding UTF8 apps/soul/agent/session-usage/*.jsonl | ConvertFrom-Json |
+  Where-Object { $_.type -eq "speech" -and ($null -ne $_.failedSectionIndex -or $null -ne $_.playbackFailedSectionIndex) } |
+  Sort-Object wallTimeMs -Descending | Select-Object -First 10 |
+  Format-List @{Name="日時"; Expression={[DateTimeOffset]::FromUnixTimeMilliseconds($_.wallTimeMs).LocalDateTime}},
+    sceneId, utteranceId, fireId, voiceEngine, failedSectionIndex, failureCode, terminalCause,
+    playbackFailedSectionIndex, playbackFailureCode, completedSentenceCount, playedChars, skippedEmojiOnly
+```
+
+- `failedSectionIndex` は合成失敗、`playbackFailedSectionIndex` は再生器や器の障害が起きた文の番号。
+  どちらも0始まりで、一括で1回だけ合成した場合は0。文記録がある場合は
+  `agent/tmp/speech-intent-motion/*.json` の `sceneId`・`utteranceId`・`sectionIndex` と照合する。
+- `failureCode` は合成失敗の種類。未知のコードは `voice_synthesis_failed` にまとめる。
+  `playbackFailureCode` は再生器や器の障害の種類。未知のコードは `speech_playback_failed` にまとめる。
+  後続の合成に失敗し、先行文の再生も失敗したときは両方が残る。
+  `terminalCause` は発話の終了理由で、先行文の再生中に停止した場合は `killed` 等になる。
+- `completedSentenceCount` は先頭から再生を完了した文数、`playedChars` はその読みの文字数。
+  `skippedEmojiOnly` は絵文字だけで正常に読み飛ばした単位数。合成失敗で打ち切った後続は含まない。
+  診断行には本文・音声・エラー文を保存しない。書き込み失敗や待ち行列の上限で記録が欠けても会話は続く。
+
 #### S5: 目が開く（視覚発火）
 
 「配信の準備」と「Discord の準備」で、それぞれの「見る窓」を一覧から選ぶ。前後の空白も窓名の一部として保存する。以前の設定で空白が消えていた場合は、窓を開いて一覧を更新し、選び直す。「使わない」または空白だけの指定で解除できる。

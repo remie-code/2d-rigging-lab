@@ -25,6 +25,7 @@
 import { appendFile, mkdir, readdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { playbackCode, synthesisCode } from "../voice/speech-diagnostic.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_SESSION_USAGE_DIR = join(here, "..", "..", "session-usage");
@@ -40,8 +41,45 @@ export function sessionUsageFileName(startedAtMs) {
   return `${new Date(startedAtMs).toISOString().replace(/[:.]/g, "-")}.jsonl`;
 }
 
+/** @param {any} info */
+export function scribeTurnUsageRecord(info) {
+  return {
+    type: "scribe-turn", triggerSeq: num(info.triggerSeq),
+    eagerCount: num(info.eagerCount), resumedCount: num(info.resumedCount),
+    chars: num(info.chars), leadMs: num(info.leadMs),
+    matched: typeof info.matched === "boolean" ? info.matched : null,
+    lastProbability: num(info.lastProbability), localSilenceMs: num(info.localSilenceMs)
+  };
+}
+
 /** @param {unknown} v */
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+const speechCauses = new Set([
+  "completed", "prepare-failed", "play-failed", "error", "stopped", "killed", "barge-in",
+  "disposed", "turn-interrupted", "intuition-muted", "ng-blocked", "llm-failed"
+]);
+
+/** 本文を含む再生結果から文記録との照合に必要な項目だけを拾う。 @param {any} info */
+export function speechUsageRecord(info) {
+  const { sceneId, utteranceId, voiceEngine, outcome } = info;
+  const failure = outcome.synthesisFailure;
+  return {
+    type: "speech",
+    fireId: num(info.fireId),
+    sceneId: typeof sceneId === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:(?:local|\d{1,16})$/.test(sceneId) ? sceneId : null,
+    utteranceId: typeof utteranceId === "string" && /^fire-\d{1,16}$/.test(utteranceId) ? utteranceId : null,
+    voiceEngine: voiceEngine === "elevenlabs" || voiceEngine === "aivis" ? voiceEngine : "unknown",
+    terminalCause: speechCauses.has(outcome.terminalCause) ? outcome.terminalCause : "unknown",
+    failedSectionIndex: num(failure?.index),
+    failureCode: failure ? synthesisCode(failure.code) : null,
+    playbackFailedSectionIndex: num(outcome.playbackFailure?.index),
+    playbackFailureCode: outcome.playbackFailure ? playbackCode(outcome.playbackFailure.code) : null,
+    completedSentenceCount: num(outcome.completedSentenceCount),
+    playedChars: num(outcome.playedChars),
+    skippedEmojiOnly: num(info.skippedEmojiOnly)
+  };
+}
 
 /**
  * 発火の orchestrator の onAskRecord（本文なし）から、記録の 1 行を作る（純関数）。
@@ -130,6 +168,7 @@ export function replyLatencyUsageRecord(record) {
     fireId: num(record?.fireId),
     causeType: str(cause?.type),
     causeChoice: str(cause?.choice),
+    ...(num(cause?.triggerSeq) != null ? { triggerSeq: num(cause.triggerSeq) } : {}),
     spoken: record?.spoken === true,
     vision: record?.vision === true,
     level: str(record?.level),

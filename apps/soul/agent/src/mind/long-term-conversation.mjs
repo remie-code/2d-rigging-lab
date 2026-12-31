@@ -73,7 +73,7 @@ export function observeLongTermConversation({ buffer, venue, roleId, generation,
   }
 
   const unsubscribe = buffer.onAppend((entry) => {
-    if (entry.seq < firstSeq || entry.speaker === "event" || entry.speaker === "game") return;
+    if (entry.seq < firstSeq || entry.spoken === false || entry.speaker === "event" || entry.speaker === "game") return;
     if (pending.push(entry) === 1) queueMicrotask(flush);
   });
   return () => {

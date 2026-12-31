@@ -1,5 +1,7 @@
 # AI Cohost Architecture Map
 
+- [逐次発話の中断対策](speech-failure-isolation.md)　本文と読み上げ、先行文の保護、失敗記録。
+
 - [3D演技と姿勢の引き継ぎ](stage3d-motion-continuity.md)　演技ごとに作るもの、再生時に引き継ぐもの、未検証の割り込み。
 
 > `ai-cohost/architecture/` の地図。設計方向・設計判断を保持する。裏付けとなる調査事実は research/ に分離。

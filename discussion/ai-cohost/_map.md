@@ -1,5 +1,7 @@
 # AI Cohost Map
 
+- [絵文字と後続文の合成失敗による発話中断](architecture/speech-failure-isolation.md)・[3 Waveの計画と進行](implementation/orchestration/speech-failure-isolation.md)
+
 - [チャッピーの3D演技と姿勢の引き継ぎ](architecture/stage3d-motion-continuity.md)　2026-12-29。制作と再生を分担する方式Cを支持。[6通りの移行と表情更新の試作](experiments/stage3d-motion-continuity.md)まで。製品未統合。
 
 - [長期的直観の試用条件](cognition/long-term-intuition-live.md#2026-12-29-試用条件の更新)　[区間と感度の比較](experiments/long-term-intuition-windows.md)からD6・直近8発言・0.70を選択。[4 Wave合格・実機待ち](implementation/orchestration/long-term-intuition-d6.md)。

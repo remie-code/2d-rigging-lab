@@ -2,8 +2,8 @@
 /**
  * ElevenLabs リアルタイム STT の常駐接続（操縦席の文字起こし選択）— apps/soul/agent。
  *
- * 耳の取り込み（16kHz mono s16le）をそのまま `scribe_v2_realtime` の WebSocket へ流し続け、
- * サーバーが返す **commit（committed_transcript）を 1 件ずつ**呼び出し側へ渡す。partial は使わない
+ * 耳の取り込み（16kHz mono s16le）をそのまま Scribe v3 Live の WebSocket へ流し続け、
+ * サーバーが返す **commit（committed_transcript）を 1 件ずつ**呼び出し側へ渡す。partial は計測専用
  * （積まない・表示しない）。合意の本体は discussion/ai-cohost/implementation/screens/cockpit-stt-selection.md、
  * 仕様と実機確認は discussion/ai-cohost/elevenlabs/research/stt-plans-and-realtime-2026-10.md。
  *
@@ -50,13 +50,13 @@ export const DEFAULT_ELEVENLABS_ENV_PATH = join(here, "..", "..", ".env.elevenla
 
 /**
  * 接続設定の既定（合意 §3）と送受信の既定。
- *  - vadSilenceThresholdSecs 0.3 はサーバーの受け付ける下限（0.2 は invalid_request）。
+ *  - v3 は発話終了予測を使用。無音での確定も働くので、短い間で切らないよう1.5秒を使う。
  *  - sendChunkBytes 3200 = 100ms 分（計測スクリプト probe-elevenlabs-stt.mjs と同じ単位で送る）。
  */
 export const ELEVENLABS_STT_DEFAULTS = Object.freeze({
-  modelId: "scribe_v2_realtime",
-  commitStrategy: "vad",
-  vadSilenceThresholdSecs: 0.3,
+  modelId: "scribe_v3_live",
+  commitStrategy: "turn_prediction",
+  vadSilenceThresholdSecs: 1.5,
   audioFormat: "pcm_16000",
   languageCode: "ja",
   sampleRate: 16000,
@@ -82,13 +82,22 @@ const WS_OPEN = 1;
  */
 export function buildElevenLabsRealtimeUrl(opts = {}) {
   const d = ELEVENLABS_STT_DEFAULTS;
+  const modelId = opts.modelId ?? d.modelId;
+  const strategy = opts.commitStrategy ?? (modelId === d.modelId ? d.commitStrategy : "vad");
+  if (strategy === "turn_prediction" && modelId !== d.modelId) {
+    throw new RangeError("turn_prediction requires scribe_v3_live");
+  }
   const query = new URLSearchParams({
-    model_id: opts.modelId ?? d.modelId,
+    model_id: modelId,
     audio_format: opts.audioFormat ?? d.audioFormat,
     language_code: opts.languageCode ?? d.languageCode,
-    commit_strategy: opts.commitStrategy ?? d.commitStrategy,
-    vad_silence_threshold_secs: String(opts.vadSilenceThresholdSecs ?? d.vadSilenceThresholdSecs)
+    commit_strategy: strategy
   });
+  if (strategy === "turn_prediction") query.set("eager_end_of_turn_threshold", "0.6");
+  if (strategy !== "manual") {
+    query.set("vad_silence_threshold_secs", String(opts.vadSilenceThresholdSecs ??
+      (strategy === "turn_prediction" ? d.vadSilenceThresholdSecs : 0.3)));
+  }
   return `${opts.baseUrl ?? ELEVENLABS_REALTIME_URL}?${query}`;
 }
 
@@ -149,6 +158,7 @@ function errText(err) {
  *
  * @param {object} options
  * @param {string} options.apiKey  `xi-api-key` ヘッダに載せるキー（ログ・エラーには出さない）。
+ * @param {(type:string, text:string, probability:number|null)=>void} [options.onTurnSignal]
  * @param {(commit: { text: string }) => void} [options.onCommit]  committed_transcript 1 件ごと（空文字もそのまま渡す）。
  * @param {(status: ElevenLabsSttStatus, info: { reason: string | null }) => void} [options.onStatus]  状態遷移。
  * @param {(diag: { type: string; reason?: string | null; message?: string | null }) => void} [options.onDiagnostic]
@@ -180,7 +190,7 @@ export function createElevenLabsRealtimeStt(options) {
   for (const key of /** @type {Array<keyof typeof ELEVENLABS_STT_DEFAULTS>} */ (Object.keys(cfg))) {
     if (/** @type {any} */ (options)[key] !== undefined) /** @type {any} */ (cfg)[key] = /** @type {any} */ (options)[key];
   }
-  const url = buildElevenLabsRealtimeUrl({ ...cfg, baseUrl: options.baseUrl });
+  const url = buildElevenLabsRealtimeUrl(options);
   const WebSocketImpl = options.WebSocketImpl ?? globalThis.WebSocket;
   const setTimeoutImpl = options.setTimeoutImpl ?? setTimeout;
   const clearTimeoutImpl = options.clearTimeoutImpl ?? clearTimeout;
@@ -284,8 +294,14 @@ export function createElevenLabsRealtimeStt(options) {
           onCommit({ text: typeof data.text === "string" ? data.text : "" });
           return;
         }
-        // partial は使わない（合意 §3・§4.2: 積まない・表示しない）。
-        if (type === "partial_transcript" || type === "committed_transcript_with_timestamps") return;
+        if (type === "committed_transcript_with_timestamps") return;
+        if (type === "partial_transcript" || type === "eager_end_of_turn" || type === "turn_resumed") {
+          try {
+            options.onTurnSignal?.(type, typeof data.text === "string" ? data.text : "",
+              Number.isFinite(data.turn_probability) ? data.turn_probability : null);
+          } catch { /* 計測の失敗は会話に波及させない */ }
+          return;
+        }
         // それ以外はエラー系（auth_error / quota_exceeded / session_time_limit_exceeded など）。
         const detail = serverErrorText(data);
         if (!settled) {

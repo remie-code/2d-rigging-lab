@@ -4,6 +4,9 @@ import { RECALL_WORD, scanControlTag, normalizeRecallRequest } from "./recall-ta
 // 空白・ゼロ幅文字だけの断片を発話の文にしない。通常の本文と依頼の位置は原文のまま。
 const GAP = /[\s\p{Default_Ignorable_Code_Point}]/u;
 const SILENCE_MARKER = "<silent>";
+// 依頼を取り除いた直後や次のメッセージの先頭で、キーキャップや絵文字表示が確定し得る。
+// 通常の句点での送出はそのままに、曖昧な末尾だけは本文の続きか最終 flush まで保留する。
+const PENDING_EMOJI = /(?:[0-9#*]\uFE0F?|[‼⁉〰〽])$/u;
 
 /** UTF-16 の位置を維持しつつ、未着の下位サロゲートは次の断片まで待つ。
  * @param {string} input @param {number} at @param {boolean} final */
@@ -117,7 +120,7 @@ export function createIncrementalSentenceTagBuffer() {
 
       const from = cursor + tag.word.length + 1;
       // 語の後ろが届けば、依頼の閉じを待たずに先行する一言を読み上げられる。
-      if ((final || source.length > from) && /[\p{L}\p{N}]/u.test(plain)) emitSentence();
+      if ((final || source.length > from) && /[\p{L}\p{N}]/u.test(plain) && !PENDING_EMOJI.test(plain)) emitSentence();
       if (tag.kind === "incomplete") break;
       if (tag.kind === "valid") {
         const request = normalizeRecallRequest(source.slice(from, tag.end));
@@ -148,7 +151,7 @@ export function createIncrementalSentenceTagBuffer() {
     // source に残った依頼の候補は、次のメッセージとつなげて判定する。
     finishMessage() {
       // 空白だけで文を作らず、次の本文に含める。目印の前後の空白もここでは読まない。
-      if (!hasBody || !hasSpeechContent(plain)) return { sentences: [], requests: [] };
+      if (!hasBody || !hasSpeechContent(plain) || PENDING_EMOJI.test(plain)) return { sentences: [], requests: [] };
       const sentences = [plain];
       plain = "";
       return { sentences, requests: [] };
