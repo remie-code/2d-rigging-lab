@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "id": "search-nuances--follow-cue",
+  "targets": {
+    "game": "05-follow-cue"
+  }
+}

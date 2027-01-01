@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "surprise-nuances--notice",
+  "targets": {
+    "viewers": "surprise-notice-v1",
+    "game": "notice-scale"
+  }
+}

@@ -1,0 +1,20 @@
+<!doctype html><html lang="ja"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>身を乗り出す ｜ Chappy 3D</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101318;color:#eef2fa;font:14px system-ui;display:grid;min-height:100vh;place-items:center}main{width:min(96vw,1500px,calc((100vh - 166px)*1.85))}header,footer,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:19px;margin:0}button,a{background:#242934;border:none;border-radius:8px;padding:9px 15px;font:inherit;color:inherit;cursor:pointer;text-decoration:none}button.on{background:#9af0d8;color:#112e27}small,a{color:#abb6c6;font-size:13px}section{margin:14px 0;border-radius:10px;overflow:hidden}video,canvas{width:100%;display:block;height:calc(100vh - 166px);object-fit:contain}[hidden]{display:none}input{accent-color:#90e9ce;flex:1;cursor:pointer;min-width:70px}output{font-variant-numeric:tabular-nums;color:#9af0d8}#play{width:86px}#zoom{margin-left:8px}#note{display:block;margin-top:9px}button:hover,a:hover{box-shadow:0 0 0 1px #9af0d8}
+</style>
+<main><header><h1>身を乗り出す　<small id="pose">エルデンリング</small></h1>
+<nav><button class="on">正面</button><button>横から</button><button id="lean">乗り出す直前へ</button></nav></header>
+<section><video id="v" src="front.mp4" playsinline loop muted></video><video id="side" src="side.mp4" playsinline loop muted hidden preload="auto"></video></section>
+<footer><button id="play">再生</button><input type=range id="seek" min=0 max=24.9667 step=.001 value=0 aria-label="再生位置"><output id="time"></output><button id="speed">1×</button><a href="../../elden.mp4" target="_blank">ゲームと初回の試作 ↗</a></footer>
+<small id="note">Space　再生・停止　　 ← →　コマ送り　　 左は前回のC、右は正面のスクリーンを見上げる姿勢</small></main>
+<script>
+const tabs=document.querySelectorAll('nav button'),vids=[v,side];let rate=1,active=v;
+function show(j){let prev=active;active=vids[j];if(prev===active)return;let run=!prev.paused;prev.pause();prev.hidden=true;active.hidden=false;active.currentTime=prev.currentTime;active.playbackRate=rate;tabs[0].classList.toggle('on',!j);tabs[1].classList.toggle('on',!!j);if(run)active.play()}
+tabs[0].onclick=()=>show(0);tabs[1].onclick=()=>show(1);lean.onclick=()=>{active.currentTime=1;active.play()};
+function toggle(){if(active.paused)active.play();else active.pause()}
+play.onclick=toggle;vids.forEach(x=>x.onclick=toggle);
+speed.onclick=()=>{rate=rate===1?.5:1;active.playbackRate=rate;speed.textContent=rate+'×'};
+seek.oninput=()=>active.currentTime=+seek.value;
+document.onkeydown=e=>{if(e.key===' '){e.preventDefault();toggle()}else if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();active.pause();active.currentTime=Math.min(24.967,Math.max(0,(Math.floor(active.currentTime*30+.001)+(e.key==='ArrowLeft'?-1:1)+.05)/30))}};
+function loop(){play.textContent=active.paused?'再生':'一時停止';seek.value=active.currentTime;time.textContent=active.currentTime.toFixed(2)+' / 25 s';requestAnimationFrame(loop)}v.play();loop()
+</script></html>

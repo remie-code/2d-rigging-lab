@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "id": "soft-nod",
+  "kind": "temporary",
+  "durationMs": 960,
+  "description": "視聴者に小さく一度うなずき、もとの傾きに戻る。",
+  "weight": 1,
+  "cooldownMs": 30000,
+  "when": { "attention": ["viewers"] },
+  "entry": {
+    "cueMs": 0, "holdMs": 0, "hipsMs": 500, "trunkMs": 360, "neckMs": 320,
+    "headMs": 260, "faceMs": 150, "fingersMs": 200, "releaseMs": 350
+  },
+  "tracks": [
+    { "target": "rotation.Neck", "keys": [
+      { "timeMs": 0, "value": [0,0,0,1] },
+      { "timeMs": 340, "value": [0.0348995,0,0,0.9993908] },
+      { "timeMs": 960, "value": [0,0,0,1] }
+    ] },
+    { "target": "rotation.Head", "keys": [
+      { "timeMs": 0, "value": [0,0,0,1] },
+      { "timeMs": 140, "value": [0.0174524,0,0,0.9998477] },
+      { "timeMs": 360, "value": [0.0871557,0,0,0.9961947] },
+      { "timeMs": 460, "value": [0.0784591,0,0,0.9969173] },
+      { "timeMs": 840, "value": [-0.0087265,0,0,0.9999619] },
+      { "timeMs": 960, "value": [0,0,0,1] }
+    ] }
+  ]
+}

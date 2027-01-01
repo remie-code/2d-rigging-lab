@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "wry-nuances--self-deprecate",
+  "targets": {
+    "game": "05-self-deprecate",
+    "viewers": "05-self-deprecate"
+  }
+}

@@ -1,0 +1,47 @@
+<!doctype html><html lang="ja"><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Chappy • 仕草のつながり · t19</title>
+<style>
+*{box-sizing:border-box}body{background:#13131c;color:#f5f3ff;font:14px system-ui;margin:0}main{width:min(96vw,1800px);height:100dvh;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto auto;gap:10px;padding:14px 0;margin:auto}header,footer,nav,.line,.bar{display:flex;align-items:center;gap:6px;justify-content:center;flex-wrap:wrap}header,.bar{justify-content:space-between}strong{font-size:17px}b{color:#b9b2ff;margin-right:9px}button{background:#22222f;color:#d8d7ea;border:1px solid #39394b;border-radius:8px;padding:7px 13px;font:inherit;cursor:pointer}button:hover{border-color:#b7a7ff}button.on{background:#c2b8ff;color:#201a37}nav button{flex:1;white-space:nowrap}nav button.on b{color:#584b83}section{container-type:size;display:grid;place-items:center}article{width:min(100cqw,calc((100cqh - 28px)*var(--ratio,2)));overflow:hidden;border-radius:10px;background:#3b3946}aside{height:28px;display:grid;grid-template-columns:5fr 4fr 5fr;text-align:center;font-size:12px;line-height:28px;background:#292838;color:#cec9e7}figure{margin:0;overflow:hidden;aspect-ratio:var(--ratio,2);position:relative;cursor:pointer}video{display:block;width:var(--w,100%);transform:translate(var(--x,0%),var(--y,0%))}figure:after{content:"";display:var(--lines,block);position:absolute;inset:0 35.714%;border-inline:1px solid #ffffff38;pointer-events:none}input{accent-color:#bdb4ff;min-width:40px;flex:1}output{font-variant-numeric:tabular-nums}#hint{color:#cbc9df}#cue{color:#c2b8ff;min-width:7em;text-align:center}footer{flex-wrap:nowrap}a{color:#b9b2ff;text-decoration:none}@media(max-width:950px){button{padding:5px 8px}body{font-size:12px}main{gap:5px}#hint{display:none}.bar{justify-content:center}}
+[hidden]{display:none!important}nav{display:grid;grid-template-columns:repeat(3,1fr)}nav button{font-size:13px}#hint{font-size:13px}aside{align-items:center}figure.duo:after{inset:0 50% 0 0;border-left:0}#pair.on{background:#99e3d6;color:#142927}#pair:disabled{opacity:.35} @media(min-width:1450px){nav{grid-template-columns:repeat(6,1fr)}}@media(max-width:640px){nav{grid-template-columns:repeat(2,1fr)}nav button{font-size:11px;padding:4px 0}header{justify-content:center}#direct{display:none}#cue{display:none}aside{font-size:10px}}</style>
+<main><header><strong><b>CHAPPY</b>仕草のつながり · t19</strong><div class="line" id="views"><button id="all">3画角</button><button>配信画角</button><button>全身</button><button>斜め</button></div><div class="line"><button id="pair">個別調整Cと比較</button><button id="old">旧モデルと比較</button></div><a href="2.mp4" id="direct">動画を開く ↗</a></header><nav></nav>
+<section><article><aside><span>配信画角</span><span>全身</span><span>斜め</span></aside><figure><video src="2.mp4" playsinline muted autoplay loop></video></figure></article></section>
+<footer><button id="play">停止</button><button id="back">−1コマ</button><button id="next">＋1コマ</button><input type="range" aria-label="再生位置" min="0" max="11.9667" value="0" step=".001"><output></output><button id="slow">0.5×</button></footer>
+<div class="bar"><span id="hint"></span><div class="line"><span id="cue"></span><div class="line" id="steps"></div></div></div></main>
+<script>
+const q=s=>document.querySelector(s),v=q('video'),track=q('input'),views=[...q('#views').children]
+const names=['考え込む → 笑う','考え込む → 驚く','考え込む → 振り向く','身を乗り出す → 驚く','首をかしげる → 笑う','振り向く → 考え込む']
+const hints=['笑い始めの指先と、腕を下ろしたあとの腰の傾き。','驚きで目を見開き、口が開くにつれて直線の口元が緩む。','顔を追いかける指先と、振り向いた側の肘。','前傾からの反動と、驚きが抜ける目元。','首の傾きがどのくらい残るか。','相方から目を外し、片脚に体重を移すところ。']
+let scene=1,view=1,pair=false,desired=0,playing=true,pending=false,repeat=false
+let prev=false;function loadScene(reset=false){
+ if(!pending){desired=v.currentTime;playing=!v.paused}
+ if(reset){desired=0;playing=true}
+ let file=(pair?(prev?'old'+(scene+1):'c')+['','p','f','s'][view]:scene+1)+'.mp4'
+ q('#direct').href=file;q('#pair').hidden=scene!==0;q('#pair').classList.toggle('on',pair&&!prev);q('#old').classList.toggle('on',pair&&prev)
+ q('#hint').textContent=hints[scene]
+ ;[...q('nav').children].forEach((b,i)=>b.classList.toggle('on',scene===i))
+ views.forEach((b,i)=>b.classList.toggle('on',i===view))
+ q('figure').classList.toggle('duo',pair)
+ let css=q('article').style
+ css.setProperty('--ratio',(pair?2:1)*[2,5/6,4/7,5/6][view]);css.setProperty('--w',pair?'100%':[100,280,350,280][view]+'%')
+ css.setProperty('--x',pair?'0%':[0,0,-500/14,-900/14][view]+'%');css.setProperty('--y',!pair&&view%2?'-7.142857%':'0%')
+ css.setProperty('--lines',pair||!view?'block':'none')
+ q('aside').style.gridTemplateColumns=pair?'1fr 1fr':view?'1fr':'5fr 4fr 5fr'
+ const labels=pair?(prev?['旧モデル · t18','最新版 · t19']:['t19 ｜ 個別調整 C','t19 ｜ 共通機構']):view?[views[view].textContent]:['配信画角','全身','斜め']
+ q('aside').replaceChildren(...labels.map(l=>{let s=document.createElement('span');s.textContent=l;return s}))
+ if(v.getAttribute('src')===file){if(reset){v.currentTime=desired;v.play()}return}
+ pending=true;v.autoplay=false;v.onloadedmetadata=()=>{v.currentTime=desired;pending=false;if(playing)v.play()};v.src=file
+}
+names.forEach((name,i)=>{let b=document.createElement('button');b.innerHTML='<b>0'+(i+1)+'</b>'+name;b.onclick=()=>{scene=i;pair=pair&&prev;if(pair&&!view)view=1;loadScene(true)};q('nav').append(b)})
+views.forEach((b,i)=>b.onclick=()=>{view=i;if(!view)pair=false;loadScene()})
+q('#pair').onclick=()=>{pair=prev||!pair;prev=false;if(!view)view=1;loadScene()};q('#old').onclick=()=>{pair=!prev||!pair;prev=true;if(!view)view=1;loadScene()}
+q('#play').onclick=v.onclick=()=>v.paused?v.play():v.pause()
+function frame(d){v.pause();v.currentTime=Math.min(359,Math.max(0,Math.round(v.currentTime*30)+d))/30}
+q('#back').onclick=()=>frame(-1);q('#next').onclick=()=>frame(1)
+q('#slow').onclick=e=>v.defaultPlaybackRate=v.playbackRate=e.target.classList.toggle('on')?0.5:1
+track.oninput=()=>v.currentTime=+track.value
+for(let [t,title] of [[2.8,'移行の直前'],[3.6,'移行で停止'],[4.07,'4.07秒で停止'],[0,'移行を反復']]){
+ const b=document.createElement('button');b.textContent=title;q('#steps').append(b)
+ b.onclick=()=>{if(!t){repeat=b.classList.toggle('on');if(!repeat)return}v.currentTime=t||2.8;if(t===3.6||t===4.07)v.pause();else v.play()}
+}
+function tick(){let t=v.currentTime;if(repeat&&!pending&&!v.paused&&t>8.7)v.currentTime=2.8;track.value=t;q('output').value=t.toFixed(2)+' / 12.00 s';q('#play').textContent=v.paused?'再生':'停止';q('#cue').textContent=names[scene].split(' → ')[t<3.6?0:1];requestAnimationFrame(tick)}
+loadScene();tick()
+</script></html>

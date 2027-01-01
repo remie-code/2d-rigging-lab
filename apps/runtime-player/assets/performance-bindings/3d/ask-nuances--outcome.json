@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "id": "ask-nuances--outcome",
+  "targets": {
+    "game": "game-ask-outcome"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "surprise-nuances--soften",
+  "targets": {
+    "game": "surprise-soften-v1",
+    "viewers": "surprise-soften-v1"
+  }
+}

@@ -1,0 +1,41 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chappy ｜ 画面を読みながら過ごす</title><style>
+*{box-sizing:border-box}body{margin:0 auto;background:#12141b;color:#f0f1fa;font:14px "Yu Gothic UI",sans-serif;max-width:1920px;height:100dvh;display:grid;grid-template-rows:auto auto 1fr auto auto;gap:12px;padding:16px}
+header,nav,footer,.seek{display:flex;align-items:center;gap:8px;flex-wrap:wrap}strong{letter-spacing:2px;color:#92e5d2}h1{font-size:19px;margin:0 auto 0 6px}
+small,label{color:#abb3c9}button{background:#232733;color:inherit;border:1px solid #36394a;padding:7px 13px;border-radius:7px;font:inherit;cursor:pointer}
+button[aria-pressed=true]{background:#234442;color:#a1ffee;border-color:#4b978c}button:hover{border-color:#95e6cb}
+main{display:grid;place-items:center;min-height:0;background:#0b0d13;border-radius:10px;overflow:hidden;container-type:size}
+video{width:100%;height:100%;display:block;object-fit:contain;cursor:pointer}
+#frame{width:100%;height:100%;min-height:0;overflow:hidden}
+main.single #frame{width:min(100cqw,177.7778cqh);height:auto;aspect-ratio:16/9;position:relative;background:linear-gradient(135deg,#282c38,#151722)}
+main.single video{position:absolute;width:84%;height:auto;right:0;bottom:0;clip-path:inset(9.1% 0 0 75%)}
+main.single #name{position:absolute;left:4%;top:7%;font-size:16px;color:#adb8c9}
+input{accent-color:#8adbc7;flex:1;cursor:pointer}output{font:14px Consolas}footer small{margin-left:auto}#play{width:88px}
+@media(max-width:900px){body{gap:6px;padding:8px;font-size:12px}button{padding:6px 9px}footer small{display:none}}
+</style>
+<header><strong>CHAPPY</strong><h1>画面を読みながら過ごす</h1><small>26 秒から音声あり　/　32 秒　/　30 fps</small></header>
+<nav><button>正面 3 案</button><button>斜め 3 案</button><label>配信サイズ</label><button>A</button><button>B</button><button>C</button><button id="mute" style="margin-left:auto">音声 ON</button></nav><main><div id="frame"><span id="name"></span><video loop playsinline src="front.mp4"></video></div></main>
+<div class="seek"><button id="play">再生</button><input id="bar" type="range" min="0" max="31.967" step="0.0333333" value="0" aria-label="時刻"><output>0.00 / 32 s</output><button id="slow">0.5×</button><button onclick="document.querySelector('main').requestFullscreen()">全画面</button></div>
+<footer><button onclick="jump(0)">姿勢に入る</button><button onclick="jump(8)">次の行を追う</button><button onclick="jump(12.6)">小さくうなずく</button><button onclick="jump(18)">重心を移す</button><button onclick="jump(23.5)">笑いへの移行</button><small>一時停止中は ← → でコマ送り</small></footer><script>
+const $=s=>document.querySelector(s),v=$('video'),bar=$('#bar'),btns=document.querySelectorAll('nav button:not(#mute)');
+function play(){v.play().catch(()=>{})}
+function jump(t){v.currentTime=t;play()}
+function toggle(){if(v.paused)play();else v.pause()}
+function mode(n){
+ const single=n>=2,k=single?0:n;
+ const t=v.currentTime,run=!v.paused,r=v.playbackRate;
+ $('main').classList.toggle('single',single);$('#name').textContent=single?'ABC'[n-2]+'　/　配信サイズ':'';
+ const file=['front','side'][k]+'.mp4';
+ if(v.getAttribute('src')!==file){v.src=file;v.currentTime=t;v.playbackRate=r;if(run)play()}
+ v.style.right=single?(-28*(4-n))+'%':'';
+ v.style.clipPath=single?'inset(9.1% '+(100/3*(4-n))+'% 0 '+(100/3*(n-2))+'%)':'';
+ btns.forEach((b,i)=>b.setAttribute('aria-pressed',i===n))
+}
+btns.forEach((b,i)=>b.onclick=()=>mode(i));mode(0);
+v.onclick=$('#play').onclick=toggle;v.onplay=()=>$('#play').textContent='一時停止';v.onpause=()=>$('#play').textContent='再生';
+bar.oninput=()=>v.currentTime=Number(bar.value);
+v.ontimeupdate=()=>{bar.value=v.currentTime;$('output').textContent=v.currentTime.toFixed(2)+' / 32 s'};
+$('#slow').onclick=function(){v.playbackRate=v.playbackRate===1?.5:1;this.setAttribute('aria-pressed',v.playbackRate===.5)}
+$('#mute').onclick=function(){v.muted=!v.muted;this.textContent=v.muted?'音声 OFF':'音声 ON'};
+onkeydown=e=>{if(e.key===' '){e.preventDefault();toggle()}if(v.paused&&['ArrowRight','ArrowLeft'].includes(e.key)){e.preventDefault();v.currentTime+=e.key==='ArrowRight'?1/30:-1/30}}
+</script></html>

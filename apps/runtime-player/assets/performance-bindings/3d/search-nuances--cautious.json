@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "id": "search-nuances--cautious",
+  "targets": {
+    "game": "06-cautious"
+  }
+}

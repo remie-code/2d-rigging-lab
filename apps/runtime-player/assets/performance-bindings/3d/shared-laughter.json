@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "id": "shared-laughter",
+  "targets": {
+    "partner": "shared-laughter-partner-v1",
+    "game": "shared-laughter-viewers-v2",
+    "viewers": "shared-laughter-viewers-v2"
+  }
+}

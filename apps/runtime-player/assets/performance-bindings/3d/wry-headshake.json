@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "wry-headshake",
+  "targets": {
+    "game": "wry-headshake-v1",
+    "viewers": "wry-headshake-v1"
+  }
+}
