@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "wry-nuances--empathize",
+  "targets": {
+    "game": "02-empathize",
+    "viewers": "02-empathize"
+  }
+}

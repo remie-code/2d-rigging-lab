@@ -24,10 +24,11 @@ async function verify(venue, width, height) {
     streamPrep: { ocrEnabled: false, directAudio: { stream: true, discord: false }, windowAudio: { stream: false, discord: false } },
     directAudioSupported: true, visionTarget: { title: long }, visionHistory: { frameCount: 4, intervalMs: 500 },
     visualIntuition: { stream: true, discord: true }, visualIntuitionRevision: 1,
+    screenGaze: { stream: true, discord: true }, screenGazeRevision: 1,
     transcripts: [{ speaker: "you", text: "あの攻撃さ", appendedAtMs: Date.now() }]
   };
   const page = await browser.newPage({ viewport: { width, height }, serviceWorkers: "block" });
-  const errors = [], posts = [];
+  const errors = [], posts = [], gazePosts = [];
   let failure = false, hold = null;
   page.setDefaultTimeout(5000);
   page.on("pageerror", e => { errors.push(e.message); console.error(e); });
@@ -52,12 +53,15 @@ async function verify(venue, width, height) {
           windows: [{ title: long }], visionTarget: state.visionTarget, devices: [], guildName: "検証用", channels: []
         } });
       }
-      if (path === "/api/visual-intuition" && request.method() === "POST") {
+      if (["/api/visual-intuition", "/api/screen-gaze"].includes(path) && request.method() === "POST") {
         const body = request.postDataJSON();
-        posts.push(body);
+        const gaze = path === "/api/screen-gaze";
+        (gaze ? gazePosts : posts).push(body);
         if (failure) return route.fulfill({ status: 500, json: { error: "PRIVATE" } });
-        state.visualIntuition = { ...state.visualIntuition, [body.venue]: body.enabled };
-        const json = { visualIntuition: state.visualIntuition, visualIntuitionRevision: ++state.visualIntuitionRevision };
+        const key = gaze ? "screenGaze" : "visualIntuition";
+        const revision = key + "Revision";
+        state[key] = { ...state[key], [body.venue]: body.enabled };
+        const json = { [key]: state[key], [revision]: ++state[revision] };
         if (hold) await hold.promise;
         return route.fulfill({ json });
       }
@@ -70,6 +74,7 @@ async function verify(venue, width, height) {
     window.events.dispatchEvent(new MessageEvent(name, { data: JSON.stringify(payload) })), [name, data]);
   const tab = name => find("#cockpit-settings-tab-" + name).click();
   const toggle = name => find("#" + name + "-visual-intuition-enabled");
+  const gazeToggle = name => find("#" + name + "-screen-gaze-enabled");
   const shot = suffix => page.screenshot({ path: join(output, venue + "-" + width + "-" + suffix + ".png") });
   const bounds = () => find("[role=dialog], .cockpit-settings-head, [role=tab]").evaluateAll(nodes =>
     nodes.map(node => node.getBoundingClientRect().toJSON()));
@@ -97,6 +102,7 @@ async function verify(venue, width, height) {
   await current.click();
   await expect(current).not.toBeChecked();
   await expect(current).toBeEnabled();
+  await expect(gazeToggle(venue)).toBeChecked();
   await stable();
   assert.deepEqual(await current.boundingBox(), position);
   await expect(find("#stream-ocr-enabled")).not.toBeChecked();
@@ -156,6 +162,76 @@ async function verify(venue, width, height) {
   await outages.last().click();
   await expect(find(".feed-detail")).toContainText("画面の観測に失敗");
   await stable();
+
+  // A venue can keep looking at the selected window with thinking disabled.
+  const reload = async () => {
+    await page.reload();
+    await find("#cockpit-settings-trigger").click();
+    if (discord) await tab("discord");
+    await page.evaluate(() => document.fonts.ready);
+  };
+  state.visualIntuition[venue] = false;
+  state.visualIntuitionRevision++;
+  await reload();
+  const gaze = gazeToggle(venue);
+  await expect(current).not.toBeChecked();
+  await expect(gaze).toHaveAccessibleName("画面の変化に目を向ける");
+  await expect(gaze).toHaveAccessibleDescription(/「画面の直感」が OFF でも、選んだ窓を観測/);
+  await expect(gaze).toBeChecked();
+  await gaze.evaluate(input => input.scrollIntoView({ block: "center" }));
+  const group = find("[role=tabpanel]:visible .screen-options");
+  if (width >= 960) {
+    assert.equal((await gaze.boundingBox()).y, (await current.boundingBox()).y);
+    await expect(group.locator(".screen-options-hint")).toBeVisible();
+    await expect(group.locator(".screen-options-hint")).toContainText("視線が ON なら選んだ窓を観測");
+    assert.equal((await group.boundingBox()).height, (await group.locator(".drawer-row").first().boundingBox()).height);
+  } else {
+    await expect(group.locator(".drawer-row .drawer-hint").first()).toBeVisible();
+    await expect(group.locator(".drawer-row .drawer-hint").last()).toBeVisible();
+  }
+  await stable();
+  await shot("gaze");
+  await current.focus();
+  await page.keyboard.press("Tab");
+  await expect(gaze).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(gaze).not.toBeChecked();
+  await expect(gaze).toBeEnabled();
+  await expect(current).not.toBeChecked();
+  await tab(discord ? "prepare" : "discord");
+  await expect(gazeToggle(discord ? "stream" : "discord")).toBeChecked();
+  await reload();
+  await expect(gaze).toBeEnabled();
+  await expect(gaze).not.toBeChecked();
+  await gaze.scrollIntoViewIfNeeded();
+  const gazePosition = await gaze.boundingBox();
+  failure = true;
+  await gaze.click();
+  await expect(find(".settings-notice")).toContainText("画面への視線の保存に失敗");
+  await expect(find(".settings-notice")).not.toContainText("PRIVATE");
+  await expect(gaze).not.toBeChecked();
+  assert.deepEqual(await gaze.boundingBox(), gazePosition);
+  await stable();
+  await shot("gaze-failure");
+  failure = false;
+  hold = Promise.withResolvers();
+  await gaze.click();
+  await expect(gaze).toBeDisabled();
+  await expect.poll(() => gazePosts.length).toBe(3);
+  state.screenGaze = { ...state.screenGaze, [venue]: false };
+  state.screenGazeRevision++;
+  state.visualIntuition[venue] = true;
+  state.visualIntuitionRevision++;
+  await send("state", state);
+  await expect(current).toBeChecked();
+  hold.resolve();
+  hold = null;
+  await expect(gaze).toBeEnabled();
+  await expect(gaze).not.toBeChecked();
+  await find('label[for="' + venue + '-screen-gaze-enabled"]').click();
+  await expect(gaze).toBeChecked();
+  assert.deepEqual(gazePosts, [false, true, true, true].map(enabled => ({ venue, enabled })));
+  await stable();
   assert.deepEqual(errors, []);
   await page.close();
   console.log(venue, width, height, "passed");
@@ -163,7 +239,7 @@ async function verify(venue, width, height) {
 
 try {
   for (const venue of ["stream", "discord"]) {
-    for (const [width, height] of [[1280, 800], [360, 640], [320, 480]]) await verify(venue, width, height);
+    for (const [width, height] of [[1280, 800], [960, 720], [360, 640], [320, 480]]) await verify(venue, width, height);
   }
 } finally {
   await browser.close();

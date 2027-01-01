@@ -7,7 +7,9 @@ import type { RuntimePlayerMappingSlot } from "../../../preload/model-mapping-br
 import { validateControlChannelIntentSpeechStream } from "../../controllers/autonomous/control-channel/channel-intent-validation";
 import { semanticSlotNormalizedRange } from "../../controllers/autonomous/control-channel/semantic-slot-normalized-range";
 import {
+  acceptsBodyRevision,
   createControlChannelAcceptedResponse,
+  createControlChannelCapabilities,
   createControlChannelRejectedResponse,
   createControlChannelServerHello,
   parseControlChannelRequestEnvelope
@@ -22,6 +24,8 @@ import {
   runtimePlayerControlChannelSupportedKinds
 } from "./channel-protocol-contract";
 import envelopeSchema from "./channel-envelope-schema.json";
+import motionSchema from "./channel-intent-motion-payload-schema.json";
+import gazeSchema from "./channel-intent-gaze-payload-schema.json";
 import intentSetPayloadSchema from "./channel-intent-set-payload-schema.json";
 import intentEnvelopePayloadSchema from "./channel-intent-envelope-payload-schema.json";
 import intentSpeechPayloadSchema from "./channel-intent-speech-payload-schema.json";
@@ -119,7 +123,7 @@ describe("Control Channel contract JSON ↔ TS sync", () => {
     });
   });
 
-  it("emits a server.hello that matches the schema and examples (announces all supported kinds)", () => {
+  it("emits a legacy server.hello that matches the schema and examples", () => {
     const hello = createControlChannelServerHello(undefined, true);
 
     expect(hello).toStrictEqual({
@@ -138,6 +142,46 @@ describe("Control Channel contract JSON ↔ TS sync", () => {
       }
     });
     expect(exchangeExamples.happyPath.messages[0]?.message).toStrictEqual(hello);
+  });
+
+  it("publishes complete versioned catalogs, including an empty exchange interval", () => {
+    const first = { performances: { ask: "Ask" }, attentionTargets: { partner: "Partner" },
+      pairs: [{ performanceId: "ask", attentionTargetId: "partner", clipId: "ask" }] };
+    const next = { performances: { wave: "Wave" }, attentionTargets: { viewers: "Viewers" },
+      pairs: [{ performanceId: "wave", attentionTargetId: "viewers", clipId: "wave-3d" }] };
+    expect(exchangeExamples.bodyChange.messages.map(({ message }) => message)).toStrictEqual([
+      createControlChannelServerHello(first, true, 0, true),
+      createControlChannelCapabilities({ performances: {}, attentionTargets: {}, pairs: [] }, 1, true),
+      createControlChannelCapabilities(next, 2, true, true)
+    ]);
+    const { serverCapabilities, serverHello } = envelopeSchema.$defs;
+    expect(serverCapabilities.properties.payload.required).toEqual(["protocol", "supportedKinds", "bodyRevision", "speechMotions"]);
+    expect(motionSchema.properties.bodyRevision).toMatchObject(serverHello.properties.payload.properties.bodyRevision);
+    for (const revision of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() => createControlChannelCapabilities(next, revision)).toThrow();
+    }
+    expect(() => createControlChannelServerHello(undefined, false, 0)).toThrow();
+    expect(acceptsBodyRevision(undefined, 0, 0)).toBe(true);
+    expect(acceptsBodyRevision(undefined, 1, 0)).toBe(false);
+    expect(acceptsBodyRevision(0, 1, 0)).toBe(false);
+    expect(acceptsBodyRevision("1", 1, 0)).toBe(false);
+    expect(acceptsBodyRevision(1, 1, 0)).toBe(true);
+    expect(acceptsBodyRevision(undefined, 2, 2)).toBe(true);
+  });
+
+  it("advertises gaze only with a versioned body, neutral context and available handler", () => {
+    expect(createControlChannelServerHello(undefined, true).payload.supportedKinds).not.toContain("intent.gaze");
+    const empty = { performances: {}, attentionTargets: {}, pairs: [] };
+    expect(createControlChannelServerHello(empty, true, 0, true).payload.supportedKinds).toContain("intent.gaze");
+    expect(createControlChannelServerHello(empty, false, 0, true).payload.supportedKinds).not.toContain("intent.gaze");
+    expect(gazeSchema.required).toEqual(["op", "bodyRevision", "generation", "seq"]);
+    expect(gazeSchema.then.required).toEqual(["x", "y", "strength", "ttlMs"]);
+    expect(gazeSchema.else.maxProperties).toBe(gazeSchema.required.length);
+    expect(gazeSchema.properties.bodyRevision).toEqual(envelopeSchema.$defs.serverHello.properties.payload.properties.bodyRevision);
+    expect(gazeSchema.properties.ttlMs).toEqual({ type: "integer", minimum: 1, maximum: 1000 });
+    for (const field of ["x", "y", "strength"] as const) {
+      expect(gazeSchema.properties[field]).toEqual({ type: "number", minimum: 0, maximum: 1 });
+    }
   });
 
   it("advertises optional archive entries and clip IDs without changing protocol version", () => {

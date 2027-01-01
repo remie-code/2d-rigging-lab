@@ -84,6 +84,7 @@ function createFixture() {
     },
     inputSubsystem: {
       ...profile(),
+      threeDInput: { source: "autonomous", bindBeforeOutput: true } as const,
       clearLiveParameterFrame: vi.fn(),
       publishMappingStatus: vi.fn(),
       publishLatestParameterFrame: vi.fn()
@@ -449,12 +450,14 @@ describe("Stage model exchange", () => {
     f.physiologyBridge.flushPendingProfileSave.mockRejectedValueOnce(new Error("profile"));
     expect(await remove()).toMatchObject({ result: "error" });
     expect(f.stageOutput.clearRuntimeExport).not.toHaveBeenCalled();
+    expect(f.setChannelModel).not.toHaveBeenCalled();
     expect(lease.release).not.toHaveBeenCalled();
     f.selection.flush.mockImplementationOnce(async () => {
       expect(f.inputSubsystem.setProfileWritesBlocked).toHaveBeenLastCalledWith(true);
     });
     expect(await remove()).toMatchObject({ result: "saved" });
     expect(lease.release).toHaveBeenCalledOnce();
+    expect(f.setChannelModel).toHaveBeenCalledExactlyOnceWith(null, "stop");
     for (const profile of [f.inputSubsystem, f.dynamicsTuningBridge, f.physiologyBridge]) {
       expect(profile.setProfileWritesBlocked.mock.calls).toEqual([[true], [false], [true], [false]]);
     }
@@ -552,7 +555,7 @@ describe("Stage model exchange", () => {
     expect(f.physiologyBridge.flushPendingProfileSave).toHaveBeenCalledOnce();
     expect(f.send).not.toHaveBeenCalled();
     expect(f.load).not.toHaveBeenCalled();
-    expect(f.setChannelModel).toHaveBeenLastCalledWith(null);
+    expect(f.setChannelModel).toHaveBeenLastCalledWith(null, "stop");
   });
 
   it("drains an in-flight selection write before shutdown finishes", async () => {

@@ -78,6 +78,13 @@ namespace RiggingLab.Stage3D.Motion
             key.type = LightType.Directional;
             key.transform.rotation = Quaternion.Euler(30, 145, 0);
             key.shadows = LightShadows.None;
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-stageBindingProbe") >= 0)
+            {
+                foreach (var step in BindingProbe.Run(root, avatar, motion)) yield return step;
+                using var marker = Output(root, "completed");
+                marker.WriteLine(avatar.Model.sha256);
+                yield break;
+            }
             if (avatar.Model.motion.version == 2)
             {
                 foreach (var step in SwingReplay.Run(root, avatar, motion)) yield return step;

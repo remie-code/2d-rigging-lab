@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "wry-nuances--soft-limit",
+  "targets": {
+    "game": "06-soft-limit",
+    "viewers": "06-soft-limit"
+  }
+}

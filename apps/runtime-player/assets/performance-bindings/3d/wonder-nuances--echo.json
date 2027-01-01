@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "id": "wonder-nuances--echo",
+  "targets": {
+    "game": "wonder-echo-v1"
+  }
+}

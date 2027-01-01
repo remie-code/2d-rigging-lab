@@ -16,6 +16,7 @@ namespace RiggingLab.Stage3D.Runtime
         readonly StageTransport transport;
         readonly StageWindow preview = new StageWindow();
         readonly StageSender sender = new StageSender();
+        readonly StageAutonomous autonomous = new StageAutonomous();
         StageRenderer stage;
         StageAvatar avatar;
         StageMotion motion;
@@ -61,13 +62,17 @@ namespace RiggingLab.Stage3D.Runtime
                 if (stopping || stage == null) return;
 
                 // Explicit rendering after the pose update also runs without a visible window.
-                var input = transport.ReadInput();
+                var input = autonomous.Active ? default : transport.ReadInput();
+                JObject gesture = null;
 #if STAGE_ISOLATED
                 if (!evidence.Freeze)
 #endif
-                    // StageMotion handles long gaps and limits dynamics integration internally.
-                    motion.Tick(input, transport.ReadHands(), dt);
+                {
+                    if (autonomous.Active) gesture = autonomous.Tick(transport.Autonomous, transport.NowMs, dt);
+                    else motion.Tick(input, transport.ReadHands(), dt);
+                }
                 stage.Render();
+                if (gesture != null) transport.Send(gesture);
 #if STAGE_ISOLATED
                 evidence.Frame(sender.State == StageSenderState.Active, Frame.pixelWidth, Frame.pixelHeight, preview.Visible);
                 evidence.Sample(input, transport.NowMs);
@@ -76,7 +81,7 @@ namespace RiggingLab.Stage3D.Runtime
                 if (sender.State == StageSenderState.Active || sender.State == StageSenderState.Starting)
                 {
                     stage.CopyForSender();
-                    sender.Send(input.Sample?.SampleSeq ?? 0);
+                    sender.Send(autonomous.Active ? autonomous.FrameSequence : input.Sample?.SampleSeq ?? 0);
                 }
                 if (viewDirty && !viewPending)
                 {
@@ -105,6 +110,14 @@ namespace RiggingLab.Stage3D.Runtime
             }
             switch (type)
             {
+                case "autonomousActivate":
+                    bool final = (bool)request["final"];
+                    var activated = Reply("autonomousActivated", seq);
+                    activated["final"] = final;
+                    activated["capabilities"] = autonomous.Activate((JObject)request["approval"], final,
+                        avatar.Model, avatar.Bindings, avatar.Actor.transform, motion);
+                    transport.Send(activated);
+                    break;
                 // A live reader alone is no proof that rendering is making progress.
                 case "ping":
                     transport.Send(Reply("pong", seq));
@@ -213,6 +226,8 @@ namespace RiggingLab.Stage3D.Runtime
             state["sha256"] = avatar.Model.sha256;
             state["supportsMotionMirror"] = true;
             state["supportsHandTracking"] = true;
+            state["supportsAutonomousV1"] = true;
+            state["supportsGazeEpoch"] = true;
             state["pixelWidth"] = Output.width;
             state["pixelHeight"] = Output.height;
             state["enabled"] = false;
@@ -341,6 +356,9 @@ namespace RiggingLab.Stage3D.Runtime
                 return;
             }
             if (terminalError != null) { ExitFailed(); return; }
+#if STAGE_ISOLATED
+            if (stopSeq > 0) autonomous.CompleteTrace();
+#endif
             if (stopSeq > 0) transport.Send(Reply("stopped", stopSeq));
             Exited = true;
         }
@@ -360,6 +378,7 @@ namespace RiggingLab.Stage3D.Runtime
             // On a failed shutdown leave the transfer target alive until process teardown.
             if (sender.State != StageSenderState.Stopping && sender.Error != "OUTPUT_RELEASE_FAILED")
                 Release(stage);
+            Release(autonomous);
             Release(avatar);
             Release(transport);
         }

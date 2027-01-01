@@ -12,7 +12,7 @@
  *      あるか照合（無ければ throw）。
  *   3. `{ v:1, id, kind:"intent.speech"|"intent.envelope", payload }` を送り、`replyTo` 相関で
  *      accepted/rejected を受ける（4 秒タイムアウト）。
- *   4. server.hello / replyTo を持つ応答 / それ以外＝未知イベントは黙殺（寛容規則 §3.5）。
+ *   4. server.hello 後は server.capabilities・neutral.gesture・応答を扱い、未知イベントは黙殺する。
  *   5. url の token はログ・レポートで redact する。
  *
  *  intent.envelope は個別のスロットを時間指定で動かす汎用の操作。
@@ -51,6 +51,12 @@ const REPLY_TIMEOUT_MS = 4000;
 const SPEECH_ENVELOPE_UTF8_CAP = 64 * 1024;
 
 /**
+ * @typedef {{op:"set", generation:number, seq:number, x:number, y:number, strength:number, ttlMs:number}
+ *   | {op:"clear", generation:number, seq:number}} GazeRequest
+ * @typedef {(request: GazeRequest) => Promise<"accepted"|"rejected"|"undelivered">} GazeTarget
+ */
+
+/**
  * 1 本の接続を張り、server.hello を照合し、intent.speech を送るハンドルを返す。
  * @param {string} url  `ws://127.0.0.1:<port>/channel?token=<token>`。
  * @param {object} [options]
@@ -66,7 +72,7 @@ const SPEECH_ENVELOPE_UTF8_CAP = 64 * 1024;
  * @returns {Promise<{
  *   sendNeutral: (request: import("./neutral-channel.mjs").NeutralRequest) => Promise<import("./neutral-channel.mjs").NeutralOutcome>;
  *   onNeutralGesture: (listener: (event: import("./neutral-channel.mjs").NeutralGesture) => void) => () => void;
- *   sendMotion: (intent: unknown) => Promise<{ result: string; error: unknown; rttMs: number }>;
+ *   sendMotion: (intent: { op: string; bodyRevision?: number; [key: string]: unknown }) => Promise<{ result: string; error: unknown; rttMs: number }>;
  *   sendSpeech: (timeline: unknown) => Promise<{ result: string; error: unknown; rttMs: number; requestId: string; serializedUtf8Bytes: number }>;
  *   sendEnvelope: (intent: { slotId: string; peak: number; attackMs: number; sustainMs: number; decayMs: number }) => Promise<{ result: string; error: unknown; rttMs: number }>;
  *   sendSet: (intent: { slotId: string; value: number; ttlMs?: number }) => Promise<{ result: string; error: unknown; rttMs: number }>;
@@ -76,6 +82,8 @@ const SPEECH_ENVELOPE_UTF8_CAP = 64 * 1024;
  *   close: () => Promise<void>;
  *   consumeUnknownEventCount: () => number;
  *   supportedKinds: string[];
+ *   readonly bodyRevision: number | undefined;
+ *   gazeTarget: () => GazeTarget | null;
  *   speechMotions: ReturnType<typeof readSpeechMotionCatalog>;
  * }>}
  */
@@ -103,7 +111,16 @@ export async function connectChannel(url, options = {}) {
   const connectionStartedAt = performance.now();
   trace("channel.connect.started");
   const pending = new Map(); // id -> { resolve, reject, t0 }
-  let helloPayload = null;
+  /** @type {Set<string> | undefined} */
+  let helloKinds;
+  /** @type {number | undefined} */
+  let bodyRevision;
+  /** @type {ReturnType<typeof readSpeechMotionCatalog>} */
+  let speechMotions = null;
+  const kindsOf = payload => new Set(Array.isArray(payload?.supportedKinds) ? payload.supportedKinds : []);
+  let supported = new Set();
+  /** @type {GazeTarget | null} */
+  let gaze = null;
   let helloResolve;
   let helloReject;
   const helloPromise = new Promise((resolve, reject) => {
@@ -124,8 +141,28 @@ export async function connectChannel(url, options = {}) {
     }
 
     if (message && message.kind === "server.hello") {
-      helloPayload = message.payload ?? null;
+      if (helloKinds) return;
+      helloKinds = supported = kindsOf(message.payload);
+      const revision = message.payload?.bodyRevision;
+      if (revision === undefined) {
+        speechMotions = readSpeechMotionCatalog(message.payload?.speechMotions);
+      } else if (Number.isSafeInteger(revision) && revision >= 0) {
+        bodyRevision = revision;
+        if (supported.has("intent.motion")) speechMotions = readSpeechMotionCatalog(message.payload.speechMotions);
+      }
       helloResolve();
+      return;
+    }
+
+    if (message?.kind === "server.capabilities") {
+      const next = message.payload;
+      if (bodyRevision === undefined || message.v !== 1 || next?.protocol !== 1 ||
+          !Number.isSafeInteger(next.bodyRevision) || next.bodyRevision <= bodyRevision) return;
+      // Once the body changes, even an unreadable replacement must revoke the old catalog.
+      bodyRevision = next.bodyRevision;
+      gaze = null;
+      supported = kindsOf(next);
+      speechMotions = supported.has("intent.motion") ? readSpeechMotionCatalog(next.speechMotions) : null;
       return;
     }
 
@@ -192,13 +229,11 @@ export async function connectChannel(url, options = {}) {
 
   // A failed open can also reject hello before we start awaiting it.
   void helloPromise.catch(() => {});
-  let supported;
   try {
     await withTimeout(waitForOpen(socket), helloTimeoutMs, "socket open", "channel_open_timeout", "control_channel.open_timeout");
     trace("channel.opened");
     await withTimeout(helloPromise, helloTimeoutMs, "server.hello", "server_hello_timeout", "control_channel.hello_timeout");
-    supported = new Set(helloPayload?.supportedKinds ?? []);
-    const missing = requiredKinds.filter((kind) => !supported.has(kind));
+    const missing = requiredKinds.filter((kind) => !helloKinds?.has(kind));
     if (missing.length > 0) {
       throw new Error(
         `server.hello is missing required supportedKinds: ${missing.join(", ")}`
@@ -275,7 +310,25 @@ export async function connectChannel(url, options = {}) {
   };
 
   return {
-    speechMotions: readSpeechMotionCatalog(helloPayload?.speechMotions),
+    get bodyRevision() { return bodyRevision; },
+    get speechMotions() { return speechMotions; },
+    gazeTarget() {
+      if (socket.readyState !== 1 || bodyRevision === undefined || !supported.has("intent.gaze")) return null;
+      // A capture can finish after a body change. Never relabel it for the new body.
+      const revision = bodyRevision;
+      return gaze ??= async request => {
+        if (socket.readyState !== 1 || revision !== bodyRevision) return "undelivered";
+        try {
+          const payload = { ...request, bodyRevision: revision };
+          const reply = await sendRequest("intent.gaze", payload, "gaze reply");
+          if (revision !== bodyRevision || socket.readyState !== 1) return "undelivered";
+          return reply.result === "accepted" ? "accepted" : "rejected";
+        } catch {
+          // A missed reflex must neither retry nor retire the shared speech connection.
+          return "undelivered";
+        }
+      };
+    },
     onNeutralGesture: neutral.onNeutralGesture,
     sendNeutral(request) {
       return neutral.deliver(socket.readyState === 1, supported.has("intent.neutral"),
@@ -289,7 +342,10 @@ export async function connectChannel(url, options = {}) {
         throw diagnosticError("Control Channel socket is closed before the motion request.",
           "channel_closed", "control_channel.preflight");
       }
-      return sendRequest("intent.motion", intent, "speech motion reply");
+      if (intent.bodyRevision !== undefined && intent.bodyRevision !== bodyRevision) {
+        throw diagnosticError("Speech motion body changed.", "channel_motion_retired", "control_channel.preflight");
+      }
+      return sendRequest("intent.motion", bodyRevision === undefined ? intent : { ...intent, bodyRevision }, "speech motion reply");
     },
     /**
      * intent.speech を 1 本送り、replyTo 相関で accepted/rejected を受ける。
@@ -376,7 +432,7 @@ export async function connectChannel(url, options = {}) {
       unknownEventCount = 0;
       return count;
     },
-    supportedKinds: [...supported],
+    get supportedKinds() { return [...supported]; },
     async close() {
       if (
         socket.readyState === WebSocketImpl.CLOSED ||

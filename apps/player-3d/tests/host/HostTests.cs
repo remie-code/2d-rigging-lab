@@ -7,11 +7,12 @@ using RiggingLab.Stage3D.Output;
 using RiggingLab.Stage3D.Runtime;
 using RiggingLab.Stage3D.Transport;
 
-static class HostTests
+static partial class HostTests
 {
     static StageTransport Wire => StageTransport.Current;
     static StageSender Sender => StageSender.Current;
-    static void Check(bool ok) { if (!ok) throw new Exception("Host assertion failed"); }
+    static void Check(bool ok, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
+    { if (!ok) throw new Exception("Host assertion failed at line " + line); }
 
     static JObject Reply(string type, int? seq)
     {
@@ -41,13 +42,260 @@ static class HostTests
             var ready = Reply("ready", 1);
             Check(!(bool)ready["enabled"] && Sender.State == StageSenderState.Off);
             Check((bool)ready["supportsHandTracking"] && (bool)ready["supportsMotionMirror"]);
+            Check((bool)ready["supportsAutonomousV1"]);
+            Check((bool)ready["supportsGazeEpoch"]);
         }
+    }
+
+    static void Expressions()
+    {
+        void Near(float a, float b) => Check(Math.Abs(a - b) < 1e-5f);
+        var both = ExpressionResponse.Compose(1, .6f, .2f, .25f, .4f, .5f);
+        Near(both.startled, .375f);
+        Near(both.wrySmile, .225f);
+        Near(both.mouthFlat, .1875f);
+        var blink = ExpressionResponse.Compose(.7f, .1f, 1, 0, 0, 0);
+        Near(blink.startled + blink.wrySmile, 0);
+        Near(blink.mouthFlat, .7f);
+        var laugh = ExpressionResponse.Compose(1, 0, 0, 1, 0, 1);
+        Near(laugh.startled + laugh.mouthFlat, 0);
+        var speech = ExpressionResponse.Compose(.3f, .5f, 0, 0, 1.00001f, 0);
+        Near(speech.startled, .3f);
+        Near(speech.wrySmile, .5f);
+        Near(speech.mouthFlat, 0);
+    }
+
+    static void Autonomous()
+    {
+        var idle = new AutonomousIdle(new Random(42));
+        int peaks = 0;
+        float yaw = 0;
+        for (int t = 0; t < 15000; t += 10)
+        {
+            idle.Advance(t);
+            Check(idle.Blink >= 0 && idle.Blink <= 1 && Math.Abs(idle.Yaw) <= 1.6f && Math.Abs(idle.Pitch) <= .8f);
+            if (idle.Blink == 1) peaks++;
+            yaw = Math.Max(yaw, Math.Abs(idle.Yaw));
+        }
+        Check(peaks >= 4 && yaw > .1f);
+        using (var host = new StageHost(Array.Empty<string>()))
+        {
+            Configure(host);
+            Command(host, "autonomousActivate", 2, new {
+                approval = new { root = "assets", speech = new[] { "talk" }, neutral = Array.Empty<string>() }, final = false
+            });
+            Check(!(bool)Reply("autonomousActivated", 2)["final"]);
+            Command(host, "autonomousActivate", 3, new {
+                approval = new { root = "assets", speech = Array.Empty<string>(), neutral = new[] { "hold", "wave" } }, final = true
+            });
+            Check((bool)Reply("autonomousActivated", 3)["final"]);
+            void Frame(int seq) => Wire.Autonomous.AcceptFrame(JObject.FromObject(new {
+                frameSeq = seq, mouth = new { a = .7f, i = 0, u = 0, e = 0, o = 0, open = .7f },
+                neutral = new { owner = 1, generation = 0, selectionSeq = 1, poseId = "hold", gestureId = "wave" }
+            }), Wire.NowMs);
+            void Event(string op, int sectionIndex) => Wire.Autonomous.AcceptEvent(JObject.FromObject(new {
+                owner = 1, generation = 0, sectionIndex, op, clipId = "talk"
+            }), Wire.NowMs);
+            Event("begin", 0);
+            Event("play", 0);
+            Event("cancel", 0);
+            Frame(1);
+            host.Update(.016f);
+            Check(AutonomousDriver.Speech == null && AutonomousDriver.A == .7f && AutonomousDriver.Pose == "hold");
+            Check((string)Reply("autonomousGestureStarted", null)["gestureId"] == "wave");
+            Event("begin", 1);
+            Event("play", 1);
+            Event("end", 1);
+            Wire.NowMs = 200;
+            Frame(2);
+            host.Update(.016f);
+            Check(Wire.Replies.Count == 0 && AutonomousDriver.Gesture == null && AutonomousDriver.Speech == "talk");
+            Check(AutonomousDriver.PlaySeq == 2 && AutonomousDriver.ClipMs == 200 + 75);
+            Wire.NowMs = 320;
+            host.Update(.016f);
+            Check(AutonomousDriver.Gesture == null && AutonomousDriver.Speech == null && AutonomousDriver.Pose == "hold");
+            Wire.NowMs = 500;
+            host.Update(.016f);
+            Check(AutonomousDriver.A == 0 && AutonomousDriver.Pose == null);
+            Frame(3);
+            host.Update(.016f);
+            Check(AutonomousDriver.Gesture == null && AutonomousDriver.Pose == "hold" && Wire.Replies.Count == 0);
+            // Initial entry after settling starts at zero. Replaying the same ID is a new edge.
+            Wire.NowMs = 760;
+            host.Update(.016f);
+            Wire.NowMs = 2000;
+            Event("begin", 2);
+            Event("play", 2);
+            host.Update(.016f);
+            Check(AutonomousDriver.PlaySeq == 3 && AutonomousDriver.ClipMs == 0);
+            Wire.NowMs = 2040;
+            Event("begin", 3);
+            Event("play", 3);
+            host.Update(.016f);
+            Check(AutonomousDriver.PlaySeq == 4 && AutonomousDriver.ClipMs == 75);
+            Wire.NowMs = 2080;
+            Event("play", 3);
+            host.Update(.016f);
+            Check(AutonomousDriver.PlaySeq == 4 && AutonomousDriver.ClipMs == 115);
+            Event("begin", 4);
+            host.Update(.016f);
+            Check(AutonomousDriver.PlaySeq == 0);
+            Wire.NowMs = 2100;
+            Event("play", 4);
+            host.Update(.016f);
+            Check(AutonomousDriver.PlaySeq == 5 && AutonomousDriver.ClipMs == 75);
+            Wire.NowMs = 2325;
+            host.Update(.016f);
+            Check(AutonomousDriver.PlaySeq == 0 && AutonomousDriver.Speech == null);
+            Wire.Disconnected = true;
+            host.Update(.016f);
+            host.Update(.016f);
+            Check(host.Exited && host.ExitCode != 0);
+        }
+        Check(AutonomousDriver.Disposed);
+        Console.WriteLine("PASS autonomous idle, paged activation, events, neutral lifetime, expiry and disconnect");
+    }
+
+    static void Neutral()
+    {
+        using var host = new StageHost(Array.Empty<string>());
+        Configure(host);
+        Command(host, "autonomousActivate", 2, new {
+            approval = new { root = "assets", speech = new[] { "talk" }, neutral = new[] { "hold", "wave" } }, final = true
+        });
+        Reply("autonomousActivated", 2);
+        int frameSeq = 0;
+        void Frame(int choice, int owner = 8, string gesture = "wave")
+        {
+            Wire.Autonomous.AcceptFrame(JObject.FromObject(new {
+                frameSeq = ++frameSeq, mouth = new { a = .25f, i = 0, u = 0, e = 0, o = 0, open = .25f },
+                neutral = new { owner, generation = 0, selectionSeq = choice, poseId = "hold", gestureId = gesture }
+            }), Wire.NowMs);
+        }
+        void Step(int ms, int choice, int owner = 8, string gesture = "wave")
+        {
+            Wire.NowMs = ms;
+            Frame(choice, owner, gesture);
+            host.Update(.016f);
+        }
+        void Started(int choice, int owner)
+        {
+            var started = Reply("autonomousGestureStarted", null);
+            Check((int)started["owner"] == owner && (int)started["selectionSeq"] == choice);
+            Check((string)started["gestureId"] == "wave" && Wire.Replies.Count == 0);
+        }
+        Step(0, 1);
+        Started(1, 8);
+        Step(10, 1);
+        Check(Wire.Replies.Count == 0 && AutonomousDriver.Gesture == "wave");
+        Step(20, 2, 0);
+        Started(2, 0);
+        Step(30, 1);
+        Check(Wire.Replies.Count == 0 && AutonomousDriver.Gesture == "wave");
+        Step(40, 3, 0, null);
+        Check(AutonomousDriver.Pose == "hold" && AutonomousDriver.Gesture == null);
+        void Event(string op) => Wire.Autonomous.AcceptEvent(JObject.FromObject(new {
+            owner = 9, generation = 1, sectionIndex = 0, op, clipId = "talk"
+        }), Wire.NowMs);
+        Event("begin");
+        Event("play");
+        Step(50, 4, 9);
+        Check(AutonomousDriver.Speech == "talk" && AutonomousDriver.Gesture == null &&
+            AutonomousDriver.Pose == null && AutonomousDriver.A == .25f && Wire.Replies.Count == 0);
+        Event("cancel");
+        Step(60, 4, 9);
+        Check(AutonomousDriver.Speech == null && AutonomousDriver.Gesture == null &&
+            AutonomousDriver.Pose == "hold" && Wire.Replies.Count == 0);
+        Step(70, 5, 9);
+        Started(5, 9);
+        Step(380, 5, 9);
+        Check(AutonomousDriver.Gesture == null && Wire.Replies.Count == 0);
+        Step(390, 6, 9, "absent");
+        Check(AutonomousDriver.Gesture == null && Wire.Replies.Count == 0);
+        Frame(7);
+        Frame(8, 0, null);
+        host.Update(.016f);
+        Check(AutonomousDriver.Gesture == null && Wire.Replies.Count == 0);
+        Frame(9);
+        Command(host, "stop", 3, new { });
+        host.Update(.016f);
+        Reply("stopped", 3);
+        Check(Wire.Replies.Count == 0);
+        Console.WriteLine("PASS neutral selection, standalone, same gesture, supersession, stop and speech arbitration");
+    }
+
+    static void Trace()
+    {
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".csv");
+        using (var log = new AutonomousLogBuffer(path))
+        {
+            for (int i = 0; i < 7000; ++i) log.WriteLine(i + "," + new string('x', 360));
+            log.Flush();
+            Check(!File.Exists(path) && !File.Exists(path + ".partial"));
+            log.WriteLine("last");
+            AutonomousDriver.OnCompleteTrace = () => { Check(Wire.Replies.Count == 0); log.Complete(); };
+            using var host = new StageHost(Array.Empty<string>());
+            Configure(host);
+            Command(host, "autonomousActivate", 2, new {
+                approval = new { root = "assets", speech = Array.Empty<string>(), neutral = Array.Empty<string>() }, final = true
+            });
+            Reply("autonomousActivated", 2);
+            Command(host, "stop", 3, new { });
+            host.Update(.016f);
+            Reply("stopped", 3);
+            Check(host.Exited && host.ExitCode == 0 && !File.Exists(path + ".partial"));
+            AutonomousDriver.OnCompleteTrace = null;
+        }
+        var data = File.ReadAllLines(path);
+        Check(data.Length == 7001 && data[7000] == "last");
+        for (int i = 0; i < 7000; ++i) Check(data[i] == i + "," + new string('x', 360));
+        try { using var duplicate = new AutonomousLogBuffer(path); Check(false); }
+        catch (IOException) { }
+        File.Delete(path);
+        using (var incomplete = new AutonomousLogBuffer(path)) incomplete.WriteLine("cancelled");
+        Check(!File.Exists(path));
+        bool rejected = false;
+        try
+        {
+            using var excess = new AutonomousLogBuffer(path);
+            var block = new string('a', 1024 * 1024);
+            for (int i = 0; i < 17; ++i) excess.Write(block);
+            excess.Complete();
+        }
+        catch (InvalidDataException) { rejected = true; }
+        Check(rejected && !File.Exists(path) && !File.Exists(path + ".partial"));
+        using (var interrupted = new AutonomousLogBuffer(path))
+        {
+            interrupted.WriteLine("test");
+            // Another process claimed the staging path after activation.
+            File.WriteAllText(path + ".partial", "reserved");
+            AutonomousDriver.OnCompleteTrace = interrupted.Complete;
+            using var host = new StageHost(Array.Empty<string>());
+            Configure(host);
+            Command(host, "autonomousActivate", 2, new {
+                approval = new { root = "assets", speech = Array.Empty<string>(), neutral = Array.Empty<string>() }, final = true
+            });
+            Reply("autonomousActivated", 2);
+            Command(host, "stop", 3, new { });
+            host.Update(.016f);
+            Reply("error", 3);
+            Check(host.Exited && host.ExitCode != 0 && !File.Exists(path));
+            Check(File.ReadAllText(path + ".partial") == "reserved");
+            AutonomousDriver.OnCompleteTrace = null;
+            File.Delete(path + ".partial");
+        }
+        Console.WriteLine("PASS isolated trace, 7001 rows before stopped, no partial, no overwrite, abort, overflow and save failure");
     }
 
     static void Main()
     {
+        Expressions();
         Environment.SetEnvironmentVariable("STAGE_TEST_FRAME_TIMES", null);
         Environment.SetEnvironmentVariable("STAGE_TEST_CAPTURE_DIR", null);
+        Autonomous();
+        Neutral();
+        Trace();
+        AutonomousLifecycle();
         using (var host = new StageHost(Array.Empty<string>()))
         {
             Configure(host);

@@ -6,6 +6,12 @@ using Q = System.Numerics.Quaternion;
 
 namespace UnityEngine
 {
+    public readonly struct Vector2
+    {
+        public readonly float x, y;
+        public Vector2(float x, float y) { this.x = x; this.y = y; }
+    }
+
     public readonly struct Vector3
     {
         public readonly float x, y, z;
@@ -25,6 +31,7 @@ namespace UnityEngine
     public readonly struct Quaternion
     {
         readonly Q q;
+        public Quaternion(float x, float y, float z, float w) => q = new Q(x, y, z, w);
         Quaternion(Q q) { this.q = q; }
         public static Quaternion Euler(float x, float y, float z)
         {

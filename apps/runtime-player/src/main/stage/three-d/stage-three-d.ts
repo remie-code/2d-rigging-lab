@@ -13,18 +13,33 @@ export type StageRuntimeInput = {
   readonly startRuntime?: typeof startThreeDRuntime;
 };
 
+export type ThreeDBindContext = {
+  readonly manifest: ThreeDAttachment["manifest"];
+  readonly isCurrent: () => boolean;
+  readonly fail: (error: Error) => void;
+};
+
+export type ThreeDBind = (
+  runtime: ThreeDRuntime, context: ThreeDBindContext
+) => (() => void) | Promise<() => void>;
+
 type Owner = {
   runtime: ThreeDRuntime;
   current: () => boolean;
   fail: (error: Error) => void;
+  interrupted: boolean;
   unbind?: () => void;
   revision: number;
 };
 
 export class StageRuntimeError extends Error {}
 
+/** Only a lost child or input stream is eligible for the Stage's bounded recovery. */
+export class StageConnectionError extends StageRuntimeError {}
+
 export function createStageThreeD(input: StageRuntimeInput & StageCharacterInput & {
-  readonly bind?: (runtime: ThreeDRuntime) => () => void;
+  readonly bind?: ThreeDBind;
+  readonly bindBeforeOutput?: boolean;
   readonly onPreview: (visible: boolean) => void;
   readonly onInputDelay: (delayed: boolean) => void;
   readonly onName: (name: string) => void;
@@ -60,6 +75,10 @@ export function createStageThreeD(input: StageRuntimeInput & StageCharacterInput
     if (!outputManager || !input.bind || !input.executable) {
       throw new StageRuntimeError("The 3D runtime is unavailable on this Stage.");
     }
+    if (starting || owner || detaching) {
+      throw new StageRuntimeError("The previous 3D runtime has not been released.");
+    }
+    if (!isCurrent()) return;
     const stage = input.windows.stageWindow;
     if (!stage.isDestroyed() && stage.isVisible?.()) {
       restorePreview = true;
@@ -73,9 +92,23 @@ export function createStageThreeD(input: StageRuntimeInput & StageCharacterInput
     let failure: Error | null = null;
     let visible = true;
     let attached = false;
+    let child: Owner | undefined;
+    const current = () => !startup.signal.aborted && isCurrent() && (!child || (owner === child && !child.interrupted));
+    function failed(error: Error) {
+      if (!current() || failure) return;
+      failure = error;
+      // The workflow can be waiting for profile writes. Retire the input and its timer now.
+      if (child) revoke(child);
+      if (attached) fail(error);
+    }
+    function disconnected(error: Error) {
+      failed(new StageConnectionError(error instanceof ThreeDRuntimeError || error instanceof StageRuntimeError
+        ? error.message
+        : "Lost connection to the 3D runtime. Choose Retry Selection to restart it."));
+    }
     let queuedEdit: (() => void) | undefined;
     function edit(view?: ThreeDView, revision?: number) {
-      if (!isCurrent() || failure) return;
+      if (!current() || failure) return;
       if (!attached) queuedEdit = () => edit(view, revision);
       else if (owner?.runtime === runtime) applyEdit(owner, view, revision);
     }
@@ -88,20 +121,13 @@ export function createStageThreeD(input: StageRuntimeInput & StageCharacterInput
           manifestPath: manifest.manifestPath, modelId: manifest.packageId, sha256: manifest.sha256,
           frame, senderName, view: model.transform, revision: 1, previewVisible: true
         },
-        onFailure(error) {
-          failure = error;
-          if (attached && isCurrent()) {
-            fail(error instanceof ThreeDRuntimeError || error instanceof StageRuntimeError
-              ? error
-              : new StageRuntimeError("Lost connection to the 3D runtime. Choose Retry Selection to restart it."));
-          }
-        },
+        onFailure: disconnected,
         onPreviewState(next) {
           visible = next;
-          if (attached && !failure && isCurrent()) input.onPreview(next);
+          if (attached && !failure && current()) input.onPreview(next);
         },
-        onInputTimeout: () => { if (!failure && isCurrent()) input.onInputDelay(true); },
-        onInputResumed: () => { if (!failure && isCurrent()) input.onInputDelay(false); },
+        onInputTimeout: () => { if (!failure && current()) input.onInputDelay(true); },
+        onInputResumed: () => { if (!failure && current()) input.onInputDelay(false); },
         onViewChanged: edit,
         onStaleView: () => edit()
       });
@@ -111,23 +137,54 @@ export function createStageThreeD(input: StageRuntimeInput & StageCharacterInput
     } finally {
       starting = null;
     }
-    const child: Owner = {
-      runtime, revision: 1, fail, current: () => owner === child && !failure && isCurrent()
+    child = {
+      runtime, revision: 1, fail: failed, interrupted: false, current: () => !failure && current()
     };
     owner = child;
-    if (!isCurrent()) return;
-    if (failure) throw failure;
-    await outputManager.setRuntime({ kind: "3d", runtime });
-    if (!isCurrent()) return;
-    if (failure) throw failure;
-    attachment.applyView();
-    child.unbind = input.bind(runtime);
-    input.onName(manifest.modelName);
-    attached = true;
-    const saving = attachment.remember();
-    input.onPreview(visible);
-    queuedEdit?.();
-    await saving;
+    const live = () => {
+      if (failure) throw failure;
+      return current();
+    };
+    // Autonomous activation can reject an old child. Keep its sender off until the handshake completes.
+    // Tracking keeps its existing ordering, including the saved view before binding the live inputs.
+    try {
+      if (!live()) return;
+      if (!input.bindBeforeOutput) {
+        await outputManager.setRuntime({ kind: "3d", runtime });
+        if (!live()) return;
+      }
+      attachment.applyView();
+      if (!live()) return;
+      const result = input.bind(runtime, { manifest, isCurrent: child.current, fail: disconnected });
+      child.unbind = typeof result === "function" ? result : await result;
+      if (!live()) return;
+      if (input.bindBeforeOutput) {
+        await outputManager.setRuntime({ kind: "3d", runtime });
+        if (!live()) return;
+      }
+      input.onName(manifest.modelName);
+      await attachment.remember();
+      if (!live()) return;
+      attached = true;
+      input.onPreview(visible);
+      queuedEdit?.();
+    } catch (error) {
+      // Closing an interrupted activation can also reject bind. Preserve the original runtime failure.
+      throw failure ?? error;
+    } finally {
+      if (!attached) revoke(child);
+    }
+  }
+
+  function revoke(child: Owner) {
+    if (!child.interrupted) {
+      child.interrupted = true;
+      child.runtime.autonomous?.close?.();
+    }
+    // A pending bind may have returned its disposer after an earlier interrupt.
+    const unbind = child.unbind;
+    delete child.unbind;
+    unbind?.();
   }
 
   // Invalidate an in-flight sender start synchronously, before the exchange
@@ -135,10 +192,7 @@ export function createStageThreeD(input: StageRuntimeInput & StageCharacterInput
   // until the same exchange can finish teardown under the exclusive lock.
   function interrupt() {
     starting?.abort();
-    if (owner?.unbind) {
-      owner.unbind();
-      delete owner.unbind;
-    }
+    if (owner) revoke(owner);
     detaching = outputManager?.setRuntime(null).then(() => null, error => ({ error }));
   }
 
@@ -173,6 +227,8 @@ export function createStageThreeD(input: StageRuntimeInput & StageCharacterInput
       if (!child?.current()) return starting || owner ? Promise.resolve() : null;
       return child.runtime.setPreview(true).then(() => {
         if (child.current()) input.onPreview(true);
+      }, error => {
+        if (child.current()) throw error;
       });
     },
     restoreTwoDPreview() {

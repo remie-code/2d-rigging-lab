@@ -18,10 +18,13 @@ export class HandTransport implements ThreeDHandChannel {
   private onTimeout: (() => void) | undefined;
   private pending: { replyTo: number; timer: NodeJS.Timeout } | undefined;
 
-  constructor(private readonly child: Pick<RuntimeChild, "send">, private readonly timeoutMs: number) {}
+  constructor(
+    private readonly child: Pick<RuntimeChild, "send">, private readonly timeoutMs: number,
+    private readonly claim: () => boolean = () => true
+  ) {}
 
   begin(generation: number, motionMirror: boolean, onTimeout: () => void): boolean {
-    if (this.closed || !this.delivery.begin(generation, motionMirror)) return false;
+    if (this.closed || !this.claim() || !this.delivery.begin(generation, motionMirror)) return false;
     this.generation = generation;
     this.onTimeout = onTimeout;
     return true;

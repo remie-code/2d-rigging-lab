@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -320,10 +320,274 @@ it("does not report successful delivery when the socket closes during hand submi
 
 it("keeps face-only renderers usable without hand support", async () => {
   const runtime = await launch("input");
+  expect(runtime.autonomous).toBeUndefined();
   expect(runtime.hand).toBeUndefined();
   runtime.sendInput(sample(2));
   await runtime.ping();
   expect(await inputs()).toMatchObject([sample(2)]);
+});
+
+const sentence = { owner: 2, generation: 3, sectionIndex: 0 };
+const gesture = { owner: 2, generation: 4, selectionSeq: 10, gestureId: "nod" };
+function autonomousFrame(frameSeq: number) {
+  return {
+    frameSeq, mouth: { a: .2, i: 0, u: .3, e: 0, o: .1, open: .6 },
+    neutral: frameSeq === 1 ? { ...gesture, poseId: null } : null, gaze: null
+  };
+}
+function approval(count = 0) {
+  const speech = Array.from({ length: count }, (_, index) => ({ id: "clip-" + index, sha256: "b".repeat(64) }));
+  return { root: path.join(root, "stage3d-motions"), speech, neutral: [{ id: "nod", sha256: "c".repeat(64) }] };
+}
+
+it("exposes autonomous only for explicit boolean support", async () => {
+  expect((await launch("old-auto")).autonomous).toBeUndefined();
+});
+
+it("bounds Unity's per-page work across speech and neutral even when all 74 references fit one line", async () => {
+  const runtime = await launch("autonomous");
+  const assets = approval(52);
+  assets.neutral = Array.from({ length: 22 }, (_, i) => ({ id: "idle-" + i, sha256: "c".repeat(64) }));
+  expect(Buffer.byteLength(JSON.stringify(assets))).toBeLessThan(64 * 1024 - 256);
+  const caps = await runtime.autonomous!.activate(assets);
+  const pages = (await events()).filter(event => event.type === "autonomousActivate");
+  expect(pages.map(({ approval, final }) => [approval.speech.length, approval.neutral.length, final])).toEqual([
+    [16, 0, false], [16, 0, false], [16, 0, false], [4, 12, false], [0, 10, true]
+  ]);
+  expect(caps.speechIds).toEqual(assets.speech.map(item => item.id));
+  expect(caps.neutralIds).toEqual(assets.neutral.map(item => item.id));
+});
+
+it("activates only after all approved pages, hashing the matching profile bytes on every page", async () => {
+  const runtime = await launch("autonomous");
+  const assets = approval(1400);
+  const directory = path.join(assets.root, "profiles");
+  await mkdir(directory, { recursive: true });
+  const text = JSON.stringify({ version: 1, modelId: configure.modelId, sha256: configure.sha256, heightM: 1.6 }) + "\n";
+  await writeFile(path.join(directory, configure.sha256 + ".json"), text);
+  const channel = runtime.autonomous!;
+  const ready = channel.activate(assets);
+  expect(channel.sendFrame(autonomousFrame(1))).toBe(false);
+  await expect(channel.activate(assets)).rejects.toThrow();
+  expect(await ready).toEqual({
+    speechIds: assets.speech.map(item => item.id), neutralIds: ["nod"], faceRoles: ["Blink", "EyeSmile", "MouthSmile"],
+    fingers: true, sleeves: false, legs: true, chinRight: false, gaze: true
+  });
+  const pages = (await events()).filter(event => event.type === "autonomousActivate");
+  expect(pages.length).toBeGreaterThan(1);
+  expect(pages.flatMap(page => page.approval.speech)).toEqual(assets.speech);
+  expect(pages.flatMap(page => page.approval.neutral)).toEqual(assets.neutral);
+  for (const page of pages) {
+    expect(page.final).toBe(page === pages.at(-1));
+    expect(page.approval.profileSha256).toBe(createHash("sha256").update(text).digest("hex"));
+    expect(page.approval.root).toBe(await realpath(assets.root));
+  }
+});
+
+it.each([
+  ["modelId", "private model", "校正ファイルのモデル ID が選択したモデルと一致しません。"],
+  ["sha256", "d".repeat(64), "校正ファイルに記録されたバンドルの SHA-256 が選択したモデルと一致しません。"]
+] as const)("does not approve a mismatching calibration %s and retains basic activation", async (field, value, issue) => {
+  const runtime = await launch("autonomous");
+  const assets = approval();
+  const directory = path.join(assets.root, "profiles");
+  await mkdir(directory, { recursive: true });
+  await writeFile(path.join(directory, configure.sha256 + ".json"),
+    JSON.stringify({ version: 1, modelId: configure.modelId, sha256: configure.sha256, [field]: value }));
+  expect(await runtime.autonomous!.activate(assets)).toMatchObject({ legs: false, profileIssue: issue });
+  expect((await events())[2].approval).toEqual({ ...assets, root: await realpath(assets.root) });
+});
+
+it.each([
+  [259, "autonomous-calibration-error", true],
+  [260, "autonomous-calibration-error", true],
+  [271, "autonomous-calibration-error", true],
+  [271, "autonomous-calibration-error", false],
+  [271, "autonomous", true]
+] as const)("diagnoses a %i-unit path on %s only after an approved calibration fails (present=%s)",
+  async (length, mode, present) => {
+    const runtime = await launch(mode);
+    const assets = approval();
+    const filename = configure.sha256 + ".json";
+    // Include a surrogate pair so counting code points or encoded bytes would miss the boundary.
+    const base = path.join(await realpath(root), "校正🌐");
+    assets.root = base + "x".repeat(length - path.join(base, "profiles", filename).length);
+    const file = path.join(assets.root, "profiles", filename);
+    expect(file.length).toBe(length);
+    if (present) {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, JSON.stringify({ version: 1, modelId: configure.modelId, sha256: configure.sha256 }));
+    }
+    const caps = await runtime.autonomous!.activate(assets);
+    const failed = present && mode === "autonomous-calibration-error";
+    const long = process.platform === "win32" && length >= 260;
+    expect(caps.profileIssue).toBe(!failed ? undefined : long
+      ? "校正ファイルのパスが Unity の上限（259文字）を超えています。パスが短い場所で再試行してください。"
+      : "Invalid or unavailable model calibration");
+    expect(caps.neutralIds).toEqual(["nod"]);
+    expect((await events())[2].approval.profileSha256 !== undefined).toBe(present);
+  });
+
+it.each(["unapproved", "inconsistent"])("rejects %s capability replies", async mode => {
+  const runtime = await launch("autonomous-" + mode);
+  await expect(runtime.autonomous!.activate(approval(900))).rejects.toThrow();
+  expect(runtime.autonomous!.sendFrame(autonomousFrame(1))).toBe(false);
+  expect(onFailure).toHaveBeenCalledOnce();
+});
+
+it.each(["face", "hand"])("prevents activating a child used for %s tracking", async mode => {
+  const runtime = await launch("autonomous");
+  if (mode === "face") runtime.sendInput(sample(2));
+  else expect(runtime.hand!.begin(1, true, vi.fn())).toBe(true);
+  await expect(runtime.autonomous!.activate(approval())).rejects.toThrow();
+  await runtime.ping();
+  expect((await events()).some(event => event.type === "autonomousActivate")).toBe(false);
+});
+
+it("preserves event FIFO through cancel before any ACK and keeps the newest pending frame", async () => {
+  const runtime = await launch("autonomous-fifo", { nowMs: () => 0 });
+  const channel = runtime.autonomous!;
+  const started = vi.fn();
+  const activated = channel.activate(approval(1), started);
+  runtime.sendInput(sample(2));
+  expect(runtime.hand!.begin(1, false, vi.fn())).toBe(false);
+  await activated;
+  for (let seq = 1; seq <= 100; seq++) expect(channel.sendFrame(autonomousFrame(seq))).toBe(true);
+  expect(channel.sendFrame(autonomousFrame(99))).toBe(false);
+  const requests = [
+    { ...sentence, op: "begin" },
+    { ...sentence, op: "play", performanceId: "joy", attentionTargetId: "partner", clipId: "clip-0" },
+    { ...sentence, op: "end" }, { ...sentence, op: "cancel" }
+  ] as const;
+  for (const request of requests) expect(channel.sendEvent(request)).toBe(true);
+  await runtime.setPreview(false);
+  expect((await events()).slice(3)).toMatchObject([
+    { type: "autonomousFrame", frame: autonomousFrame(1) },
+    ...requests.map(event => ({ type: "autonomousEvent", event })), { type: "preview" }
+  ]);
+  await runtime.ping();
+  await runtime.ping();
+  expect(started).toHaveBeenCalledExactlyOnceWith(gesture);
+  expect((await events()).filter(e => e.type === "autonomousFrame").map(e => e.frame.frameSeq)).toEqual([1, 100]);
+  expect(onFailure).not.toHaveBeenCalled();
+  await runtime.stop();
+  expect(channel.sendEvent(requests[0])).toBe(false);
+});
+
+it.each([
+  ["autonomous-gaze-epoch", true], ["autonomous-fifo", false], ["autonomous-gaze-number", false]
+] as const)("negotiates gaze epochs through a coalesced clear on %s", async (mode, supported) => {
+  const runtime = await launch(mode, { nowMs: () => 0 });
+  const channel = runtime.autonomous!;
+  await channel.activate(approval());
+  const target = { x: .1, y: .8, strength: .6 };
+  const first = { ...target, epoch: 0 };
+  const next = { ...target, epoch: Number.MAX_SAFE_INTEGER };
+  for (const epoch of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, NaN]) {
+    expect(channel.sendFrame({ ...autonomousFrame(1), gaze: { ...target, epoch } })).toBe(false);
+  }
+  expect(channel.sendFrame({ ...autonomousFrame(1), gaze: first })).toBe(true);
+  expect(channel.sendFrame(autonomousFrame(2))).toBe(true);
+  expect(channel.sendFrame({ ...autonomousFrame(3), gaze: next })).toBe(true);
+  await runtime.ping(); // Releases the first ACK and allows only frame 3 to follow.
+  await runtime.ping();
+  expect(channel.sendFrame({ ...autonomousFrame(4), gaze: target })).toBe(true);
+  await runtime.ping();
+  expect(channel.sendFrame(autonomousFrame(5))).toBe(true);
+  await runtime.ping();
+  const frames = (await events()).filter(e => e.type === "autonomousFrame").map(e => e.frame);
+  expect(frames.map(frame => frame.frameSeq)).toEqual([1, 3, 4, 5]);
+  expect(frames.map(frame => frame.gaze)).toEqual([supported ? first : target, supported ? next : target, target, null]);
+  expect(first.epoch).toBe(0);
+  expect(onFailure).not.toHaveBeenCalled();
+});
+
+it.each(["expired", "closed"])("drops a buffered frame when %s before the delayed ACK", async mode => {
+  let now = 0;
+  const runtime = await launch("autonomous-fifo", { nowMs: () => now });
+  const channel = runtime.autonomous!;
+  const started = vi.fn();
+  await channel.activate(approval(), started);
+  channel.sendFrame(autonomousFrame(1));
+  channel.sendFrame(autonomousFrame(2));
+  if (mode === "expired") now = 250;
+  else channel.close!();
+  await runtime.ping();
+  await runtime.ping();
+  expect(started).toHaveBeenCalledTimes(mode === "expired" ? 1 : 0);
+  expect((await events()).filter(e => e.type === "autonomousFrame")).toHaveLength(1);
+  expect(onFailure).not.toHaveBeenCalled();
+});
+
+it("retires an activation before a late reply without publishing or sending to the old child", async () => {
+  const runtime = await launch("autonomous-activating");
+  const channel = runtime.autonomous!;
+  const attempt = expect(channel.activate(approval(900))).rejects.toThrow(/cancelled/);
+  await vi.waitFor(async () => expect((await events())[2]?.type).toBe("autonomousActivate"));
+  channel.close!();
+  await attempt;
+  await runtime.ping();
+  expect(channel.sendFrame(autonomousFrame(1))).toBe(false);
+  await runtime.stop();
+  expect((await events()).filter(e => e.type === "autonomousActivate")).toHaveLength(1);
+  expect(onFailure).not.toHaveBeenCalled();
+});
+
+it.each(["bad-ack", "silent", "crash"])("closes the autonomous stream exactly once on %s", async mode => {
+  const runtime = await launch("autonomous-" + mode, { timeouts: { inputMs: 300 } });
+  const channel = runtime.autonomous!;
+  await channel.activate(approval());
+  if (mode === "crash") channel.sendEvent({ ...sentence, op: "begin" });
+  else channel.sendFrame(autonomousFrame(1));
+  await vi.waitFor(() => expect(onFailure).toHaveBeenCalledOnce(), { timeout: 2000 });
+  expect(channel.sendFrame(autonomousFrame(2))).toBe(false);
+  await expect(runtime.stop()).rejects.toThrow();
+  await expectExited();
+});
+
+it.each(["disconnect", "crash"])("re-authenticates and reactivates after %s while output and a frame were pending", async mode => {
+  const previous = await launch("autonomous-" + mode);
+  const retired = previous.autonomous!;
+  const notified = vi.fn();
+  await retired.activate(approval(1), notified);
+  await previous.setOutput(true);
+  expect(retired.sendFrame(autonomousFrame(1))).toBe(true);
+  expect(retired.sendFrame(autonomousFrame(2))).toBe(true);
+  expect(retired.sendEvent({ ...sentence, op: "begin" })).toBe(true);
+  await vi.waitFor(() => expect(onFailure).toHaveBeenCalledOnce(), { timeout: 2000 });
+  await expect(previous.stop()).rejects.toThrow();
+  expect(previous.exitConfirmed).toBe(true);
+  await expectExited();
+  const oldTrace = await events();
+  expect(oldTrace.filter(e => e.type === "autonomousFrame").map(e => e.frame.frameSeq)).toEqual([1]);
+  if (mode === "disconnect") {
+    expect(oldTrace.slice(-3)).toEqual([
+      { type: "eof", enabled: true }, { type: "released", enabled: false }, { type: "exit", code: 0 }
+    ]);
+  }
+
+  // Reuse only Stage configuration. A new fixture requires its own authenticated hello and seq 1.
+  const replacement = await launch("autonomous");
+  const next = replacement.autonomous!;
+  expect(next.sendFrame(autonomousFrame(1))).toBe(false);
+  const caps = await next.activate(approval(2), notified);
+  expect(caps.speechIds).toEqual(["clip-0", "clip-1"]);
+  await replacement.setOutput(true);
+  expect(retired.sendFrame(autonomousFrame(3))).toBe(false);
+  expect(retired.sendEvent({ ...sentence, op: "cancel" })).toBe(false);
+  const fresh = { ...autonomousFrame(1), neutral: null, mouth: { a: 0, i: 0, u: 0, e: 0, o: 0, open: 0 } };
+  expect(next.sendFrame(fresh)).toBe(true);
+  await replacement.ping();
+  await replacement.stop();
+  expect((await events()).slice(oldTrace.length)).toMatchObject([
+    { pid: expect.any(Number) }, { type: "configure", ...configure },
+    { type: "autonomousActivate", final: true }, { type: "output", enabled: true },
+    { type: "autonomousFrame", frame: fresh }, { type: "ping" },
+    { type: "output", enabled: false }, { type: "stop" }
+  ]);
+  expect(notified).not.toHaveBeenCalled();
+  expect(onFailure).toHaveBeenCalledOnce();
+  expect(replacement.exitConfirmed).toBe(true);
 });
 
 it("sends hands before face calibration and while the face ACK is pending", async () => {

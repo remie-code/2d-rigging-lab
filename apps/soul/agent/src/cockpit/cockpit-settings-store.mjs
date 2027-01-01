@@ -149,6 +149,8 @@ export const CONVERSATION_INSTRUCTIONS_SETTINGS_KEY = "conversationInstructions"
  *   getVisionTarget: () => string | null;
  *   getVisualIntuitionSettings: () => { stream: boolean; discord: boolean };
  *   setVisualIntuitionEnabled: (venue: "stream" | "discord", enabled: boolean) => boolean;
+ *   getScreenGazeSettings: () => { stream: boolean; discord: boolean };
+ *   setScreenGazeEnabled: (venue: "stream" | "discord", enabled: boolean) => boolean;
  *   getLongTermIntuitionSettings: () => ReturnType<typeof normalizeLongTermIntuitionSettings>;
  *   setLongTermIntuitionSettings: (venue: "stream" | "discord", value: { enabled: boolean; threshold: number }) => boolean;
  *   getVisionHistory: () => ReturnType<typeof normalizeVisionHistorySettings>;
@@ -333,6 +335,16 @@ export function createFileSettingsStore(options = {}) {
         throw new TypeError("invalid visual intuition preference");
       }
       return writePreference({ [venue + "VisualIntuitionEnabled"]: enabled });
+    },
+    getScreenGazeSettings() {
+      const all = readAll();
+      return { stream: all.streamScreenGazeEnabled !== false, discord: all.discordScreenGazeEnabled !== false };
+    },
+    setScreenGazeEnabled(venue, enabled) {
+      if ((venue !== "stream" && venue !== "discord") || typeof enabled !== "boolean") {
+        throw new TypeError("invalid screen gaze preference");
+      }
+      return writePreference({ [venue + "ScreenGazeEnabled"]: enabled });
     },
     getLongTermIntuitionSettings() {
       const all = readAll();

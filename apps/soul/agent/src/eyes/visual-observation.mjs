@@ -82,6 +82,7 @@ function createImages(isCurrent, now) {
  */
 export function createVisualObservation({
   captureImpl, onTick, onReset = () => {}, onError = () => {},
+  sampleContext = () => null,
   nowImpl = Date.now, clockImpl = () => performance.now(),
   setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout
 }) {
@@ -111,7 +112,7 @@ export function createVisualObservation({
     onError(new Error("Visual observation failed"));
   }
 
-  function deliver(owner, slot, result) {
+  function deliver(owner, slot, result, context) {
     let state = owner.state;
     const valid = result && !result.error && result.windowIdentity && result.isCurrent?.() !== false &&
       result.gray instanceof Uint8Array && result.gray.length === GRAY_BYTES && fresh(result, nowImpl());
@@ -134,7 +135,7 @@ export function createVisualObservation({
       state.lease = result.isCurrent ?? (() => true);
     }
     state.advance(tick, valid ? result : null);
-    onTick({ tick, gray: valid ? result.gray : null, images: state.images, isCurrent: state.isCurrent });
+    onTick({ tick, gray: valid ? result.gray : null, images: state.images, isCurrent: state.isCurrent, context });
     if (valid) owner.failed = false;
   }
 
@@ -144,6 +145,7 @@ export function createVisualObservation({
     // Never queue captures behind a slow lookup or replay missed observations.
     const elapsed = () => clockImpl() - owner.start;
     const slot = Math.max(planned, Math.floor(elapsed() / STEP_MS));
+    const context = sampleContext();
     let result;
     try {
       result = await captureImpl(owner.title, { observe: true, background: true, signal: owner.controller.signal });
@@ -158,7 +160,7 @@ export function createVisualObservation({
     if (source !== owner) return;
     try {
       if (elapsed() - slot * STEP_MS >= MAX_LAG_MS) result = null;
-      deliver(owner, slot, result);
+      deliver(owner, slot, result, context);
     } catch {
       reportFailure(owner);
     }
@@ -180,5 +182,5 @@ export function createVisualObservation({
     void sample(owner, 0);
   }
 
-  return { setSource, stop };
+  return { setSource, stop, clearImages: () => source?.state.release() };
 }

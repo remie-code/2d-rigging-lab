@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "smile-nuances--joy",
+  "targets": {
+    "partner": "02-joy",
+    "game": "game-joy-victory"
+  }
+}

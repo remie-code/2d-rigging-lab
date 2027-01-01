@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "id": "wave",
+  "targets": { "viewers": "wave-test" },
+  "clips": {
+    "wave-test": {
+      "entry": "preserve-clock",
+      "durationMs": 2600,
+      "tracks": {
+        "test_arm_raise": [[0, 0], [570, 1], [1760, 1], [2400, 0]],
+        "test_wrist_swing": [[0, 0], [650, 0.7], [915, -1], [1180, 0.7], [1445, -0.9], [1710, 0.6], [2050, 0]]
+      }
+    }
+  }
+}

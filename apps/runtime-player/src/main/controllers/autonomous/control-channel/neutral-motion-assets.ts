@@ -1,10 +1,8 @@
 import {
   neutralAttentionValues, neutralFocusValues, neutralParticipationValues, type NeutralContext
 } from "./neutral-context";
-import {
-  description, fields, id, loadMotionAssetFiles, numberIn, record, validateMotionClip,
-  type MotionClip, type MotionStageChannel
-} from "./speech-motion-assets";
+import { description, fields, id, loadMotionAssetFiles, numberIn, record } from "./motion-asset-files";
+import { validateMotionClip, type MotionClip, type MotionStageChannel } from "./two-d-motion-clip";
 
 type AxisMode = "target" | "relative";
 type ContextConditions = { readonly [K in keyof NeutralContext]?: readonly NeutralContext[K][] };
@@ -27,6 +25,7 @@ export type NeutralMotionAsset = {
   readonly multipliers?: ContextMultipliers;
 };
 
+export type NeutralSelection = Pick<NeutralMotionAsset, "description" | "weight" | "cooldownMs" | "when" | "multipliers">;
 export type NeutralMotionSnapshot = { readonly motions: readonly NeutralMotionAsset[] };
 
 const contextValues = {
@@ -59,22 +58,27 @@ function validateAxes(value: unknown, tracks: object | undefined, label: string)
   }
 }
 
-function parseAsset(value: unknown): NeutralMotionAsset {
-  if (!fields(value, "version id description mode clip axes stageAxes weight cooldownMs when multipliers") ||
-      value.version !== 1 || !id(value.id) || value.id === "none" || !description(value.description)) {
-    throw new Error("invalid neutral motion version, fields, id or description");
-  }
-  if (value.mode !== "sustained" && value.mode !== "temporary") throw new Error("invalid mode");
+export function validateNeutralSelection(value: Record<string, unknown>): void {
+  if (!description(value.description)) throw new Error("invalid description");
   if (!numberIn(value.weight, 0, 1e6)) throw new Error("invalid weight");
   if (!numberIn(value.cooldownMs, 0, Number.MAX_SAFE_INTEGER) || !Number.isInteger(value.cooldownMs)) {
     throw new Error("invalid cooldownMs");
   }
+  validateContextMap(value.when, "when");
+  validateContextMap(value.multipliers, "multipliers");
+}
+
+function parseAsset(value: unknown): NeutralMotionAsset {
+  if (!fields(value, "version id description mode clip axes stageAxes weight cooldownMs when multipliers") ||
+      value.version !== 1 || !id(value.id) || value.id === "none") {
+    throw new Error("invalid neutral motion version, fields or id");
+  }
+  if (value.mode !== "sustained" && value.mode !== "temporary") throw new Error("invalid mode");
+  validateNeutralSelection(value);
   validateMotionClip(value.clip, value.id);
   if (value.clip.hold?.untilSpeechEnd) throw new Error("neutral motions cannot hold until speech ends");
   validateAxes(value.axes, value.clip.tracks, "axes");
   validateAxes(value.stageAxes, value.clip.stage, "stageAxes");
-  validateContextMap(value.when, "when");
-  validateContextMap(value.multipliers, "multipliers");
   return value as NeutralMotionAsset;
 }
 
@@ -86,7 +90,7 @@ export async function loadNeutralMotionSnapshot(
 }
 
 /** Eligibility and authored weights only. Timing, repetition and the option to rest belong to the player. */
-export function neutralMotionWeight(asset: NeutralMotionAsset, context: NeutralContext): number {
+export function neutralMotionWeight(asset: NeutralSelection, context: NeutralContext): number {
   const { when, multipliers } = asset;
   const { attention, focus, participation } = context;
   if ((when?.attention && !when.attention.includes(attention)) ||

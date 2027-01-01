@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "id": "ask-nuances--suggest",
+  "targets": {
+    "game": "game-ask-suggest"
+  }
+}

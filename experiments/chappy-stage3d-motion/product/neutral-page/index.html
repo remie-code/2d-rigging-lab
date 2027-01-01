@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>チャッピー ｜ 画面を眺める視線と待機</title>
+<style>
+  :root { color-scheme: dark; --mint:#8de6cf; --lilac:#cabaff; --muted:#bcbaca; --line:#3a394a }
+  * { box-sizing:border-box }
+  [hidden] { display:none !important }
+  body { background:#14141e; margin:0; color:#f5f4fc; font:14px/1.5 "Yu Gothic UI",Meiryo,sans-serif }
+  main { margin:auto; padding:14px 20px; width:min(100%,1800px); min-height:600px; height:100dvh;
+    display:grid; grid-template-rows:auto auto minmax(0,1fr) auto auto auto; gap:10px }
+  header,nav,footer,.row,#player,#points,#views { display:flex; align-items:center; gap:8px }
+  header,footer,.row { justify-content:space-between }
+  h1 { margin:0; font-size:18px; letter-spacing:.03em }
+  h1 span { color:var(--mint); font:700 15px/1 system-ui; letter-spacing:.11em; margin-right:14px }
+  button,a { cursor:pointer; font:inherit; white-space:nowrap }
+  button { color:inherit; background:#232332; padding:6px 13px; border:1px solid var(--line); border-radius:7px }
+  button:hover { border-color:var(--lilac); background:#303041 }
+  button[aria-pressed=true],#play { background:var(--lilac); color:#211938; border-color:transparent; font-weight:700 }
+  :focus-visible { outline:2px solid var(--mint); outline-offset:3px }
+  a { color:var(--muted); text-decoration:none; margin-left:9px }
+  a:hover { color:white; text-decoration:underline }
+  nav { flex-wrap:wrap; gap:5px }
+  nav button { flex:1; padding:7px 10px; font-size:13px }
+  nav button span { color:var(--lilac); margin-right:9px; font:600 12px system-ui }
+  nav button[aria-pressed=true] span { color:#584582 }
+  section { display:flex; align-items:center; justify-content:center; position:relative; min-height:0; container-type:size; gap:22px }
+  figure { margin:0; width:min(100cqw, 100cqh * var(--ratio)); border-radius:9px; overflow:hidden }
+  figcaption { display:none }
+  #film { position:relative }
+  #mark { position:absolute; width:var(--size); aspect-ratio:1; border-radius:50%; border:2px solid var(--mint);
+    box-shadow:0 0 5px #000,inset 0 0 5px #000; pointer-events:none; transform:translate(-50%,-50%) }
+  #toggles { display:flex; gap:4px; margin-left:12px }
+  #toggles button[aria-pressed=true] { background:var(--mint); color:#0e2c27 }
+  #toggles button:disabled { opacity:.5; cursor:default }
+  .long figure { width:min(100cqw - 390px, 100cqh * var(--ratio)) }
+  aside { width:350px; height:min(100cqh,864px); display:flex; flex-direction:column; gap:10px }
+  dl { margin:0; padding:14px; background:#222230; border-radius:9px; line-height:1.65 }
+  dt { color:var(--mint); font-weight:600; font-size:13px }
+  dd { margin:2px 0 12px; text-wrap:pretty }
+  dd:last-child { margin-bottom:0 }
+  #events { overflow:auto; display:grid; gap:4px; padding-right:6px; scrollbar-width:thin }
+  #events button { display:flex; align-items:baseline; text-align:left; white-space:normal; padding:6px 10px; gap:10px; font-size:13px }
+  #events span { font-variant-numeric:tabular-nums; flex:none }
+  #events button[aria-current=true] { background:#413754; border-color:var(--lilac) }
+  video { width:100%; display:block; cursor:pointer; background:#262535 }
+  #error { position:absolute; padding:12px; background:#552934; border-radius:8px }
+  #points { flex-wrap:wrap }
+  #points button { background:transparent; font-size:13px }
+  #points span { font:600 13px system-ui; font-variant-numeric:tabular-nums; color:var(--mint); margin-right:8px }
+  #player { font-variant-numeric:tabular-nums }
+  #play { min-width:6em }
+  #track { min-width:45px; flex:1; accent-color:var(--lilac); cursor:pointer }
+  output { white-space:nowrap; font:600 14px system-ui; font-variant-numeric:tabular-nums }
+  #frame { display:inline-block; min-width:5em; text-align:right; font-size:13px; color:var(--muted) }
+  footer { color:var(--muted); font-size:12px }
+  footer span { white-space:nowrap }
+  #hint { margin:5px 0 0; text-align:center; text-wrap:balance; line-height:1.6 }
+  .row { flex-wrap:wrap; justify-content:center }
+  .row strong { margin-right:7px; color:var(--muted); font-weight:500 }
+  @media(max-width:1260px) {
+    nav button { padding:6px 8px; font-size:12px }
+    nav button span { margin-right:5px }
+    main { padding:10px 14px; gap:7px }
+  }
+  @media(max-width:1050px) {
+    nav { display:grid; grid-template-columns:repeat(4,1fr) }
+    header { flex-wrap:wrap; justify-content:center }
+    #keys { display:none }
+    button { padding:5px 9px }
+    body { font-size:13px }
+  }
+  @media(max-width:780px) {
+    header,footer,#player { flex-wrap:wrap; justify-content:center }
+    #views { flex-wrap:wrap; justify-content:center }
+    nav { display:flex }
+    main { height:auto; min-height:0; grid-template-rows:none; padding:12px 8px }
+    section { container-type:normal; flex-direction:column; gap:10px }
+    figure,.long figure { width:min(100%, 72dvh * var(--ratio)) }
+    figcaption { display:flex; position:relative; z-index:1; background:#262535; padding:4px 0; text-align:center }
+    figcaption span:last-child { color:var(--mint) }
+    #film { margin-top:var(--band,0) }
+    aside { width:100%; height:auto }
+    #events { max-height:135px }
+    #toggles { margin-left:0 }
+    #track { order:-1; flex-basis:100% }
+    .row strong { display:none }
+    #points { justify-content:center }
+    footer { text-align:center }
+    #frame { min-width:3em }
+    h1 { width:100%; text-align:center }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1><span>CHAPPY</span>視線と待機</h1>
+    <div id="views" role="group" aria-label="比較の種類">
+      <button data-view="p">3D 正面</button>
+      <button data-view="s">3D 側面</button>
+      <button data-view="2d">2D 視線比較</button>
+      <div id="toggles">
+        <button id="game" aria-pressed="true" title="ゲーム画面の表示を切り替える">ゲーム画面</button>
+        <button id="marker" aria-pressed="false" title="視線のきっかけになった画面上の位置を示す">変化点</button>
+      </div>
+      <a id="direct" target="_blank" rel="noopener">動画を開く ↗</a>
+    </div>
+  </header>
+  <nav aria-label="演技"></nav>
+  <section>
+    <figure>
+      <figcaption></figcaption>
+      <div id="film"><video loop playsinline muted preload="auto"></video><div id="mark" hidden></div></div>
+    </figure>
+    <aside hidden>
+      <dl>
+        <dt>待機の文脈</dt><dd id="context"></dd>
+        <dt id="poseName"></dt><dd id="pose"></dd>
+        <dt id="gestureName"></dt><dd id="gesture"></dd>
+      </dl>
+      <strong>変化した時刻で停止</strong>
+      <div id="events"></div>
+    </aside>
+    <div id="error" role="alert" hidden></div>
+  </section>
+  <div id="player">
+    <button id="play">再生</button>
+    <button id="back">−1コマ</button>
+    <button id="next">＋1コマ</button>
+    <input id="track" type="range" aria-label="再生位置" min="0" value="0" step="1">
+    <output><span id="time"></span><span id="frame"></span></output>
+    <button data-rate="0.25">0.25×</button>
+    <button data-rate="0.5">0.5×</button>
+    <button data-rate="1">1×</button>
+  </div>
+  <div>
+    <div class="row"><strong>ここで停止</strong><div id="points"></div></div>
+    <p id="hint"></p>
+  </div>
+  <footer>
+    <div id="note"></div>
+    <span id="keys">Space　再生・停止　　← →　1コマずつ</span>
+    <span>無音　/　30 fps</span>
+  </footer>
+</main>
+<script>
+const {scenes, gameW, gameH, band} = /*DATA*/;
+const el = s => document.querySelector(s);
+const video = el("video"), track = el("#track");
+let scene = Object.keys(scenes)[0], view = "p", frame = 0, pending = true, playing = true;
+let showGame = true, showMark = false;
+const seconds = f => (f / 30).toFixed(2);
+const stamp = f => scene !== "continuous" ? seconds(f) : Math.floor(f / 1800) + ":" + seconds(f % 1800).padStart(5, "0");
+
+function showState() {
+  const take = scenes[scene], dot = el("#mark");
+  dot.hidden = true;
+  if (take.timeline) {
+    const i = take.timeline.findLastIndex(row => row[0] <= frame);
+    const current = el("#events").children[i];
+    if (current.getAttribute("aria-current") === "true") return;
+    const [, context, pose, gesture, poseName, gestureName] = take.timeline[i];
+    el("#context").textContent = context.join("　/　");
+    el("#poseName").textContent = poseName ? "姿勢　／　" + poseName : "姿勢";
+    el("#gestureName").textContent = gestureName ? "仕草　／　" + gestureName : "一時的な仕草";
+    el("#pose").textContent = pose;
+    el("#gesture").textContent = gesture;
+    el("#events [aria-current]")?.removeAttribute("aria-current");
+    current.setAttribute("aria-current", "true");
+    const list = el("#events");
+    list.scrollTop += current.getBoundingClientRect().top - list.getBoundingClientRect().top - list.clientHeight / 3;
+  } else if (showGame && showMark) {
+    const event = take.marks.findLast(row => row[0] <= frame);
+    if (!event || frame - event[0] >= 23) return;
+    const [width, height] = take.views[view];
+    dot.hidden = false;
+    dot.style.left = 100 * event[1] * gameW / (width + gameW) + "%";
+    dot.style.top = 100 * (band + (height - gameH) / 2 + event[2] * gameH) / (height + band) + "%";
+    dot.style.setProperty("--size", 7 * gameW / (width + gameW) + "%");
+  }
+}
+
+function display(f) {
+  frame = Math.max(0, Math.min(scenes[scene].frames - 1, f));
+  track.value = frame;
+  el("#time").textContent = stamp(frame) + " / " + stamp(scenes[scene].frames) + (scene === "continuous" ? "" : " s");
+  el("#frame").textContent = frame + " f";
+  el("#play").textContent = playing ? "Ⅱ 停止" : "▶ 再生";
+  showState();
+}
+
+function play(on) {
+  playing = on;
+  display(frame);
+  if (pending) return;
+  if (!on) video.pause();
+  else video.play().catch(error => {
+    if (error.name !== "AbortError") play(false);
+  });
+}
+
+function stopAt(f) {
+  play(false);
+  display(f);
+  // Seek inside the frame. A boundary rounded to microseconds can show its predecessor.
+  if (!pending) video.currentTime = (frame + 0.25) / 30;
+}
+
+function layout() {
+  const take = scenes[scene], single = !!take.timeline;
+  const game = !single && showGame;
+  const [width, height] = single ? [720, 864] : take.views[view];
+  const visible = width + (game ? gameW : 0);
+  el("#game").setAttribute("aria-pressed", game);
+  el("#marker").setAttribute("aria-pressed", game && showMark);
+  el("#marker").disabled = !game;
+  el("#toggles").hidden = single;
+  el("aside").hidden = !single;
+  el("section").classList.toggle("long", single);
+  el("figure").style.setProperty("--ratio", visible / (height + (single ? 0 : band)));
+  el("#film").style.setProperty("--band", single ? "0px" : -100 * band / visible + "%");
+  video.style.width = single ? "100%" : 100 * (gameW + width) / visible + "%";
+  video.style.marginLeft = single || game ? "0" : -100 * gameW / visible + "%";
+  const labels = view === "2d" ? ["2D 連動 OFF", "2D 連動 ON"] : ["旧映画館版", "3D 製品版"];
+  if (game) labels.unshift("ゲーム画面");
+  el("figcaption").hidden = single;
+  el("figcaption").replaceChildren(...labels.map((text, i) => {
+    const item = document.createElement("span");
+    item.style.flex = game && !i ? gameW : width / 2;
+    item.textContent = text;
+    return item;
+  }));
+  video.setAttribute("aria-label", single ? "3D製品版の連続待機" : take.title + "　左から " + labels.join("、"));
+  el("#note").textContent = single ? "表示は撮影に使った待機入力です。"
+    : game && showMark ? "円は視線入力のきっかけとなった変化点です。瞳の実測位置とは異なります。"
+    : "元のゲーム録画は10 fps。動画を直接開くとゲーム画面も表示されます。";
+}
+
+function jump(container, f, text) {
+  const b = document.createElement("button"), time = document.createElement("span");
+  time.textContent = stamp(f);
+  b.append(time, text);
+  b.dataset.frame = f;
+  b.onclick = () => stopAt(f);
+  el(container).append(b);
+}
+
+function load() {
+  const take = scenes[scene];
+  pending = true;
+  video.pause();
+  el("#error").hidden = true;
+  track.max = take.frames - 1;
+  if (take.views && !take.views[view]) view = Object.keys(take.views)[0];
+  document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-pressed", b.dataset.scene === scene));
+  document.querySelectorAll("[data-view]").forEach(b => {
+    b.hidden = !take.views?.[b.dataset.view];
+    b.setAttribute("aria-pressed", b.dataset.view === view);
+  });
+  el("#events").replaceChildren();
+  el("#points").replaceChildren();
+  if (take.timeline) {
+    el("#hint").textContent = "視線の向き、姿勢の切り替わり、ふとした仕草から元の姿勢に戻るまでを確認できます。";
+    let old;
+    for (const row of take.timeline) {
+      const [f, ctx, pose, gesture, poseName, gestureName] = row;
+      const changed = !old || String(old[1]) !== String(ctx);
+      if (changed) jump("#points", f, ctx[0]);
+      const label = changed ? ctx.join("・")
+        : old[2] !== pose ? poseName || pose : gesture === "なし" ? "仕草を終える" : gestureName || gesture;
+      jump("#events", f, label);
+      old = row;
+    }
+  } else {
+    const angle = view === "p" ? take.front : take.side;
+    el("#hint").textContent = view === "2d" ? "視線連動の有無で、瞳が先に動いてから顔が追いつくまでの間を見比べます。"
+      : take.pose + "　／　" + (view === "p" ? "正面" : "側面") + "（" + angle + "°）　"
+      + ["顔が動くときの指先と頬の距離に注目してください。", "前傾しても顎と瞳が画面を向くかを見比べます。",
+         "重心が移っても視線が画面の高さに残るかを見比べます。"][+scene.at(-1)];
+    const indices = [[2, 5, 8, 9], [2, 5, 7, 14], [0, 3, 4, 8]][+scene.at(-1)];
+    for (const i of indices) {
+      const [f, x, y] = take.marks[i];
+      const where = (x < .35 ? "左" : x > .65 ? "右" : "") + (y < .35 ? "上" : y > .65 ? "下" : "");
+      jump("#points", f + 9, (where || "中央") + "の変化");
+      if (scene === "game-0" && i === 2 && view !== "2d") jump("#points", 180, "顎と指先");
+      if (scene === "game-0" && i === 5) jump("#points", 360, "顔の向き");
+    }
+  }
+  layout();
+  display(frame);
+  el("#direct").href = video.src = scene + (take.timeline ? "" : "-" + view) + ".mp4";
+}
+el("#game").onclick = () => { showGame = !showGame; layout(); showState(); };
+el("#marker").onclick = () => { showMark = !showMark; layout(); showState(); };
+
+video.onloadedmetadata = () => {
+  pending = false;
+  video.currentTime = (frame + 0.25) / 30;
+  play(playing);
+};
+video.onerror = () => {
+  play(false);
+  el("#error").hidden = false;
+  el("#error").textContent = "映像を読み込めません。MP4が同じフォルダにあるか確認してください。";
+};
+for (const [i, [id, take]] of Object.entries(scenes).entries()) {
+  const b = document.createElement("button");
+  b.dataset.scene = id;
+  b.innerHTML = "<span>" + String(i + 1).padStart(2, "0") + "</span>" + take.title;
+  b.onclick = () => { scene = id; frame = 0; playing = true; load(); };
+  el("nav").append(b);
+}
+document.querySelectorAll("[data-view]").forEach(b => {
+  b.onclick = () => { view = b.dataset.view; load(); };
+});
+function speed(rate) {
+  video.defaultPlaybackRate = video.playbackRate = rate;
+  document.querySelectorAll("[data-rate]").forEach(b => b.setAttribute("aria-pressed", +b.dataset.rate === rate));
+}
+document.querySelectorAll("[data-rate]").forEach(b => b.onclick = () => speed(+b.dataset.rate));
+el("#play").onclick = video.onclick = () => playing ? stopAt(frame) : play(true);
+el("#back").onclick = () => stopAt(frame - 1);
+el("#next").onclick = () => stopAt(frame + 1);
+track.oninput = () => stopAt(+track.value);
+document.onkeydown = e => {
+  if (e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.code === "Space") {
+    if (!e.repeat) el("#play").click();
+  }
+  else if (e.key === "ArrowLeft") stopAt(frame - 1);
+  else if (e.key === "ArrowRight") stopAt(frame + 1);
+  else return;
+  e.preventDefault();
+};
+function tick() {
+  if (!pending && playing && !video.seeking) {
+    const current = Math.floor(video.currentTime * 30);
+    if (current !== frame) display(current);
+  }
+  requestAnimationFrame(tick);
+}
+speed(1);
+load();
+tick();
+</script>
+</body>
+</html>

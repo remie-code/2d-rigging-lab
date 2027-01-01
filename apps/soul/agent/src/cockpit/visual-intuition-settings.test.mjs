@@ -7,8 +7,10 @@ import { setImmediate as settle } from "node:timers/promises";
 import { createCockpitServer, createInMemorySettingsStore } from "./cockpit-server.mjs";
 import { createFileSettingsStore } from "./cockpit-settings-store.mjs";
 import { createVisionTargetHooks } from "../eyes/cockpit-vision-target.mjs";
+import { createVisualExperience } from "../visual-intuition/visual-experience.mjs";
 
 const endpoint = "/api/visual-intuition";
+const gazeEndpoint = "/api/screen-gaze";
 async function launch(t, options) {
   const server = createCockpitServer(options);
   t.after(() => server.close());
@@ -29,6 +31,189 @@ function settingsPath(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return join(dir, "settings.json");
 }
+
+for (const venue of ["stream", "discord"]) {
+  test(venue + " shares one selected-window sampler across all four thinking/gaze settings", async t => {
+    let now = 0, timer, captures = 0, title = "Game", connection = "joined", controls;
+    const gaze = [], fires = [], gray = new Uint8Array(320 * 180);
+    const send = request => gaze.push(request);
+    const settingsStore = createInMemorySettingsStore();
+    const { request } = await launch(t, {
+      settingsStore,
+      ...createVisionTargetHooks({ getVisionTarget: () => title, setVisionTarget: value => { title = value; } }),
+      pipelineFactory: () => ({ async start() {}, async dispose() {} }),
+      experiences: { discord: {
+        visionTarget: { get: () => title, set: value => { title = value; return { ok: true, title }; } },
+        connectionStatus: () => connection, voiceChannelKey: () => "fixture",
+        async openEntrance(_plan, context) {
+          controls = context;
+          const ears = context.createEars();
+          ears.add("fixture", { async dispose() {} });
+          return { ok: true, ears };
+        },
+        closeEntrance() {}
+      } },
+      screenGaze: { hasBody: () => true, gazeTarget: () => send },
+      fireOrchestratorFactory: () => ({
+        getState: () => "idle", dispose() {}, async kill() {}, revive() {},
+        async fire(input) { fires.push(input); return { fired: true }; }
+      }),
+      visualExperienceFactory: hooks => createVisualExperience({
+        ...hooks, nowImpl: () => now, clockImpl: () => now,
+        captureImpl(name) {
+          captures++;
+          return { capturedAtMs: now, windowIdentity: name, gray, jpegBase64: "test", width: 320, height: 180 };
+        },
+        setTimeoutImpl(run, delay) {
+          assert.equal(timer, undefined);
+          timer = { run, delay };
+          return timer;
+        },
+        clearTimeoutImpl() { timer = undefined; }
+      })
+    });
+    async function advance(count) {
+      for (let i = 0; i < count; i++) {
+        assert.equal(timer.delay, 100);
+        const { run } = timer;
+        timer = undefined;
+        now += 100;
+        run();
+        await settle();
+      }
+      await settle();
+    }
+    function changeCell(column) {
+      for (let y = 0; y < 20; y++) gray.fill(180, y * 320 + column * 20, y * 320 + column * 20 + 20);
+    }
+    const initial = await request(gazeEndpoint);
+    assert.deepEqual(initial.screenGaze, { stream: true, discord: true });
+    await request(gazeEndpoint, { venue, enabled: 1 }, 400);
+    await request(gazeEndpoint, { venue: "unknown", enabled: true }, 400);
+    const thought = await request(endpoint, { venue, enabled: false });
+    await request("/api/stream/start", { device: "fixture", experience: venue });
+    assert.equal(captures, 1);
+    const save = settingsStore.setScreenGazeEnabled;
+    settingsStore.setScreenGazeEnabled = () => false;
+    await request(gazeEndpoint, { venue, enabled: false }, 500);
+    assert.deepEqual(await request(gazeEndpoint), initial);
+    assert.equal(timer.delay, 100);
+    settingsStore.setScreenGazeEnabled = save;
+    await request(gazeEndpoint, { venue, enabled: false });
+    assert.equal(timer, undefined);
+    const on = await request(gazeEndpoint, { venue, enabled: true });
+    assert.deepEqual(on.screenGaze, { ...initial.screenGaze, [venue]: true });
+    assert.ok(on.screenGazeRevision > initial.screenGazeRevision);
+    assert.deepEqual(await request(endpoint), thought);
+    await advance(42);
+    changeCell(4);
+    await advance(21);
+    assert.equal(captures, 65);
+    assert.equal(gaze[0].op, "set");
+    assert.equal(fires.length, 0);
+    await request(endpoint, { venue, enabled: true });
+    assert.deepEqual(await request(gazeEndpoint), on);
+    await advance(21);
+    assert.equal(fires.length, 0);
+    changeCell(10);
+    await advance(1);
+    assert.equal(gaze.at(-1).op, "set");
+    await request(gazeEndpoint, { venue, enabled: false });
+    assert.equal(gaze.at(-1).op, "clear");
+    const count = gaze.length;
+    await advance(20);
+    assert.equal(fires.length, 1);
+    assert.equal(fires[0].intuitionOnly, true);
+    assert.equal(captures, 107);
+    assert.equal(gaze.length, count);
+    await request(gazeEndpoint, { venue, enabled: true });
+    await request(endpoint, { venue, enabled: false });
+    await advance(20);
+    changeCell(8);
+    await advance(1);
+    assert.equal(gaze.at(-1).op, "set");
+    if (venue === "discord") {
+      connection = "disconnected";
+      controls.voiceLinkDetached();
+    } else {
+      await request("/api/kill", { killed: true });
+    }
+    assert.equal(gaze.at(-1).op, "clear");
+    assert.equal(timer, undefined);
+    await request("/api/stream/stop", {});
+    assert.equal(timer, undefined);
+  });
+}
+
+test("gaze defaults on independently of thought and restores explicit venue choices after concurrent saves", async t => {
+  const path = settingsPath(t);
+  const original = { streamVisualIntuitionEnabled: false, discordVisualIntuitionEnabled: false,
+    streamDirectAudioEnabled: true, custom: { unrelated: 7 } };
+  writeFileSync(path, JSON.stringify(original));
+  const open = () => launch(t, { settingsStore: createFileSettingsStore({ path }) });
+  const h = await open();
+  const initial = await h.request("/api/state");
+  assert.deepEqual(initial.screenGaze, { stream: true, discord: true });
+  assert.deepEqual(initial.visualIntuition, { stream: false, discord: false });
+  const [stream, discord, thought] = await Promise.all([
+    h.request(gazeEndpoint, { venue: "stream", enabled: false }),
+    h.request(gazeEndpoint, { venue: "discord", enabled: false }),
+    h.request(endpoint, { venue: "discord", enabled: true })
+  ]);
+  const [first, last] = [stream, discord].sort((a, b) => a.screenGazeRevision - b.screenGazeRevision);
+  assert.ok(initial.screenGazeRevision < first.screenGazeRevision && first.screenGazeRevision < last.screenGazeRevision);
+  assert.deepEqual(last.screenGaze, { stream: false, discord: false });
+  assert.deepEqual(await h.request(gazeEndpoint), last);
+  assert.deepEqual(await h.request(endpoint), thought);
+  const saved = await h.request("/api/state");
+  assert.equal(saved.screenGazeRevision, last.screenGazeRevision);
+  assert.equal(saved.visualIntuitionRevision, thought.visualIntuitionRevision);
+  await h.server.close();
+  const second = await open();
+  assert.deepEqual((await second.request(gazeEndpoint)).screenGaze, last.screenGaze);
+  assert.deepEqual((await second.request(endpoint)).visualIntuition, { stream: false, discord: true });
+  await second.request(gazeEndpoint, { venue: "stream", enabled: true });
+  await second.server.close();
+  const third = await open();
+  assert.deepEqual((await third.request("/api/state")).screenGaze, { stream: true, discord: false });
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), {
+    ...original, discordVisualIntuitionEnabled: true, streamScreenGazeEnabled: true, discordScreenGazeEnabled: false
+  });
+});
+
+test("concurrent changes to one venue restore the highest acknowledged gaze revision", async t => {
+  const path = settingsPath(t);
+  const h = await launch(t, { settingsStore: createFileSettingsStore({ path }) });
+  const changes = await Promise.all([false, true, false, true].map(enabled =>
+    h.request(gazeEndpoint, { venue: "stream", enabled })));
+  assert.equal(new Set(changes.map(value => value.screenGazeRevision)).size, changes.length);
+  assert.deepEqual(changes.map(value => value.screenGaze.stream), [false, true, false, true]);
+  const newest = changes.sort((a, b) => b.screenGazeRevision - a.screenGazeRevision)[0];
+  assert.deepEqual(await h.request(gazeEndpoint), newest);
+  assert.deepEqual(createFileSettingsStore({ path }).getScreenGazeSettings(), newest.screenGaze);
+});
+
+test("failed gaze writes keep the live preference, revision and disk unchanged", async t => {
+  const path = settingsPath(t);
+  const store = createFileSettingsStore({ path });
+  store.setScreenGazeEnabled("discord", false);
+  const h = await launch(t, { settingsStore: store });
+  const initial = await h.request(gazeEndpoint);
+  assert.equal(initial.screenGaze.discord, false);
+  writeFileSync(path, "{invalid");
+  for (const value of [null, [], { venue: "stream", enabled: "false" }, { venue: "unknown", enabled: false }]) {
+    await h.request(gazeEndpoint, value, 400);
+  }
+  await h.request(gazeEndpoint, { venue: "discord", enabled: true }, 500);
+  assert.deepEqual(await h.request(gazeEndpoint), initial);
+  assert.equal(readFileSync(path, "utf8"), "{invalid");
+  const memory = createInMemorySettingsStore();
+  memory.setScreenGazeEnabled = () => false;
+  const refused = await launch(t, { settingsStore: memory });
+  const before = await refused.request(gazeEndpoint);
+  await refused.request(gazeEndpoint, { venue: "stream", enabled: false }, 500);
+  assert.deepEqual(await refused.request(gazeEndpoint), before);
+});
 
 test("independent defaults and file-backed changes survive restart without changing unrelated settings", async t => {
   const path = settingsPath(t);

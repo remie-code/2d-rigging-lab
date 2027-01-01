@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "interest",
+  "targets": {
+    "partner": "interest",
+    "game": "game-curiosity-v1"
+  }
+}

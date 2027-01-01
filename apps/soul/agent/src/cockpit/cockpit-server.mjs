@@ -13,10 +13,7 @@
  *
  * ── ライブ更新は SSE（Server-Sent Events）を選ぶ【設計判断】────────────────────
  *  転送は server→client の一方向 push（転写・VAD・死活）だけで足り、制御は HTTP POST が担う。
- *  自作 WS を選ぶと機械テストのクライアントで既知の相性問題（undici WebSocket が自作 WS サーバの
- *  Sec-WebSocket-Accept を "Incorrect hash received" で拒否・S2 記録）を避けるため MinimalWebSocket
- *  注入が要る。SSE（node:http の text/event-stream）はこの問題自体が消え、機械テストは素の
- *  node:http クライアントで読める。ゆえに SSE。
+ *  SSE（node:http の text/event-stream）は機械テストでも素の node:http クライアントで読める。
  *
  * ── 正本はプロセス側・UI は使い捨てのビュー ──────────────────────────────
  *  転写バッファ（正本）・死活・耳の状態はサーバが握る。**ブラウザのタブ（SSE 接続）が切れても
@@ -588,6 +585,8 @@ export function enumerateDevices(options = {}) {
  *   setDirectAudioEnabled: (experience: "stream" | "discord", enabled: boolean) => boolean;
  *   getVisualIntuitionSettings: () => { stream: boolean; discord: boolean };
  *   setVisualIntuitionEnabled: (venue: "stream" | "discord", enabled: boolean) => boolean;
+ *   getScreenGazeSettings: () => { stream: boolean; discord: boolean };
+ *   setScreenGazeEnabled: (venue: "stream" | "discord", enabled: boolean) => boolean;
  *   getLongTermIntuitionSettings: () => ReturnType<typeof normalizeLongTermIntuitionSettings>;
  *   setLongTermIntuitionSettings: (venue: "stream" | "discord", value: { enabled: boolean; threshold: number }) => boolean;
  *   getVisionHistory: () => ReturnType<typeof normalizeVisionHistorySettings>;
@@ -599,6 +598,7 @@ export function createInMemorySettingsStore(initialDevice = null, initialChannel
   let lastChannelUrl = initialChannelUrl;
   let streamOcrEnabled = true;
   const visualIntuition = { stream: true, discord: true };
+  const screenGaze = { stream: true, discord: true };
   const longTermIntuition = normalizeLongTermIntuitionSettings();
   let visionHistory = normalizeVisionHistorySettings();
   const directAudio = { stream: false, discord: false };
@@ -613,6 +613,11 @@ export function createInMemorySettingsStore(initialDevice = null, initialChannel
       lastChannelUrl = url;
     },
     getVisualIntuitionSettings: () => ({ ...visualIntuition }),
+    getScreenGazeSettings: () => ({ ...screenGaze }),
+    setScreenGazeEnabled(venue, enabled) {
+      screenGaze[venue] = enabled;
+      return true;
+    },
     getLongTermIntuitionSettings: () => normalizeLongTermIntuitionSettings(longTermIntuition),
     setLongTermIntuitionSettings(venue, value) {
       if (!validLongTermPreference(venue, value)) throw new TypeError("invalid long-term intuition preference");
@@ -673,6 +678,7 @@ const MAX_PORT_REROLLS = 50;
  * @param {number} [options.transcriptHistory=DEFAULT_TRANSCRIPT_HISTORY]  状態に載せる直近転写件数。
  * @param {{ getLastDevice: () => any; setLastDevice: (d: any) => any; getStreamOcrEnabled?: () => boolean; setStreamOcrEnabled?: (enabled: boolean) => void; getVisionHistory?: () => unknown; setVisionHistory?: (settings: unknown) => void;
  *   getVisualIntuitionSettings?: () => { stream: boolean; discord: boolean }; setVisualIntuitionEnabled?: (venue: "stream" | "discord", enabled: boolean) => boolean;
+ *   getScreenGazeSettings?: () => { stream: boolean; discord: boolean }; setScreenGazeEnabled?: (venue: "stream" | "discord", enabled: boolean) => boolean;
  *   getLongTermIntuitionSettings?: () => ReturnType<typeof normalizeLongTermIntuitionSettings>;
  *   setLongTermIntuitionSettings?: (venue: "stream" | "discord", value: { enabled: boolean; threshold: number }) => boolean;
  *   getDirectAudioSettings?: () => { stream: boolean; discord: boolean }; setDirectAudioEnabled?: (experience: "stream" | "discord", enabled: boolean) => boolean;
@@ -706,7 +712,8 @@ const MAX_PORT_REROLLS = 50;
  * @param {() => (object | null)} [options.visionTargetStatus]
  *   視覚発火の対象ウインドウの現況（`{ title: string | null }`）を返す。state snapshot に載せる。
  *   未注入なら visionTarget:null。
- * @param {(hooks: {onReady: () => void, onReset: () => void, onEvent: (event: object) => void, nowImpl: () => number}) => any} [options.visualExperienceFactory]
+ * @param {{hasBody: () => boolean, gazeTarget: () => import("../channel/channel-client.mjs").GazeTarget | null}} [options.screenGaze]
+ * @param {(hooks: {onReady: () => void, onReset: () => void, onEvent: (event: object) => void, nowImpl: () => number, getGazeTarget: () => import("../channel/channel-client.mjs").GazeTarget | null}) => any} [options.visualExperienceFactory]
  * @param {(event: object) => void} [options.onVisualIntuition]
  * @param {() => {roleId: string, dir: string, ready: Promise<unknown>} | null} [options.getLongTermMemoryPlace]
  * @param {() => object} [options.getLongTermIntuitionSettings]
@@ -1149,6 +1156,9 @@ export function createCockpitServer(options = {}) {
   let visualIntuitionRevision = Date.now();
   const initialIntuition = settings.getVisualIntuitionSettings?.();
   const visualIntuition = { stream: initialIntuition?.stream !== false, discord: initialIntuition?.discord !== false };
+  const initialGaze = settings.getScreenGazeSettings?.();
+  const screenGaze = { stream: initialGaze?.stream !== false, discord: initialGaze?.discord !== false };
+  let screenGazeRevision = Date.now();
   // A manual response or after-busy judgment can outlive window capture.
   // Track its connection even while intuition is OFF or no title is selected.
   /** @type {{generation: number, vc: string | null} | null} */
@@ -1177,8 +1187,12 @@ export function createCockpitServer(options = {}) {
       if (intuitionConversation) cancelVisualConversation();
       intuitionConversation = live ? { generation, vc } : null;
     }
-    const title = live && visualIntuition[venue]
+    const thinking = visualIntuition[venue];
+    const gaze = live && !killed && screenGaze[venue] && options.screenGaze?.hasBody() === true;
+    const title = live && (thinking || gaze)
       ? normalizeWindowTitle(discord ? discordVisionTitle() : visionTargetStatusImpl?.()?.title) : null;
+    if (!thinking) visualThinking?.mute();
+    visualExperience.setModes?.({ thinking, gaze });
     // Match visionSourceKey even when two windows have the same title.
     const selection = discord ? currentDiscordSelection() : streamSelection;
     if (intuitionSource) {
@@ -1952,6 +1966,7 @@ export function createCockpitServer(options = {}) {
       // S5「目が開く」: 視覚発火の対象ウインドウの現況（未注入なら null）。
       visionHistory: visionHistorySettings,
       visualIntuition: { ...visualIntuition }, visualIntuitionRevision,
+      screenGaze: { ...screenGaze }, screenGazeRevision,
       ...longTermControl.snapshot(),
       ...windowCaptureSnapshot(),
       // S6「会話が続く」: 自発発火の現況（scheduler 未生成 = orchestrator 未注入なら null）。
@@ -4091,6 +4106,7 @@ export function createCockpitServer(options = {}) {
       handleVisionTarget,
       handleVisionHistory,
       handleVisualIntuition,
+      handleScreenGaze,
       handleLongTermIntuition,
       handleVisionFire,
       handleAudioDevices,
@@ -4261,6 +4277,29 @@ export function createCockpitServer(options = {}) {
       broadcastState();
     }
     sendJson(res, 200, { visualIntuition: { ...visualIntuition }, visualIntuitionRevision });
+  }
+
+  async function handleScreenGaze(req, res) {
+    if (req.method === "POST") {
+      const input = await readJsonBodyStrict(req);
+      const { venue, enabled } = input.ok ? input.value : {};
+      if ((venue !== "stream" && venue !== "discord") || typeof enabled !== "boolean") {
+        return sendJson(res, 400, { error: "視線の設定を読み取れない" });
+      }
+      if (!settings.setScreenGazeEnabled) return sendJson(res, 503, { error: "視線の設定を保存できない" });
+      try {
+        if (settings.setScreenGazeEnabled(venue, enabled) !== true) {
+          return sendJson(res, 500, { error: "視線の設定を保存できない" });
+        }
+      } catch {
+        return sendJson(res, 500, { error: "視線の設定を保存できない" });
+      }
+      screenGaze[venue] = enabled;
+      screenGazeRevision = Math.max(Date.now(), screenGazeRevision + 1);
+      syncVisualIntuition();
+      broadcastState();
+    }
+    sendJson(res, 200, { screenGaze: { ...screenGaze }, screenGazeRevision });
   }
 
   async function handleLongTermIntuition(req, res) {
@@ -4501,6 +4540,7 @@ export function createCockpitServer(options = {}) {
     }
     const killedBefore = killed;
     killed = body.killed; // 正本更新。
+    syncVisualIntuition();
     if (killed) visualThinking?.cancel();
     if (killed !== killedBefore) {
       longTermVenue?.sync("killed");
@@ -5371,6 +5411,7 @@ export function createCockpitServer(options = {}) {
 
   const visualExperience = fireOrchestrator && options.visualExperienceFactory?.({
     nowImpl, onEvent: reportVisualIntuition,
+    getGazeTarget: () => options.screenGaze?.gazeTarget() ?? null,
     onReady: () => visualThinking?.wake(),
     onReset: () => visualThinking?.reset()
   });
@@ -5382,7 +5423,7 @@ export function createCockpitServer(options = {}) {
     visualThinking = createVisualThinking({
       experience: visualExperience, nowImpl, onEvent: reportVisualIntuition, fire: trackFire,
       generation: () => venueLifecycle.generation,
-      observing: () => intuitionSource !== null,
+      observing: () => intuitionSource !== null && visualIntuition[intuitionSource.venue],
       enabled: effectiveSelfFire,
       available: () => !closed && !killed && venueLifecycle.phase === "open" &&
         !venueOutsideVoice() && venueConnectionStatus() !== "disconnected",

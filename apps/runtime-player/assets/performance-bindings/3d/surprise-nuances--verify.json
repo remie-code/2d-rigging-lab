@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "id": "surprise-nuances--verify",
+  "targets": {
+    "game": "notice-verify"
+  }
+}

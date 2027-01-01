@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "id": "interest-nuances--await",
+  "targets": {
+    "game": "interest-await"
+  }
+}

@@ -23,13 +23,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function hasBindings(value: unknown, count: number, fields: readonly string[]): boolean {
+function hasBindings<K extends string>(value: unknown, count: number, fields: readonly K[]): value is Record<K, string>[] {
   return Array.isArray(value) && value.length === count && value.every((entry: unknown) =>
     isRecord(entry) && fields.every(field => {
       const text = entry[field];
       return typeof text === "string" && text.trim().length > 0;
     })
   );
+}
+
+const legacyShapes = ["Blink", "EyeSmile", "Mouth_A", "Mouth_I", "Mouth_U", "Mouth_E", "Mouth_O"];
+const faceShapes = [
+  ...legacyShapes, "GazeLeft", "GazeRight", "GazeUp", "GazeDown", "Wink.L", "Wink.R", "MouthSmile",
+  "Ink_A", "Ink_I", "Ink_U", "Ink_E", "Ink_O"
+];
+const expressiveShapes = [...faceShapes, "Startled", "WrySmile", "MouthFlat"];
+
+// The three optional expressions are one complete Portrait set, in any order.
+function hasShapeBindings(value: unknown, version: 1 | 2): boolean {
+  const roles = version === 1 ? legacyShapes :
+    Array.isArray(value) && value.length === expressiveShapes.length ? expressiveShapes : faceShapes;
+  if (!hasBindings(value, roles.length, ["role", "renderer", "name"])) return false;
+  const missing = new Set(roles);
+  const names = new Set<string>();
+  for (const { role, renderer, name } of value) {
+    if (!missing.delete(role) || renderer !== (role.startsWith("Ink_") ? "Ink" : "Portrait")) return false;
+    const key = renderer + "/" + name;
+    if (names.has(key)) return false;
+    names.add(key);
+  }
+  return true;
 }
 
 // StageCamera stores single precision values. Test the same range after rounding.
@@ -75,7 +98,7 @@ function parseManifest(bytes: Buffer) {
       ("fingers" in value && !hasBindings(value.fingers, 30, ["role", "path"])) ||
       ("sleeves" in value && !hasBindings(value.sleeves, 4, ["role", "path"])) ||
       !hasBindings(value.renderers, pivots ? 3 : 2, ["role", "path"]) ||
-      !hasBindings(value.shapes, pivots ? 19 : 7, ["role", "renderer", "name"])) {
+      !hasShapeBindings(value.shapes, value.motion.version)) {
     throw new Error("Incomplete 3D model bindings.");
   }
   return { packageId: modelId, modelName: displayName, sha256 };

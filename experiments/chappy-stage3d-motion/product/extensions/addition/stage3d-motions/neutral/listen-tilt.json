@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "id": "listen-tilt",
+  "kind": "sustained",
+  "durationMs": 1200,
+  "description": "視聴者の言葉を待ちながら首を少し傾ける。",
+  "weight": 1,
+  "cooldownMs": 30000,
+  "when": { "attention": ["viewers"] },
+  "entry": {
+    "cueMs": 0, "holdMs": 0, "hipsMs": 500, "trunkMs": 360, "neckMs": 320,
+    "headMs": 260, "faceMs": 150, "fingersMs": 200, "releaseMs": 350
+  },
+  "tracks": [
+    { "target": "rotation.Chest", "keys": [
+      { "timeMs": 0, "value": [0,0,0,1] },
+      { "timeMs": 820, "value": [0.026173,0.0004569,-0.0174464,0.9995051] }
+    ] },
+    { "target": "rotation.Neck", "keys": [
+      { "timeMs": 0, "value": [0,0,0,1] },
+      { "timeMs": 880, "value": [0.0174418,0.0006091,-0.0348942,0.9992386] }
+    ] },
+    { "target": "rotation.Head", "keys": [
+      { "timeMs": 0, "value": [0,0,0,1] },
+      { "timeMs": 920, "value": [0.0173986,0.0013693,-0.0784471,0.9967655] },
+      { "timeMs": 1200, "value": [0.0174099,0.0012174,-0.0697458,0.9974121] }
+    ] }
+  ]
+}

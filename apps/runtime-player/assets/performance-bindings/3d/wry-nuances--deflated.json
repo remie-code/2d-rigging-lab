@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "wry-nuances--deflated",
+  "targets": {
+    "game": "03-deflated",
+    "viewers": "03-deflated"
+  }
+}

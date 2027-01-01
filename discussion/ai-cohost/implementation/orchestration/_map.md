@@ -2,6 +2,8 @@
 
 > ai-cohost実装waveの計画とplanning gate成果物。
 
+- [チャッピーの3D自律演技](chappy-stage3d-wave-plan.md)　9段階、W3の代表演技で本人確認。進捗と証跡は計画末尾。
+
 | Path | Status | Content |
 |---|---|---|
 | [逐次発話の中断対策](speech-failure-isolation.md) | 計画参照 | 絵文字、失敗境界、診断・通常環境 |

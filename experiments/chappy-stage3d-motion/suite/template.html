@@ -1,0 +1,93 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>チャッピー ｜ 52の演技</title>
+<style>
+*{box-sizing:border-box}body{background:#111319;color:#ebedf4;font:14px "Yu Gothic UI",Meiryo,sans-serif;margin:0;height:100dvh;display:grid;grid-template-rows:auto 1fr;--mint:#8ae6d3;--mut:#a0a6b8;--rule:#303440;--bg:#1c1f29}
+header,nav,footer,.line,.row{display:flex;align-items:center;gap:8px}
+header{padding:12px 20px;border-bottom:1px solid var(--rule);background:#171921}
+strong{color:var(--mint);font:700 15px Segoe UI;letter-spacing:2px}header span{color:#bcbfd1;border-left:1px solid #414453;padding-left:16px;margin-left:8px}
+header nav{margin-left:auto}button,select,input{font:inherit;background:var(--bg);color:inherit;border:1px solid var(--rule);border-radius:7px;padding:7px 12px;cursor:pointer}
+button:hover,select:hover{border-color:#7cbcb4}button[aria-pressed=true]{background:#233e3f;border-color:#4b8b83;color:var(--mint)}
+button:disabled{opacity:.42;cursor:default}main{display:grid;grid-template-columns:288px minmax(0,1fr);min-height:0}
+aside{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--rule);background:#16181f}
+.tools{display:grid;gap:9px;padding:14px 12px}input{cursor:text;width:100%}select{min-width:0;flex:1}small,#count{color:var(--mut);font-size:12px}#count{font-variant-numeric:tabular-nums}
+#list{overflow:auto;scrollbar-width:thin;scrollbar-color:#424654 transparent;padding:0 9px 16px}
+#list button{display:flex;align-items:center;text-align:left;width:100%;padding:9px 6px;gap:9px;background:none;border:1px solid transparent;white-space:nowrap}
+#list button:hover{background:#242733}#list button[aria-current=true]{background:#223837;color:#a4f2e3;border-color:#305956}
+#list i{font:13px Consolas;color:#989eae}#list button[aria-current=true] i{color:var(--mint)}#list em{margin-left:auto;font:12px Consolas;color:var(--mint)}
+#list h3{font-size:12px;font-weight:500;color:var(--mut);padding:10px 6px 6px;margin:4px 0;border-top:1px solid var(--rule)}
+article{min-width:0;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:10px;padding:14px 20px}
+.row{min-width:0}h1{margin:0;font-size:19px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#tag{color:var(--mint);font:600 17px Consolas}#prev{margin-left:auto}
+video{display:block;width:100%;height:100%;min-height:0;border-radius:9px;background:#0c0e13}footer{flex-wrap:wrap}#auto{margin-left:auto}#cue{color:#c3c7db}#rate{flex:0 0 auto}
+@media(max-width:1040px){main{grid-template-columns:246px minmax(0,1fr)}body{font-size:12px}button,select{padding:6px 8px}article{padding:10px}footer small{display:none}header span{display:none}h1{font-size:16px}}
+@media(max-width:740px){main{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) 30vh}article{grid-row:1}aside{grid-row:2}.tools{display:flex;padding:4px 8px}input,.line{width:49%}header{padding:6px;flex-wrap:wrap}strong{display:none}header nav{margin:auto}nav{gap:2px}footer{gap:4px}#list{padding-bottom:0}}
+
+.stage{min-height:0;display:grid;grid-template-rows:minmax(0,1fr) auto;background:#0c0e13;border-radius:10px}
+.stage video{cursor:pointer}
+.transport{display:flex;align-items:center;gap:10px;padding:6px 10px;min-width:0}
+.transport button{font-size:12px;padding:5px 8px;border:0}
+.transport output{font:13px Consolas;white-space:nowrap;color:#d3dbed}
+.transport input{min-width:0;flex:1;padding:0;accent-color:#83d7ca;cursor:pointer;height:6px}
+#go{width:70px}
+@media(max-width:740px){.transport{gap:4px;padding:4px}.transport output{font-size:10px}#go{width:50px}}
+</style>
+<header><strong>CHAPPY</strong><span>演技比較　/　52 本</span><nav><button>正面・胸上</button><button>配信サイズ</button><button>正面・腰上</button><button>3D の連動</button></nav></header>
+<main><aside><div class="tools"><div class="line"><select id="group" aria-label="感情"></select><span id="count"></span></div><input id="filter" placeholder="番号・演技名・台詞を検索" aria-label="検索" type="search"></div><div id="list"></div></aside>
+<article><div class="row"><span id="tag"></span><h1></h1><button id="prev">‹ 前</button><button id="next">次 ›</button></div>
+<div class="stage"><video playsinline preload="auto"></video><div class="transport">
+<button id="go">再生</button><input type="range" min="0" step="0.025" max="10" value="0" id="seek" aria-label="再生位置"><output></output><button id="mute">消音</button><button id="full">全画面</button></div></div>
+<footer><button id="restart">最初から</button><button id="cue"></button><small>一時停止中は ← → でコマ送り</small><button id="auto">連続再生</button><select id="rate" aria-label="再生速度"><option>0.25×</option><option>0.5×</option><option>0.75×</option><option selected>1×</option><option>1.25×</option></select></footer></article></main>
+<script>
+const data=DATA_HERE, $=s=>document.querySelector(s),v=$('video'),views=['front','stream','pair','angles'],list=$('#list'),group=$('#group'),query=$('#filter'),rate=$('#rate'),num=n=>String(n).padStart(2,'0');
+let active=0,mode=0,results=[],auto=true,seen=new Set();
+try{seen=new Set(JSON.parse(localStorage.getItem('chappy52-v1')||'[]'))}catch{}
+group.add(new Option('すべての感情',''));for(const g of new Set(data.map(r=>r.group)))group.add(new Option(g,g))
+
+function playPause(){if(v.paused)v.play().catch(()=>{});else v.pause()}
+v.onclick=$('#go').onclick=playPause;
+v.onplay=()=>$('#go').textContent='一時停止';v.onpause=()=>$('#go').textContent='再生';
+$('#mute').onclick=()=>{v.muted=!v.muted;$('#mute').textContent=v.muted?'音を出す':'消音'};
+$('#full').onclick=()=>document.fullscreenElement?document.exitFullscreen():$('.stage').requestFullscreen();
+const seek=$('#seek');
+function progress(){
+ const duration=v.duration||0;
+ seek.max=duration;seek.value=v.currentTime;
+ $('output').textContent=v.currentTime.toFixed(2)+' / '+duration.toFixed(2)+' s'
+}
+v.ontimeupdate=v.onloadedmetadata=progress;
+seek.oninput=()=>{v.currentTime=Number(seek.value)}
+function draw(){
+ let last='';list.replaceChildren();results=[];
+ for(const r of data){
+ if(group.value&&group.value!==r.group)continue;
+ if(![num(r.id),r.title,r.group,...r.lines].join(' ').includes(query.value.trim()))continue;
+ results.push(r.id);
+ if(last!==r.group){last=r.group;let h=document.createElement('h3');h.textContent=last;list.append(h)}
+ let b=document.createElement('button');b.id='m'+r.id;b.title=r.lines.join('');b.innerHTML='<i>'+num(r.id)+'</i>'+r.title+'<em>'+(seen.has(r.id)?'✓':'')+'</em>';b.onclick=()=>show(r.id,mode,true);list.append(b)}
+ $('#count').textContent=results.filter(n=>seen.has(n)).length+' / '+results.length+' 再生済';
+ if(!results.length){list.textContent='該当する演技はありません';v.pause()}
+ mark()
+}
+function mark(){
+ for(const b of list.querySelectorAll('button'))b.setAttribute('aria-current',b.id==='m'+active)
+ for(const n of ['#prev','#next'])$(n).disabled=!results.length;
+ $('#auto').setAttribute('aria-pressed',auto)
+}
+function jump(t){v.currentTime=t;v.play().catch(()=>{})}
+function step(n){if(!results.length)return;let p=results.indexOf(active);show(results[p<0?0:(p+n+results.length)%results.length],mode,true)}
+function show(id,m,play=false,t=0){
+ const r=data[id-1];active=id;mode=m;mark();
+ $('#tag').textContent='#'+num(id);$('h1').textContent=r.title;$('#cue').textContent=r.cue[1]+'  ↗';$('#cue').onclick=()=>jump(r.cue[0]);
+ document.querySelectorAll('nav button').forEach((b,i)=>{b.setAttribute('aria-pressed',i===mode);b.onclick=()=>show(active,i,!v.paused,v.currentTime)});
+ v.src=r.path+'/'+views[m]+'.mp4';v.playbackRate=parseFloat(rate.value);v.currentTime=t;
+ if(play)v.play().catch(()=>{});$('#m'+id)?.scrollIntoView({block:'nearest'});
+ history.replaceState(null,'','#'+num(id)+'-'+m)
+}
+function filter(){draw();if(results.length&&!results.includes(active))show(results[0],mode)}
+query.oninput=group.onchange=filter;rate.onchange=()=>v.playbackRate=parseFloat(rate.value);
+$('#prev').onclick=()=>step(-1);$('#next').onclick=()=>step(1);$('#restart').onclick=()=>jump(0);
+$('#auto').onclick=()=>{auto=!auto;mark();if(v.paused)v.play().catch(()=>{})};
+v.onended=()=>{if(!results.includes(active))return;seen.add(active);try{localStorage.setItem('chappy52-v1',JSON.stringify([...seen]))}catch{}draw();if(auto&&results.length>1)step(1);else if(results.length)jump(0)}
+window.addEventListener('keydown',e=>{if(e.target===query||e.target===rate||e.target===group)return;
+ if(e.key===' '){e.preventDefault();v.paused?v.play():v.pause()}
+ if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();e.stopPropagation();const n=e.key==='ArrowRight'?1:-1;if(v.paused)v.currentTime+=.025*n;else step(n)}},true)
+draw();const [id,m]=location.hash.slice(1).split('-').map(Number);show(data[id-1]?id:1,views[m]?m:0)
+</script></html>

@@ -1,0 +1,7 @@
+{
+  "name": "Chappy.Capture.Product",
+  "includePlatforms": ["Editor"],
+  "references": ["RiggingLab.Stage3D.Format"],
+  "overrideReferences": true,
+  "precompiledReferences": ["Newtonsoft.Json.dll"]
+}

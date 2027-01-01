@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "surprise-nuances--track",
+  "targets": {
+    "game": "surprise-track-v1",
+    "viewers": "surprise-track-v1"
+  }
+}

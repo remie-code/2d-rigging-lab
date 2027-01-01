@@ -39,7 +39,9 @@ namespace RiggingLab.Stage3D.Motion
             motion = new TieMotion(Read(bones[0].position), Read(rig["TieChest"].position), links, profile);
 #if STAGE_MOTION_REPLAY
             end = endpoint;
-            projection = new TieProjection(bindings.Renderers["Garment"], rig);
+            // The mesh comparison is specific to the reference garment used by the pendulum replay.
+            if (System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "-stageBindingProbe") < 0)
+                projection = new TieProjection(bindings.Renderers["Garment"], rig);
 #endif
         }
 

@@ -19,6 +19,8 @@ vi.mock("node:fs/promises", async (load) => {
 
 const fixture = new URL("../../../../../../packages/stage3d-format/Tests~/valid.stage3d.json", import.meta.url);
 const valid = JSON.parse(await readFile(fixture, "utf8"));
+const face = JSON.parse(await readFile(new URL("valid-v2-19.stage3d.json", fixture), "utf8"));
+const expressive = JSON.parse(await readFile(new URL("valid-v2-22.stage3d.json", fixture), "utf8"));
 let root: string;
 let directory: string;
 let manifest: string;
@@ -67,29 +69,57 @@ const sleeves = ["L", "R"].flatMap(side =>
   ["Sleeve", "SleeveEnd"].map(role => ({ role: role + "." + side, path: side + "/" + role }))
 );
 
-it("accepts optional sleeve bindings independently of finger bindings", async () => {
+it.each([
+  [7, valid], [19, face], [22, expressive]
+] as const)("accepts the shared %i-role fixture with independent optional fingers and sleeves", async (count, model) => {
+  expect(model.shapes).toHaveLength(count);
+  expect(model).not.toHaveProperty("fingers");
+  expect(model).not.toHaveProperty("sleeves");
   const original = await readStage3dManifest(manifest);
-  for (const bindings of [{ sleeves }, { fingers, sleeves }]) {
-    await writeFile(manifest, JSON.stringify({ ...valid, ...bindings }));
+  for (const bindings of [{}, { fingers }, { sleeves }, { fingers, sleeves }]) {
+    await writeFile(manifest, JSON.stringify({ ...model, ...bindings }));
     expect(await readStage3dManifest(manifest)).toEqual(original);
   }
 });
 
-it("accepts legacy packages and optional finger bindings without changing registration data", async () => {
-  expect(valid).not.toHaveProperty("fingers");
-  const original = await readStage3dManifest(manifest);
-  await writeFile(manifest, JSON.stringify({ ...valid, fingers }));
-  expect(await readStage3dManifest(manifest)).toEqual(original);
+it("rechecks the complete optional Portrait trio on selection without changing a registration", async () => {
+  const registry = createCharacterRegistry(path.join(root, "data"));
+  await writeFile(manifest, JSON.stringify(face));
+  const registered = await registerStage3dModel(registry, manifest);
+  const original = await resolveStage3dModel(registered);
+  await writeFile(manifest, JSON.stringify({ ...expressive, shapes: expressive.shapes.slice(0, -1) }));
+  await expect(resolveStage3dModel(registered)).rejects.toThrow(/bindings/i);
+  await writeFile(manifest, JSON.stringify({ ...expressive, shapes: [...expressive.shapes].reverse() }));
+  expect(await resolveStage3dModel(registered)).toEqual(original);
+  expect(await registerStage3dModel(registry, manifest)).toEqual(registered);
+  expect((await registry.read()).revision).toBe(1);
+});
+
+const [startled, wrySmile, mouthFlat] = expressive.shapes.slice(19);
+it.each([
+  ["v1 with extra expressions", valid, [...valid.shapes, startled, wrySmile, mouthFlat]],
+  ["v1 with an unknown role", valid, [{ ...valid.shapes[0], role: "Other" }, ...valid.shapes.slice(1)]],
+  ["v2 with one extra role", face, [...face.shapes, startled]],
+  ["v2 with two extra roles", face, [...face.shapes, wrySmile, mouthFlat]],
+  ["v2 replacing a required role", face, [startled, ...face.shapes.slice(1)]],
+  ["v2 with a duplicate required role", face, [{ ...face.shapes[0], role: "EyeSmile" }, ...face.shapes.slice(1)]],
+  ["unknown extra role", face, [...face.shapes, startled, wrySmile, { ...mouthFlat, role: "Other" }]],
+  ["duplicate extra role", face, [...face.shapes, startled, wrySmile, { ...mouthFlat, role: "Startled" }]],
+  ["duplicate shape name", face, [...face.shapes, startled, wrySmile, { ...mouthFlat, name: wrySmile.name }]],
+  ["wrong renderer", face, [...face.shapes, startled, wrySmile, { ...mouthFlat, renderer: "Ink" }]]
+] as const)("rejects %s before registration", async (_, model, shapes) => {
+  const registry = createCharacterRegistry(path.join(root, "data"));
+  await writeFile(manifest, JSON.stringify({ ...model, shapes }));
+  await expect(registerStage3dModel(registry, manifest)).rejects.toThrow(/bindings/i);
+  expect((await registry.read()).revision).toBe(0);
 });
 
 it("uses the secondary joint count and face + ink shapes for motion v2", async () => {
   const swing = { role: "Bob", parent: "Head" };
   const v2 = {
-    ...valid,
-    motion: { version: 2, body: valid.motion.body, face: valid.motion.face, swings: [swing] },
-    bones: valid.bones.slice(0, 16),
-    renderers: [...valid.renderers, { role: "Ink", path: "Ink" }],
-    shapes: Array.from({ length: 19 }, (_, i) => ({ role: "test" + i, renderer: "Portrait", name: "s" + i }))
+    ...face,
+    motion: { ...face.motion, swings: [swing] },
+    bones: [...face.bones, { role: swing.role, path: "Head/Bob" }]
   };
   await writeFile(manifest, JSON.stringify(v2));
   expect((await readStage3dManifest(manifest)).packageId).toBe(valid.modelId);

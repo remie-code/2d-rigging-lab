@@ -47,12 +47,14 @@ describe("Settings character management", () => {
     expect(markup).not.toContain("未保存");
   });
 
-  it("keeps the 3D registration manageable on the partner but removes its switch button", () => {
+  it("enables 3D selection on a capable partner and preserves registration on older Stages", () => {
     const markup = render(snapshot(), false);
-    expect(markup).toContain("本人のみ再生可");
+    expect(markup).toContain("このステージでは再生できません");
     expect(markup).toContain("夏 (2)のその他の操作");
     expect(markup).not.toContain("夏 (2)に切り替える");
     expect(render(snapshot())).toContain("夏 (2)に切り替える");
+    expect(render(snapshot({ supports3d: true }), false)).toContain("夏 (2)に切り替える");
+    expect(render(snapshot({ supports3d: false }))).not.toContain("夏 (2)に切り替える");
   });
 
   it("separates pending, empty, failed reads, failed selections and unsaved state", () => {

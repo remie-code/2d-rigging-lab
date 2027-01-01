@@ -8,7 +8,7 @@ const request = { op: "set", generation: 7, context };
 const gesture = { generation: 7, gestureId: "brief-glance", context };
 const legacy = ["intent.speech", "intent.envelope", "intent.speechStream", "intent.motion"];
 
-function harness({ supportedKinds = [...legacy, "intent.neutral"], reply = "accepted", hello = true } = {}) {
+function harness({ supportedKinds = [...legacy, "intent.neutral"], reply = "accepted", hello = true, bodyRevision } = {}) {
   const sockets = [];
   class Socket extends EventTarget {
     static CLOSED = 3;
@@ -22,7 +22,7 @@ function harness({ supportedKinds = [...legacy, "intent.neutral"], reply = "acce
       queueMicrotask(() => {
         this.readyState = 1;
         this.dispatchEvent(new Event("open"));
-        if (hello) this.receive({ kind: "server.hello", v: 1, payload: { protocol: 1, supportedKinds } });
+        if (hello) this.receive({ kind: "server.hello", v: 1, payload: { protocol: 1, supportedKinds, bodyRevision } });
       });
     }
     receive(message) {
@@ -31,7 +31,7 @@ function harness({ supportedKinds = [...legacy, "intent.neutral"], reply = "acce
     send(text) {
       const message = JSON.parse(text);
       this.sent.push(message);
-      const result = message.kind === "intent.neutral" ? reply : "accepted";
+      const result = ["intent.neutral", "intent.gaze"].includes(message.kind) ? reply : "accepted";
       const response = { v: 1, replyTo: message.id, result };
       if (result === "drop") return this.close();
       if (result === "pending") return;
@@ -52,6 +52,61 @@ function harness({ supportedKinds = [...legacy, "intent.neutral"], reply = "acce
   const channel = createLazyChannel("ws://fixture", { connectImpl });
   return { channel, sockets, connectImpl };
 }
+
+const gazeKinds = [...legacy, "intent.gaze"];
+const point = { op: "set", generation: 4, seq: 0, x: 0.4, y: 0.7, strength: 1, ttlMs: 300 };
+test("gaze requires an open, versioned connection advertising intent.gaze", async () => {
+  for (const options of [{ supportedKinds: gazeKinds }, { bodyRevision: 0 }]) {
+    const { channel, sockets } = harness(options);
+    assert.equal(channel.gazeTarget(), null);
+    assert.equal(sockets.length, 0);
+    const connecting = channel.connect();
+    assert.equal(channel.gazeTarget(), null);
+    await connecting;
+    assert.equal(channel.gazeTarget(), null);
+    assert.deepEqual(sockets[0].sent, []);
+    await channel.close();
+  }
+});
+
+test("gaze pins the original body through a late reply, capability loss and reconnect", async () => {
+  const { channel, sockets } = harness({ supportedKinds: gazeKinds, bodyRevision: 0, reply: "pending" });
+  await channel.connect();
+  const first = channel.gazeTarget();
+  const pending = first(point);
+  const socket = sockets[0];
+  const change = (bodyRevision, supportedKinds = gazeKinds) =>
+    socket.receive({ v: 1, kind: "server.capabilities", payload: { protocol: 1, bodyRevision, supportedKinds,
+      speechMotions: { performances: {}, attentionTargets: {}, pairs: [] } } });
+  assert.deepEqual(socket.sent[0].payload, { ...point, bodyRevision: 0 });
+  change(1);
+  socket.receive({ v: 1, result: "accepted", replyTo: socket.sent[0].id });
+  assert.equal(await pending, "undelivered");
+  assert.equal(await first(point), "undelivered");
+  const next = channel.gazeTarget();
+  assert.notEqual(first, next);
+  const clear = { op: "clear", generation: 4, seq: 1 };
+  const clearing = next(clear);
+  assert.deepEqual(socket.sent[1].payload, { ...clear, bodyRevision: 1 });
+  socket.receive({ v: 1, result: "accepted", replyTo: socket.sent[1].id });
+  assert.equal(await clearing, "accepted");
+  change(2, legacy);
+  assert.equal(channel.gazeTarget(), null);
+  assert.equal(await next(point), "undelivered");
+  assert.equal(socket.sent.length, 2);
+  change(3);
+  const beforeClose = channel.gazeTarget();
+  socket.close();
+  assert.equal(channel.gazeTarget(), null);
+  await channel.connect();
+  assert.equal(await beforeClose(point), "undelivered");
+  assert.equal(sockets[1].sent.length, 0);
+  assert.equal(await channel.gazeTarget()(point), "undelivered"); // timeout, no retry
+  assert.equal((await channel.openSpeech("fresh")).result, "accepted");
+  assert.deepEqual(sockets[1].sent.map(m => m.kind), ["intent.gaze", "intent.speechStream"]);
+  assert.equal(sockets.length, 2);
+  await channel.close();
+});
 
 test("unset, idle and connecting states never open, queue, or claim delivery", async () => {
   const { channel, sockets } = harness();

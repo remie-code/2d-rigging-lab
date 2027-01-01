@@ -16,7 +16,7 @@ import {
   type RuntimePlayerInputReceiverFactory
 } from "../controllers/tracking/input-bridge-handlers";
 import { InputProfileStore } from "../controllers/tracking/input-profiles/input-profile-store";
-import type { ThreeDInputSample } from "../stage/three-d/three-d-runtime";
+import type { ThreeDInputSample, ThreeDRuntime } from "../stage/three-d/three-d-runtime";
 import { registerInputProfileBridgeHandlers } from "../controllers/tracking/input-profile-bridge-handlers";
 import { createTemporaryDefaultInputProfile } from "../controllers/tracking/input-profiles/input-profile-defaults";
 import type { InputProfile } from "../controllers/tracking/input-profiles/input-profile-document";
@@ -237,7 +237,8 @@ async function openSwitchingHost(userDataPath: string) {
     return calls[0]![1]({ sender, senderFrame: sender.mainFrame } as never, ...args);
   }
   const sent: ThreeDInputSample[] = [];
-  const tracking = host.threeDTracking!;
+  if (host.threeDInput.source !== "tracking") throw new Error("Expected a tracking input");
+  const tracking = host.threeDInput;
   let unbind = () => {};
   let now = 0;
   const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -460,13 +461,16 @@ describe("Runtime Player input subsystem composition", () => {
 
   it("Tracking Host assembles the three input registrars", () => {
     const harness = createDependencies();
-
-    const subsystem = composeRuntimePlayerInputSubsystem(
-      "trackingHost",
-      harness.deps
-    );
+    const bindAutonomousThreeD = vi.fn();
+    const subsystem = composeRuntimePlayerInputSubsystem("trackingHost", {
+      ...harness.deps, bindAutonomousThreeD
+    });
 
     expect(subsystem.usesTrackingInput).toBe(true);
+    expect(subsystem.threeDInput.source).toBe("tracking");
+    expect(subsystem.threeDInput.bind).toBeTypeOf("function");
+    expect(subsystem.getControlChannelOverlayStore()).toBeNull();
+    expect(bindAutonomousThreeD).not.toHaveBeenCalled();
     expect(harness.registerInputBridgeHandlers).toHaveBeenCalledTimes(1);
     expect(harness.registerInputProfileBridgeHandlers).toHaveBeenCalledTimes(1);
     expect(harness.registerModelMappingBridgeHandlers).toHaveBeenCalledTimes(1);
@@ -517,7 +521,8 @@ describe("Runtime Player input subsystem composition", () => {
       ["eyeBlink", "mouthSmile", "mouthStretch", "mouthLowerDown", "mouthUpperUp"]
         .map(name => name + "_L-0|" + name + "_R-0|").join("") +
       "=head#1,2,3,0,0,0|leftEye#-5,2,1|rightEye#6,3,2|";
-    const tracking = subsystem.threeDTracking!;
+    const tracking = subsystem.threeDInput;
+    if (tracking.source !== "tracking") throw new Error("Expected a tracking input");
     const sent: ThreeDInputSample[] = [];
     let now = 0;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -673,10 +678,63 @@ describe("Runtime Player input subsystem composition", () => {
     );
 
     expect(subsystem.usesTrackingInput).toBe(false);
-    expect(subsystem.threeDTracking).toBeUndefined();
+    expect(subsystem.threeDInput).toEqual({ source: "autonomous", bindBeforeOutput: true });
     expect(harness.registerInputBridgeHandlers).not.toHaveBeenCalled();
     expect(harness.registerInputProfileBridgeHandlers).not.toHaveBeenCalled();
     expect(harness.registerModelMappingBridgeHandlers).not.toHaveBeenCalled();
+  });
+
+  it("binds only the autonomous driver and releases each body before starting its replacement", async () => {
+    const harness = createDependencies();
+    const createHandNative = vi.fn();
+    const release = [vi.fn(), vi.fn(), vi.fn(), vi.fn()] as const;
+    const bindAutonomousThreeD = vi.fn()
+      .mockResolvedValueOnce(release[0]).mockResolvedValueOnce(release[1])
+      .mockResolvedValueOnce(release[2]).mockResolvedValueOnce(release[3]);
+    const host = composeRuntimePlayerInputSubsystem("autonomousHost", {
+      ...harness.deps, createHandNative, bindAutonomousThreeD
+    });
+    const runtime = {
+      pid: 1, sendInput: vi.fn(), discardPendingInput: vi.fn(),
+      get hand(): never { throw new Error("Autonomous input must not read hand tracking"); },
+      setOutput: vi.fn(), setFrame: vi.fn(), setView: vi.fn(), setPreview: vi.fn(), ping: vi.fn(), stop: vi.fn()
+    } satisfies ThreeDRuntime;
+    const { source, bind } = host.threeDInput;
+    if (source !== "autonomous" || !bind) throw new Error("Expected an autonomous driver");
+    const context = {
+      manifest: { manifestPath: "m", directoryPath: "d", modelName: "m", packageId: "p", sha256: "0".repeat(64) },
+      isCurrent: () => true, fail: vi.fn()
+    };
+    expect(host.threeDInput).not.toHaveProperty("getStatus");
+    expect(host.startAutoReceive).toBeUndefined();
+    expect(host.getMotionMirror).toBeUndefined();
+    await host.setRuntimeExportPayload(createFakeRuntimeExportPayload());
+    const releaseFirst = await bind(runtime, context);
+    expect(harness.heart.stop).toHaveBeenCalledBefore(bindAutonomousThreeD);
+    expect(bindAutonomousThreeD.mock.calls[0]?.[0]).toBe(runtime);
+    const firstContext = bindAutonomousThreeD.mock.calls[0]?.[1];
+    expect(firstContext.isCurrent()).toBe(true);
+    const releaseSecond = await bind(runtime, context);
+    expect(firstContext.isCurrent()).toBe(false);
+    expect(release[0]).toHaveBeenCalledOnce();
+    releaseFirst();
+    expect(release[1]).not.toHaveBeenCalled();
+    harness.heart.start.mockClear();
+    await host.setRuntimeExportPayload(createFakeRuntimeExportPayload());
+    expect(release[1]).toHaveBeenCalledBefore(harness.heart.start);
+    releaseSecond();
+    await bind(runtime, context);
+    host.clearRuntimeExport();
+    expect(release[2]).toHaveBeenCalledOnce();
+    const releaseLast = await bind(runtime, context);
+    await host.disconnect();
+    releaseLast();
+    for (const unbind of release) expect(unbind).toHaveBeenCalledOnce();
+    expect(createHandNative).not.toHaveBeenCalled();
+    expect(harness.registerInputBridgeHandlers).not.toHaveBeenCalled();
+    expect(harness.registerInputProfileBridgeHandlers).not.toHaveBeenCalled();
+    expect(runtime.sendInput).not.toHaveBeenCalled();
+    expect(runtime.discardPendingInput).not.toHaveBeenCalled();
   });
 
   it("Autonomous Host keeps the static tracking-side seams", async () => {
@@ -700,6 +758,32 @@ describe("Runtime Player input subsystem composition", () => {
     // frame lingers, matching the historical pre-mapping default.
     subsystem.clearLiveParameterFrame();
     expect(harness.liveParametersClear).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains the current speech clock through an exchange but forgets other input and clears speech on quit", async () => {
+    const host = composeRuntimePlayerInputSubsystem("autonomousHost", createDependencies().deps);
+    const store = host.getControlChannelOverlayStore()!;
+    const reference = composeRuntimePlayerInputSubsystem("autonomousHost", createDependencies().deps)
+      .getControlChannelOverlayStore()!;
+    await host.setRuntimeExportPayload(createFakeRuntimeExportPayload());
+    for (const channel of [store, reference]) {
+      channel.openSpeechStream("current", 1000);
+      channel.appendSpeechStream("current", [{ timeMs: 0, vowel: "a", s: 0.6 }], 1000);
+    }
+    store.setOverlay("head-horizontal", 0.7, 2000);
+    host.clearRuntimeExport();
+    for (const channel of [store, reference]) {
+      expect(channel.appendSpeechStream("current", [{ timeMs: 180, vowel: "i", s: 0.8 }], 1120)).toBe(true);
+    }
+    await host.setRuntimeExportPayload(createFakeRuntimeExportPayload({ packageId: "other" }));
+    expect(store.speechStreamCursor()).toEqual({ utteranceId: "current", lastTimeMs: 180, moraCount: 2 });
+    const live = store.snapshot(1180);
+    expect(live["mouth-vowel-i"]).toBeGreaterThan(0);
+    expect(live).toEqual(reference.snapshot(1180));
+    expect(live).not.toHaveProperty("head-horizontal");
+    await host.disconnect();
+    expect(store.speechStreamCursor()).toBeNull();
+    expect(store.snapshot(1200)).toEqual({});
   });
 
   it("Autonomous Host starts the frame heart on load and stops it on unload/quit", async () => {

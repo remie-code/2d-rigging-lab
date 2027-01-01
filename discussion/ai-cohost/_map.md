@@ -2,6 +2,7 @@
 
 - [絵文字と後続文の合成失敗による発話中断](architecture/speech-failure-isolation.md)・[3 Waveの計画と進行](implementation/orchestration/speech-failure-isolation.md)
 
+- [チャッピーの3D自律演技計画](implementation/orchestration/chappy-stage3d-wave-plan.md)　W0〜8。W3で本人が代表演技を比較する。
 - [3Dの発話演技・ニュートラル姿勢・視線](architecture/stage3d-neutral-gaze.md)　2027-01-01。[52本と視線の比較結果](experiments/stage3d-neutral-gaze.md)。画面を見る3姿勢は映画館版を支持。Player未統合。
 - [チャッピーの3D演技と姿勢の引き継ぎ](architecture/stage3d-motion-continuity.md)　2026-12-29。制作と再生を分担する方式Cを支持。[6通りの移行と表情更新の試作](experiments/stage3d-motion-continuity.md)まで。製品未統合。
 

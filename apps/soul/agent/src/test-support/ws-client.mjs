@@ -8,13 +8,9 @@
  *  undici WebSocket で接続・合格）。しかし機械テストでは実器を起動できない（魂→器 import 禁止・
  *  確定裁定）ため、テストダブルの WS **サーバ**（ws-double.mjs）を立てる。
  *
- *  ところがこの環境の undici WebSocket **クライアント**は、RFC 6455 に厳密準拠した自作サーバの
- *  ハンドシェイク応答（Sec-WebSocket-Accept が node/openssl で検証済みに正しい）を
- *  "Incorrect hash received" として拒否する（undici バンドル内部で処理・原因は特定できず・
- *  外部エコーサーバはこの環境ではネット遮断で検証不可）。undici クライアントの実器との疎通は
- *  参照ドライバで実証済みなので、undici クライアントそのものの健全性は本課題の検証対象外。
- *
- *  → 機械テストでは channel-client に **この最小クライアントを注入**し、ws-double サーバと実 TCP
+ *  旧ダブルでは両端の GUID 末尾が誤っており、Node 標準クライアントとの接続に失敗していた。
+ *  両端を RFC 6455 に揃え、Stage3D 発話試験では Node 標準クライアントからも接続する。
+ *  既存テストでは channel-client にこの最小クライアントを注入し、ws-double サーバと実 TCP
  *  で疎通させ、channel-client の**ロジック**（hello 待ち・supportedKinds ゲート・replyTo 相関・
  *  rejected 処理・close・未知イベント黙殺）を検証する。undici↔実器の**ワイヤ疎通**は人間ゲートの
  *  preflight-e2e.mjs で通す（「配線の存在 ≠ 疎通」— 実器を 1 回通すまで確定しない）。
@@ -28,7 +24,7 @@
 import net from "node:net";
 import { randomBytes, createHash } from "node:crypto";
 
-const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B39";
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 const CONNECTING = 0;
 const OPEN = 1;

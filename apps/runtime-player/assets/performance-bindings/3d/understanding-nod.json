@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "understanding-nod",
+  "targets": {
+    "game": "understanding-nod-v1",
+    "partner": "understanding-nod-partner-v1"
+  }
+}

@@ -361,12 +361,131 @@ static class TransportTests
         Check(Volatile.Read(ref released) == 0, "normal cleanup triggered fallback");
     }
 
+    static void Autonomous()
+    {
+        JObject Frame(int seq, long frameSeq) {
+            var request = Request("autonomousFrame", seq);
+            request["frame"] = JObject.FromObject(new {
+                frameSeq, mouth = new { a = .2, i = .3, u = 0, e = 0, o = .1, open = .6 },
+                neutral = new { owner = 1, generation = 0, selectionSeq = 1, poseId = "idle", gestureId = (string)null },
+                gaze = new { x = .1, y = .5, strength = 1 }
+            });
+            return request;
+        }
+        JObject Event(int seq, string op, int section = 1, int owner = 1) {
+            var message = Request("autonomousEvent", seq);
+            var e = JObject.FromObject(new { owner, generation = 1, sectionIndex = section, op });
+            if (op == "play") {
+                e["clipId"] = "clip";
+                e["performanceId"] = "move";
+                e["attentionTargetId"] = "game";
+            }
+            message["event"] = e;
+            return message;
+        }
+        void Activate(Connection peer, bool final = true)
+        {
+            var activate = Request("autonomousActivate", 2);
+            activate["approval"] = JObject.FromObject(new { root = @"C:\models", speech = new string[0], neutral = new string[0] });
+            activate["final"] = final;
+            peer.Send(Line(activate));
+            peer.Control("autonomousActivate");
+            peer.child.Send(new JObject { ["type"] = "autonomousActivated", ["replyTo"] = 2, ["final"] = final });
+            peer.Receive("autonomousActivated", 2);
+        }
+        Reject(peer => {
+            Activate(peer, false);
+            peer.Send(Line(Frame(3, 1)));
+        }, ready: true);
+        Reject(peer => {
+            Activate(peer);
+            var old = Event(3, "begin");
+            old["session"] = "previous-child";
+            peer.Send(Line(old));
+        }, ready: true);
+        Reject(peer => {
+            Activate(peer);
+            peer.Send(Line(Request("stop", 3)) + Line(Frame(4, 1)));
+        }, ready: true);
+        using (var previous = new Connection())
+        {
+            previous.Ready();
+            Activate(previous);
+            previous.Send(Line(Frame(3, 77)) + Line(Event(4, "begin")) + Line(Event(5, "play")));
+            previous.Receive("autonomousFrameAck", 3);
+            previous.Receive("autonomousEventAck", 4);
+            previous.Receive("autonomousEventAck", 5);
+            Check(previous.child.Autonomous.Read(previous.child.NowMs).clipId == "clip", "expected live performance");
+            previous.Send(Line(Event(6, "cancel")).Substring(0, 20));
+            previous.Eof();
+        }
+        using var c = new Connection();
+        c.Ready();
+        Activate(c);
+        var inbox = c.child.Autonomous;
+        var empty = inbox.Read(c.child.NowMs);
+        Check(empty.frame == null && empty.playSeq == 0 && empty.clipId == null, "restarted child inherited input");
+        c.Send(Line(Frame(3, 5)) + Line(Frame(4, 4)) + Line(Event(5, "begin")) + Line(Event(6, "play")) +
+            Line(Event(7, "end")) + Line(Event(8, "cancel")));
+        c.Receive("autonomousFrameAck", 3);
+        c.Receive("autonomousFrameAck", 4);
+        for (int i = 5; i <= 8; ++i) c.Receive("autonomousEventAck", i);
+        var current = inbox.Read(c.child.NowMs);
+        Check(!c.child.TryRead(out _) && current.clipId == null && current.frame.Sequence == 5 &&
+            current.frame.Vowels.SequenceEqual(new[] { .2f, .3f, 0, 0, .1f }), "same-tick cancellation and latest frame");
+        Check(inbox.Read(current.frame.ReceivedMs + 251).frame == null, "stale mouth");
+        var tagged = Frame(9, 6);
+        tagged["frame"]["gaze"]["epoch"] = 9007199254740991L;
+        c.Send(Line(tagged));
+        c.Receive("autonomousFrameAck", 9);
+        Check((long)inbox.Read(c.child.NowMs).frame.Gaze["epoch"] == 9007199254740991L, "optional gaze epoch");
+        foreach (var epoch in new JToken[] { -1, .5, 9007199254740992L, JValue.CreateNull(), "1" })
+        {
+            tagged["frame"]["gaze"]["epoch"] = epoch;
+            var encoded = Utf8.GetBytes(Line(tagged));
+            try { StageWire.Decode(encoded, encoded.Length - 1, Session, 9); throw new Exception("Accepted bad gaze epoch"); }
+            catch (InvalidDataException) { rejected++; }
+        }
+        void Send(string op, int ms, int section = 1, int owner = 1) =>
+            inbox.AcceptEvent((JObject)Event(1, op, section, owner)["event"], ms);
+        Send("begin", 100);
+        Send("play", 101);
+        Check(inbox.Read(101).clipId == null, "duplicate begin after cancel");
+        Send("begin", 102, 2);
+        Send("play", 103, 2);
+        Send("play", 107, 2);
+        Send("end", 109, 2);
+        Send("cancel", 110);
+        Send("begin", 111, 5, 0);
+        Check(inbox.Read(113).clipId == "clip" && inbox.Read(113).elapsedMs == 10, "preserve tail after end");
+        Send("cancel", 114, 2);
+        Send("begin", 115, 3);
+        Send("end", 116, 3);
+        Send("play", 117, 3);
+        Check(inbox.Read(117).clipId == null, "end closes play");
+        Reject(peer => peer.Send(Line(Frame(2, 1))), ready: true);
+        Reject(peer => peer.Send(Line(Event(2, "play"))), ready: true);
+        foreach (var bad in new[] { "frameSeq", "mouth", "gaze", "neutral" })
+        {
+            var message = Frame(2, 1);
+            if (bad == "frameSeq") message["frame"][bad] = -1;
+            if (bad == "mouth") message["frame"][bad]["open"] = .1;
+            if (bad == "gaze") message["frame"][bad]["x"] = 1.1;
+            if (bad == "neutral") message["frame"][bad]["selectionSeq"] = .5;
+            var bytes = Utf8.GetBytes(Line(message));
+            try { StageWire.Decode(bytes, bytes.Length - 1, Session, 2); throw new Exception("Accepted bad " + bad); }
+            catch (InvalidDataException) { rejected++; }
+        }
+        Console.WriteLine("PASS autonomous activation, ACKs, expiry, event ordering and cancellation");
+    }
+
     static void Main()
     {
         Environment.SetEnvironmentVariable("STAGE_TOKEN", Token);
         RoundTrip();
         InputWithoutRender();
         HandRoundTrip();
+        Autonomous();
         ParentLoss();
 
         void Bad(Action<JObject> mutate)

@@ -126,7 +126,7 @@ export function createStageCharacter(
     if (expected.kind === "3d") {
       const { directoryPath } = expected;
       if (!supports3d) return {
-        modelId, directoryPath, declined: "3D models require a Stage with tracking input."
+        modelId, directoryPath, declined: "3D input is unavailable on this Stage."
       };
       return {
         modelId, directoryPath,
@@ -363,7 +363,7 @@ export function createStageCharacter(
     },
     setInputDelay(delayed: boolean) {
       inputWarning = delayed
-        ? "3D tracking input is delayed. If it does not resume, select this model again."
+        ? "3D input is delayed. If it does not resume, select this model again."
         : null;
       publishStatus();
     },

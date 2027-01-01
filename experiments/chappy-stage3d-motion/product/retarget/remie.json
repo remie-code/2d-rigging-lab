@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "modelId": "remie-v1.8-furisode",
+  "sha256": "19a2b2ff893a9809820a04d23bafbf2c694444863ded37aaac038930be6971a6",
+  "heightM": 1.540255,
+  "rest": [],
+  "legs": [
+    { "role": "LowerLeg.L", "path": "Remie_Rig/Hips/UpperLeg.L/LowerLeg.L" },
+    { "role": "Foot.L", "path": "Remie_Rig/Hips/UpperLeg.L/LowerLeg.L/Foot.L" },
+    { "role": "LowerLeg.R", "path": "Remie_Rig/Hips/UpperLeg.R/LowerLeg.R" },
+    { "role": "Foot.R", "path": "Remie_Rig/Hips/UpperLeg.R/LowerLeg.R/Foot.R" }
+  ],
+  "contacts": {
+    "chinRight": {
+      "headPointM": [0.052, 0.038, 0.099],
+      "handPointM": [0.0071136, 0.0912005, -0.0119560],
+      "wristRotation": [-0.1035315, 0.5089615, -0.0160901155, 0.854389369],
+      "elbowDirection": [-0.202303812, -0.6321751, 0.7479491]
+    }
+  }
+}

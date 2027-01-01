@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "surprise-nuances--approach",
+  "targets": {
+    "game": "surprise-approach-v1",
+    "viewers": "surprise-approach-v1"
+  }
+}

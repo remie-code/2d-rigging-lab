@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "modelId": "chappy-33-lite",
+  "sha256": "28d2b144af622287b3c74e08d876c0709a2656f624e369a782d7bc1e4cb81c41",
+  "heightM": 1.61796,
+  "rest": [],
+  "legs": [
+    {
+      "role": "LowerLeg.L",
+      "path": "Chappy | Fit5 rig/Hips/UpperLeg.L/LowerLeg.L"
+    },
+    {
+      "role": "Foot.L",
+      "path": "Chappy | Fit5 rig/Hips/UpperLeg.L/LowerLeg.L/Foot.L"
+    },
+    {
+      "role": "LowerLeg.R",
+      "path": "Chappy | Fit5 rig/Hips/UpperLeg.R/LowerLeg.R"
+    },
+    {
+      "role": "Foot.R",
+      "path": "Chappy | Fit5 rig/Hips/UpperLeg.R/LowerLeg.R/Foot.R"
+    }
+  ],
+  "contacts": {
+    "chinRight": {
+      "headPointM": [
+        0.05477636,
+        0.0402409658,
+        0.105067983
+      ],
+      "handPointM": [
+        0.0121245272,
+        0.114427783,
+        -0.0207969584
+      ],
+      "wristRotation": [
+        -0.1035315,
+        0.5089615,
+        -0.0160901155,
+        0.854389369
+      ],
+      "elbowDirection": [
+        -0.202303812,
+        -0.6321751,
+        0.7479491
+      ]
+    }
+  }
+}

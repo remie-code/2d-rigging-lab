@@ -1055,6 +1055,7 @@ export async function runCockpit(args, remoteVenueId) {
       onSessionRequiredChange: conversationAudioMode.onSessionRequiredChange
     },
     windowCapture,
+    screenGaze: { hasBody: currentBody, gazeTarget: lazyChannel.gazeTarget },
     visualExperienceFactory: hooks => createVisualExperience({ ...hooks, captureImpl: windowCapture.captureForObservation }),
     // Discord モード Domain B: 場に入るロールの一覧（最初の的では今のロールの束 1 つ・§createVenueRoleBundle）。名前（whisper・
     // 呼びかけの照合・判定・snapshot）・場の口・声の engine と再生器・④はこの束から引く。束の口は呼んだ時点の今のロールを読む

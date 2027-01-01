@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "id": "brief-relief",
+  "targets": {
+    "partner": "brief-relief-partner-v1",
+    "game": "brief-relief-game-v1",
+    "viewers": "brief-relief-viewers-v1"
+  }
+}

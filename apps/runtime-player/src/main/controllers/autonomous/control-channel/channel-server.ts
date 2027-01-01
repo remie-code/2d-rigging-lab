@@ -12,11 +12,13 @@ import {
   type RuntimePlayerControlChannelRejectionCode
 } from "../../../control-channel/contract/channel-protocol-contract";
 import { dispatchControlChannelRequest } from "./channel-request-dispatch";
+import type { ChannelBody } from "./channel-body";
 import type { NeutralChannelState } from "./channel-neutral-state";
-import { createControlChannelServerHello } from "./channel-protocol-messages";
+import type { GazeChannelState } from "./channel-gaze-state";
+import { createControlChannelCapabilities, createControlChannelServerHello } from "./channel-protocol-messages";
 import type { RuntimePlayerControlChannelOverlayStore } from "./control-channel-overlay-store";
-import { RUNTIME_PLAYER_SPEECH_MOUTH_OPEN_SLOT } from "./speech-timeline-state";
-import type { SpeechMotionSnapshot } from "./speech-motion-assets";
+import { isSpeechMouthGroupSlot, RUNTIME_PLAYER_SPEECH_MOUTH_OPEN_SLOT } from "./speech-timeline-state";
+import type { SpeechMotionCatalog, SpeechMotionSnapshot } from "./speech-motion-assets";
 import type { RuntimePlayerMappingTarget } from "../../../../preload/model-mapping-bridge-contract";
 import { createControlChannelToken, isControlChannelTokenMatch } from "./channel-token";
 import { runtimePlayerControlChannelDefaultPort } from "./channel-slot-ports";
@@ -99,6 +101,8 @@ export type RuntimePlayerControlChannelServerEventListener = (
 
 export type RuntimePlayerControlChannelServerOptions = {
   readonly overlayStore: RuntimePlayerControlChannelOverlayStore;
+  /** A Stage supplies its active body or null. Standalone 2D clients may still use the legacy getters. */
+  readonly body?: ChannelBody;
   readonly token?: string;
   readonly port?: number;
   /**
@@ -109,6 +113,7 @@ export type RuntimePlayerControlChannelServerOptions = {
   readonly getMotionParameters?: () => readonly RuntimePlayerMappingTarget[] | null;
   readonly speechMotionSnapshot?: SpeechMotionSnapshot;
   readonly neutral?: NeutralChannelState;
+  readonly gaze?: GazeChannelState;
   readonly defaultWindowMs?: number;
   readonly nowMs?: () => number;
   /** Passive local diagnostics only; absent in focused legacy tests. */
@@ -121,6 +126,7 @@ const WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 export class RuntimePlayerControlChannelServer {
   readonly neutral: NeutralChannelState | undefined;
+  readonly #gaze: GazeChannelState | undefined;
   readonly #token: string;
   readonly #port: number;
   readonly #overlayStore: RuntimePlayerControlChannelOverlayStore;
@@ -128,6 +134,10 @@ export class RuntimePlayerControlChannelServer {
     readonly RuntimePlayerMappingSlot[] | null;
   readonly #getMotionParameters: () => readonly RuntimePlayerMappingTarget[] | null;
   readonly #speechMotionSnapshot: SpeechMotionSnapshot | undefined;
+  #body: ChannelBody | undefined;
+  #bodyRevision = 0;
+  #exchanging = false;
+  #speechOwner: number | undefined;
   readonly #defaultWindowMs: number;
   readonly #nowMs: () => number;
   readonly #diagnosticSink: RuntimePlayerControlChannelDiagnosticSink;
@@ -149,10 +159,12 @@ export class RuntimePlayerControlChannelServer {
     this.#token = options.token ?? createControlChannelToken();
     this.#port = options.port ?? runtimePlayerControlChannelDefaultPort;
     this.#overlayStore = options.overlayStore;
+    this.#body = options.body;
     this.#getCurrentSlots = options.getCurrentSlots ?? (() => null);
     this.#getMotionParameters = options.getMotionParameters ?? (() => null);
     this.#speechMotionSnapshot = options.speechMotionSnapshot;
     this.neutral = options.neutral;
+    this.#gaze = options.gaze;
     this.#defaultWindowMs =
       options.defaultWindowMs ?? runtimePlayerControlChannelDefaultWindowMs;
     this.#nowMs = options.nowMs ?? (() => Date.now());
@@ -172,6 +184,30 @@ export class RuntimePlayerControlChannelServer {
 
   getState(): RuntimePlayerControlChannelServerState {
     return this.#state;
+  }
+
+  #catalog(): SpeechMotionCatalog {
+    return this.#body?.snapshot.catalog ?? { performances: {}, attentionTargets: {}, pairs: [] };
+  }
+
+  #acceptsGaze(): boolean {
+    return !!this.neutral && !!this.#gaze && !!this.#body && (this.#body.kind === "2d" || this.#body.supportsGaze);
+  }
+
+  setBody(body: ChannelBody, reason?: "stop"): void {
+    // A failed load or a child restart can leave the Stage empty for several attempts.
+    // Explicit stop is meaningful even when the last attachment has already gone away.
+    if (reason === "stop") {
+      this.#exchanging = false;
+      this.#overlayStore.clearAll();
+    }
+    if (this.#body === body) return;
+    this.#exchanging = !reason && !body && !!this.#body;
+    if (this.#exchanging) this.#overlayStore.clearBody();
+    this.#body = body;
+    this.#gaze?.disconnect();
+    const update = createControlChannelCapabilities(this.#catalog(), ++this.#bodyRevision, !!this.neutral, this.#acceptsGaze());
+    for (const connection of this.#connections) connection.send(update);
   }
 
   onStateChanged(
@@ -249,6 +285,10 @@ export class RuntimePlayerControlChannelServer {
     }
     this.#connections.clear();
     this.neutral?.disconnect();
+    this.#gaze?.disconnect();
+    this.#exchanging = false;
+    if (this.#body?.kind === "3d") this.#body.disconnect();
+    this.#speechOwner = undefined;
     // C5 Domain A: ease every slot to the living base over the universal release
     // instead of an immediate snap (§2.3). The heart keeps ticking through the close,
     // so the体 solves smoothly back to呼吸.
@@ -320,10 +360,11 @@ export class RuntimePlayerControlChannelServer {
     this.#connectionGeneration = connectionGeneration;
     const connectionId = `control-channel-${connectionGeneration}`;
     const connectedAtMonotonicMs = this.#monotonicNowMs();
+    const initialRevision = this.#bodyRevision;
     const connection = new ControlChannelWebSocketConnection({
       socket,
       handlers: {
-        onTextMessage: (text) => this.#handleClientMessage(connection, text, {
+        onTextMessage: (text) => this.#handleClientMessage(connection, text, initialRevision, {
           connectionId,
           connectionGeneration
         }),
@@ -339,9 +380,9 @@ export class RuntimePlayerControlChannelServer {
       }
     });
     this.#connections.add(connection);
-    connection.send(createControlChannelServerHello(
-      this.#speechMotionSnapshot?.catalog, this.neutral !== undefined
-    ));
+    connection.send(this.#body === undefined
+      ? createControlChannelServerHello(this.#speechMotionSnapshot?.catalog, !!this.neutral)
+      : createControlChannelServerHello(this.#catalog(), !!this.neutral, initialRevision, this.#acceptsGaze()));
     this.#diagnosticSink.record({
       event: "connection.connected",
       connectionId,
@@ -354,24 +395,37 @@ export class RuntimePlayerControlChannelServer {
   #handleClientMessage(
     connection: ControlChannelWebSocketConnection,
     text: string,
+    initialRevision: number,
     connectionInfo: {
       readonly connectionId: string;
       readonly connectionGeneration: number;
     }
   ): void {
     const neutral = this.neutral;
+    const body = this.#body;
+    const snapshot = body === undefined ? this.#speechMotionSnapshot : body?.kind === "2d" ? body.snapshot : undefined;
+    const owner = connectionInfo.connectionGeneration;
+    const retiredSpeechOwner = body !== undefined && this.#speechOwner !== undefined && owner < this.#speechOwner;
+    const gaze = this.#acceptsGaze() ? this.#gaze : undefined;
+    const receivedAtMs = this.#nowMs();
     const dispatch = dispatchControlChannelRequest({
       text,
       accepting: this.#server !== null,
-      getCurrentSlots: this.#getCurrentSlots,
-      getMotionParameters: this.#getMotionParameters,
+      getCurrentSlots: body === undefined ? this.#getCurrentSlots : () => body?.kind === "2d" ? body.slots : null,
+      getMotionParameters: body === undefined ? this.#getMotionParameters : () => body?.kind === "2d" ? body.parameters : null,
+      ...(body !== undefined && { revision: { current: this.#bodyRevision, initial: initialRevision, attached: !!body } }),
+      ...(body?.kind === "3d" && { threeDSnapshot: body.snapshot }),
+      retiredSpeechOwner,
+      exchanging: this.#exchanging,
       ...(neutral ? {
         acceptsNeutral: (request) => neutral.accepts(connectionInfo.connectionGeneration, request)
       } : {}),
-      ...(this.#speechMotionSnapshot ? { speechMotionSnapshot: this.#speechMotionSnapshot } : {}),
-      receivedAtMs: this.#nowMs(),
+      ...(snapshot ? { speechMotionSnapshot: snapshot } : {}),
+      ...(gaze && { acceptsGaze: request => gaze.accepts(owner, request) }),
+      receivedAtMs,
       defaultWindowMs: this.#defaultWindowMs,
-      getSpeechStreamCursor: () => this.#overlayStore.speechStreamCursor()
+      getSpeechStreamCursor: () => body === undefined || this.#speechOwner === owner
+        ? this.#overlayStore.speechStreamCursor() : null
     });
 
     if (dispatch.kind === "ignore") {
@@ -384,17 +438,24 @@ export class RuntimePlayerControlChannelServer {
       return;
     }
 
-    if (dispatch.neutral !== undefined) {
+    if (dispatch.gaze) {
+      gaze?.apply(owner, dispatch.gaze, receivedAtMs);
+    } else if (dispatch.neutral !== undefined) {
       neutral?.apply(connectionInfo.connectionGeneration, dispatch.neutral, (event) => connection.send(event));
+    } else if (dispatch.threeDMotion && body?.kind === "3d") {
+      body.apply(dispatch.threeDMotion, owner, receivedAtMs);
     } else if (dispatch.motion !== undefined) {
       this.#overlayStore.applySpeechMotion(dispatch.motion, connectionInfo.connectionGeneration, this.#nowMs());
     } else if (dispatch.overlay !== undefined) {
-      // intent.set → degenerate curve write (C4 path, UNCHANGED).
-      this.#overlayStore.setOverlay(
-        dispatch.overlay.slotId,
-        dispatch.overlay.value,
-        dispatch.overlay.expiresAtMs
-      );
+      if (body?.kind === "3d" || this.#exchanging) {
+        if (!retiredSpeechOwner) {
+          this.#speechOwner = owner;
+          this.#overlayStore.interruptSpeech(receivedAtMs);
+        }
+      } else if (!retiredSpeechOwner || !isSpeechMouthGroupSlot(dispatch.overlay.slotId)) {
+        if (body && isSpeechMouthGroupSlot(dispatch.overlay.slotId)) this.#speechOwner = owner;
+        this.#overlayStore.setOverlay(dispatch.overlay.slotId, dispatch.overlay.value, dispatch.overlay.expiresAtMs);
+      }
       this.#emitEvent({
         kind: "accepted",
         slotId: dispatch.overlay.slotId,
@@ -404,11 +465,11 @@ export class RuntimePlayerControlChannelServer {
       // intent.envelope → full curve write into the Domain A machine. startAtMs =
       // the acceptance time (受理時刻); the store draws attack→sustain→decay from there.
       // The accepted event surfaces peak as its diagnostic `value`.
-      this.#overlayStore.setEnvelope(
-        dispatch.envelope.slotId,
-        dispatch.envelope.spec,
-        this.#nowMs()
-      );
+      const mouth = isSpeechMouthGroupSlot(dispatch.envelope.slotId);
+      if (!retiredSpeechOwner || !mouth) {
+        if (body && mouth) this.#speechOwner = owner;
+        this.#overlayStore.setEnvelope(dispatch.envelope.slotId, dispatch.envelope.spec, receivedAtMs);
+      }
       this.#emitEvent({
         kind: "accepted",
         slotId: dispatch.envelope.slotId,
@@ -419,6 +480,7 @@ export class RuntimePlayerControlChannelServer {
       // the acceptance time (受理時刻); the evaluator plays the timeline from there. The
       // accepted event surfaces the group's anchor slot (mouth-open) + the first mora's
       // opening strength as its diagnostic value (the whole group is driven as a unit).
+      this.#speechOwner = owner;
       this.#overlayStore.setSpeech(dispatch.speech.moras, this.#nowMs());
       this.#emitEvent({
         kind: "accepted",
@@ -433,7 +495,10 @@ export class RuntimePlayerControlChannelServer {
       // carry no value to show, and an ignored tail changed nothing.
       const write = dispatch.speechStream;
       if (write.op === "open") {
+        this.#speechOwner = owner;
         this.#overlayStore.openSpeechStream(write.utteranceId, this.#nowMs());
+      } else if (body !== undefined && this.#speechOwner !== owner) {
+        // Ignore stale appends and ends from a previous owner, even if the utterance ID is reused.
       } else if (write.op === "end") {
         this.#overlayStore.endSpeechStream(write.utteranceId, this.#nowMs());
       } else if (
@@ -494,9 +559,14 @@ export class RuntimePlayerControlChannelServer {
       return;
     }
     this.neutral?.disconnect(connectionInfo.connectionGeneration);
+    this.#gaze?.disconnect(connectionInfo.connectionGeneration);
     // Disconnect → 全スロット同時release (C5 §2.3): the体 eases to the生理 baseline over
     // the universal release instead of snapping — 魂を殺しても表情がすっと解けて呼吸が残る.
-    this.#overlayStore.releaseAll(this.#nowMs(), connectionInfo.connectionGeneration);
+    const owner = connectionInfo.connectionGeneration;
+    if (this.#body?.kind === "3d") this.#body.disconnect(owner);
+    const preserveSpeech = this.#body !== undefined && this.#speechOwner !== undefined && owner !== this.#speechOwner;
+    if (preserveSpeech) this.#overlayStore.releaseAll(this.#nowMs(), owner, true);
+    else this.#overlayStore.releaseAll(this.#nowMs(), owner);
     this.#emitEvent({ kind: "disconnected" });
     this.#refreshConnectedState();
   }

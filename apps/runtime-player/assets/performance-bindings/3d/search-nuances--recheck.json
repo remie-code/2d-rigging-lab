@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "id": "search-nuances--recheck",
+  "targets": {
+    "game": "04-recheck"
+  }
+}

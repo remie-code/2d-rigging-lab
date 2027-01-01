@@ -1,6 +1,7 @@
 param(
     [string]$EditorData = 'C:\Program Files\Unity\Hub\Editor\2022.3.22f1\Editor\Data',
-    [string]$JsonDll = "$EditorData/Managed/Newtonsoft.Json.dll"
+    [string]$JsonDll = "$EditorData/Managed/Newtonsoft.Json.dll",
+    [switch]$Distribution
 )
 $ErrorActionPreference = 'Stop'
 $mono = Join-Path $EditorData 'MonoBleedingEdge/bin/mono.exe'
@@ -18,13 +19,18 @@ $source = (Get-ChildItem -LiteralPath "$PSScriptRoot/../Runtime" -Filter '*.cs' 
     "-r:$lib/Facades/netstandard.dll" "-r:$json" @source
 if ($LASTEXITCODE) { throw 'Compilation against UnityEngine failed' }
 & $mono $csc -nologo -warnaserror "-out:$out/FormatTests.exe" "-r:$lib/Facades/netstandard.dll" "-r:$json" @source `
-    "$PSScriptRoot/SceneDoubles.cs" "$PSScriptRoot/FormatTests.cs"
+    "$PSScriptRoot/SceneDoubles.cs" "$PSScriptRoot/FormatTests.cs" "$PSScriptRoot/CalibrationTests.cs" "$PSScriptRoot/MotionLibraryTests.cs" `
+    "$PSScriptRoot/DistributionTests.cs"
 if ($LASTEXITCODE) { throw 'Test compilation failed' }
 $previousPath = $env:MONO_PATH
 try {
     $env:MONO_PATH = Split-Path -Parent $json
     & $mono "$out/FormatTests.exe" "$PSScriptRoot/valid.stage3d.json"
     if ($LASTEXITCODE) { throw 'Format test failed' }
+    if ($Distribution) {
+        & node "$PSScriptRoot/distribution.mjs" $mono "$out/FormatTests.exe"
+        if ($LASTEXITCODE) { throw 'Distributed Stage3D motion test failed' }
+    }
 } finally {
     $env:MONO_PATH = $previousPath
 }

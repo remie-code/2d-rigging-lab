@@ -19,9 +19,16 @@ namespace UnityEngine
         public Object runtimeAnimatorController;
     }
 
+    public struct Vector2
+    {
+        public float x, y;
+        public Vector2(float x, float y) { this.x = x; this.y = y; }
+    }
+
     public struct Vector3
     {
         public float x, y, z;
+        public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
         public float sqrMagnitude => x * x + y * y + z * z;
         public static Vector3 operator -(Vector3 a, Vector3 b) =>
             new Vector3 { x = a.x - b.x, y = a.y - b.y, z = a.z - b.z };
@@ -30,6 +37,7 @@ namespace UnityEngine
     public struct Quaternion
     {
         public float x, y, z, w;
+        public Quaternion(float x, float y, float z, float w) { this.x = x; this.y = y; this.z = z; this.w = w; }
     }
 
     public sealed class Transform : Component

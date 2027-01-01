@@ -68,6 +68,113 @@ function setup(options = {}) {
   return h;
 }
 
+test("one observation drives gaze before confirmation; toggling gaze preserves the held thought", async () => {
+  const sent = [], target = request => sent.push(request);
+  const h = setup({ getGazeTarget: () => target });
+  h.live.setModes({ thinking: true, gaze: true });
+  await h.start();
+  await h.until(43);
+  assert.deepEqual(sent, [{ op: "set", generation: 1, seq: 0, x: 4.5 / 16, y: 0.5 / 9, strength: 1, ttlMs: 300 }]);
+  assert.equal(h.ready, 0);
+  await h.until(63);
+  const pending = h.live.peek();
+  assert.equal(pending.startTick, 43);
+  h.live.setModes({ thinking: true, gaze: false });
+  assert.deepEqual(sent.at(-1), { op: "clear", generation: 1, seq: 21 });
+  h.live.setModes({ thinking: true, gaze: true });
+  assert.equal(h.live.take().startTick, 43);
+  assert.equal(pending.isCurrent(), true);
+  h.live.setModes({ thinking: false, gaze: true });
+  h.live.setModes({ thinking: true, gaze: true });
+  assert.equal(pending.isCurrent(), false);
+  assert.equal(h.live.peek(), null);
+  h.live.stop();
+});
+
+test("gaze-only never confirms a thought and disabling thought discards pending work without restarting gaze", async () => {
+  const sent = [], target = request => sent.push(request);
+  const h = setup({ getGazeTarget: () => target });
+  h.live.setModes({ thinking: true, gaze: true });
+  await h.start();
+  await h.until(45);
+  h.live.setModes({ thinking: false, gaze: true });
+  await h.until(49);
+  h.live.setModes({ thinking: true, gaze: true });
+  await h.until(64);
+  assert.deepEqual(sent.map(r => r.seq), Array.from({ length: 22 }, (_, i) => i));
+  assert.equal(h.ready, 0);
+  assert.equal(h.live.peek(), null);
+  h.live.setModes({ thinking: false, gaze: true });
+  h.pixels = () => both;
+  await h.until(100);
+  assert.equal(h.ready, 0);
+  assert.equal(h.live.stats().historyCount, 0);
+  assert.deepEqual(h.kinds(), ["started"]);
+  h.live.stop();
+});
+
+test("window loss, same-title replacement and stop clear only the last live gaze", async () => {
+  const sent = [], target = request => sent.push(request);
+  const h = setup({ getGazeTarget: () => target });
+  h.live.setModes({ thinking: false, gaze: true });
+  await h.start();
+  await h.until(43);
+  h.deliver = () => ({ error: { kind: "notFound" } });
+  await h.step();
+  await h.step();
+  h.deliver = image => image;
+  h.pixels = tick => tick < 90 ? blank : first;
+  await h.until(90);
+  h.window = "replacement";
+  await h.step();
+  h.pixels = tick => tick < 140 ? blank : first;
+  await h.until(140);
+  h.live.stop();
+  assert.deepEqual(sent.map(r => [r.op, r.generation, r.seq]), [
+    ["set", 1, 0], ["clear", 1, 1], ["set", 2, 0], ["clear", 2, 1], ["set", 3, 0], ["clear", 3, 1]
+  ]);
+});
+
+test("a capture outage clears once and gaze resumes only on fresh movement from the selected window", async () => {
+  const sent = [], target = request => sent.push(request);
+  const h = setup({ getGazeTarget: () => target });
+  h.live.setModes({ thinking: false, gaze: true });
+  await h.start();
+  await h.until(43);
+  h.deliver = () => { throw new Error("private"); };
+  await h.until(50);
+  assert.deepEqual(h.events.filter(e => e.kind === "failed"), [{ kind: "failed", atMs: epoch + 4400 }]);
+  h.deliver = image => image;
+  h.pixels = tick => tick < 100 ? blank : draw(9);
+  await h.until(99);
+  assert.deepEqual(sent.map(r => [r.op, r.generation, r.seq]), [["set", 1, 0], ["clear", 1, 1]]);
+  await h.step();
+  assert.deepEqual(sent[2], { op: "set", generation: 2, seq: 0, x: 9.5 / 16, y: 0.5 / 9, strength: 1, ttlMs: 300 });
+  assert.equal(h.ready, 0);
+  h.live.stop();
+});
+
+test("a capture started for a previous body cannot aim the new one", async () => {
+  const sent = [], firstTarget = request => sent.push(request);
+  let target = firstTarget;
+  const h = setup({ getGazeTarget: () => target });
+  h.live.setModes({ thinking: false, gaze: true });
+  await h.start();
+  await h.until(42);
+  const late = Promise.withResolvers();
+  h.deliver = image => late.promise.then(() => image);
+  await h.step();
+  target = request => sent.push(request);
+  late.resolve();
+  await turn();
+  await h.until(50);
+  assert.deepEqual(sent, []);
+  h.pixels = () => both;
+  await h.step();
+  assert.equal(sent.at(-1).op, "set");
+  h.live.stop();
+});
+
 test("the first eligible image is pinned for exactly two seconds and can only be taken once", async () => {
   const h = setup();
   await h.start();

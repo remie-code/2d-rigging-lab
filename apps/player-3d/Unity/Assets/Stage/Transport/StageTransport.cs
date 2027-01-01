@@ -22,6 +22,7 @@ namespace RiggingLab.Stage3D.Transport
 
         readonly StageHandInbox hands = new StageHandInbox();
         readonly StageInputInbox input = new StageInputInbox();
+        internal readonly StageAutonomousInbox Autonomous = new StageAutonomousInbox();
         readonly Queue<JObject> controls = new Queue<JObject>();
         readonly BlockingCollection<byte[]> outgoing = new BlockingCollection<byte[]>(128);
         readonly object gate = new object();
@@ -32,7 +33,7 @@ namespace RiggingLab.Stage3D.Transport
         readonly Action onDisconnectTimeout;
         long sent, received;
         bool disposed, stopReceived;
-        volatile bool disconnected, ready, released;
+        volatile bool disconnected, ready, released, autonomous;
 
         public bool Disconnected => disconnected;
         public double NowMs => clock.Elapsed.TotalMilliseconds;
@@ -100,6 +101,7 @@ namespace RiggingLab.Stage3D.Transport
                 if (disconnected) return;
                 var bytes = StageWire.Encode(message, session, sent + 1);
                 if ((string)message["type"] == "ready") ready = true;
+                if ((string)message["type"] == "autonomousActivated" && (bool)message["final"]) autonomous = true;
                 if (!outgoing.TryAdd(bytes)) { Disconnect(); return; }
                 sent++;
             }
@@ -154,6 +156,14 @@ namespace RiggingLab.Stage3D.Transport
             if (stopReceived || (type != "configure" && !ready))
                 throw new InvalidDataException("Invalid Stage IPC order");
             stopReceived = type == "stop";
+            if (type == "autonomousEvent" || type == "autonomousFrame")
+            {
+                if (!autonomous) throw new InvalidDataException("Autonomous input before activation");
+                if (type == "autonomousEvent") Autonomous.AcceptEvent((JObject)message["event"], receivedMs);
+                else Autonomous.AcceptFrame((JObject)message["frame"], receivedMs);
+                Send(new JObject { ["type"] = type + "Ack", ["replyTo"] = received });
+                return;
+            }
             if (type == "handInput" || type == "handStop")
             {
                 DispatchHands(message, type == "handStop");

@@ -37,6 +37,9 @@ namespace RiggingLab.Stage3D.Format
     [Serializable]
     public sealed class StageBindings
     {
+        internal Transform Root { get; set; }
+        internal string ModelId { get; set; }
+        internal string BundleSha256 { get; set; }
         public readonly Dictionary<string, Transform> Bones = new Dictionary<string, Transform>();
         public readonly Dictionary<string, Transform> Fingers = new Dictionary<string, Transform>();
         public readonly Dictionary<string, Transform> Sleeves = new Dictionary<string, Transform>();

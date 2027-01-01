@@ -8,7 +8,7 @@ export const notificationOperations = Object.freeze({
   discordJoin: "VC 参加", discordMove: "VC 移動", discordLeave: "VC 退出", discordChat: "チャット選択",
   windows: "窓の一覧取得", visionTarget: "窓の適用", visionHistory: "画面履歴の保存",
   visualIntuition: "画面の直感の保存", screenOcr: "画面の文字起こし", windowAudio: "窓の音の保存", directAudio: "直接入力の保存",
-  longTermIntuition: "長期的直観の保存",
+  screenGaze: "画面への視線の保存", longTermIntuition: "長期的直観の保存",
   audioDevice: "音声デバイス選択", channel: "チャンネル設定", stt: "文字起こし設定",
   roleSelect: "ロール切替", roleCreate: "ロール作成", roleEdit: "ロール保存",
   instructionLoad: "性格の読込", instructionSave: "性格の保存", instructionReset: "性格のリセット",

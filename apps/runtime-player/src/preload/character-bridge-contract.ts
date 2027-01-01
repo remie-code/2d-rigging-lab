@@ -1,6 +1,7 @@
 export type ModelKind = "2d" | "3d";
 
 export const profileSaveDeclined = "表示中のモデルの設定を保存できません。保存先を確認して再試行してください。";
+export const autonomousThreeDUnsupported = "3Dプレイヤーが自律入力に対応していません。対応版に更新して再試行してください。";
 
 export type CharacterSelectionStatus = {
   readonly recent?: readonly { characterId: string; kind: ModelKind; modelId: string }[];

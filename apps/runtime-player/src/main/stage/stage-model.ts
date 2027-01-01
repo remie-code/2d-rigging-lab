@@ -7,14 +7,14 @@ import { registerRuntimeExportBridgeHandlers } from "../runtime-export-loader/ru
 import type { RuntimePlayerVariantBridgeRegistration } from "../variant-controller/runtime-variant-bridge-handlers";
 import { createStageCharacter, type StageCharacterInput } from "./stage-character";
 import type { StageOutput } from "./stage-output";
-import { createStageThreeD, StageRuntimeError, type StageRuntimeInput } from "./three-d/stage-three-d";
-import { ThreeDRuntimeError, type ThreeDRuntime } from "./three-d/three-d-runtime";
+import { createStageThreeD, StageConnectionError, StageRuntimeError, type StageRuntimeInput } from "./three-d/stage-three-d";
+import { ThreeDRuntimeError } from "./three-d/three-d-runtime";
 
 export function createStageModel(input: StageCharacterInput & StageRuntimeInput & {
   readonly inputSubsystem: Pick<RuntimePlayerInputSubsystem,
     "flushPendingProfileSave" | "setProfileWritesBlocked" | "clearRuntimeExport" | "setRuntimeExportPayload" |
-    "clearLiveParameterFrame" | "publishMappingStatus" | "publishLatestParameterFrame"
-  > & { readonly threeDTracking?: { bind(runtime: ThreeDRuntime): () => void } };
+    "clearLiveParameterFrame" | "publishMappingStatus" | "publishLatestParameterFrame" | "threeDInput"
+  >;
   readonly bodyFollowState: { reset(): void };
   readonly vowelLipsyncState: { reset(): void };
   readonly dynamicsTuningBridge: RuntimePlayerDynamicsTuningBridgeRegistration;
@@ -24,7 +24,7 @@ export function createStageModel(input: StageCharacterInput & StageRuntimeInput 
     "setRuntimeExportPayload" | "clearRuntimeExport"
   >;
   readonly stageOutput: Pick<StageOutput, "publishRuntimeExportLoaded" | "clearRuntimeExport">;
-  readonly setChannelModel: (payload: RuntimeExportLoadedPayload | null) => void;
+  readonly setChannelModel: (payload: RuntimeExportLoadedPayload | null, reason?: "stop") => void;
   readonly setLoadedModelName: (name: string | null) => void;
 }) {
   const {
@@ -33,15 +33,16 @@ export function createStageModel(input: StageCharacterInput & StageRuntimeInput 
   } = input;
   let disposed = false;
   let saving: Promise<void> | null = null;
-  const tracking = inputSubsystem.threeDTracking;
+  const { bind, bindBeforeOutput } = inputSubsystem.threeDInput;
   const threeD = createStageThreeD({
     ...input,
-    ...(tracking && { bind: (runtime: ThreeDRuntime) => tracking.bind(runtime) }),
+    bindBeforeOutput,
+    ...(bind && { bind }),
     onName: setLoadedModelName,
     onInputDelay: delayed => character.setInputDelay(delayed),
     onPreview: visible => character.setPreviewVisible(visible)
   });
-  const character = createStageCharacter(input, !!tracking, threeD.sendView);
+  const character = createStageCharacter(input, !!bind, threeD.sendView);
 
   // A quit during an exchange must await the same saves before releasing the slot.
   function flushProfiles(): Promise<void> {
@@ -79,9 +80,12 @@ export function createStageModel(input: StageCharacterInput & StageRuntimeInput 
     input.vowelLipsyncState.reset();
   }
 
-  function clearModel(label: string): void {
+  function clearModel(label: string, reason?: "stop"): void {
     character.detach();
-    if (!disposed) setChannelModel(null);
+    if (!disposed) {
+      if (reason) setChannelModel(null, reason);
+      else setChannelModel(null);
+    }
     resetHistory();
     inputSubsystem.clearRuntimeExport();
     dynamicsTuningBridge.clearRuntimeExport();
@@ -107,7 +111,7 @@ export function createStageModel(input: StageCharacterInput & StageRuntimeInput 
         await character.flush(true);
         threeD.interrupt();
         await threeD.release();
-        clearModel("No Runtime Export loaded");
+        clearModel("No Runtime Export loaded", "stop");
         threeD.restoreTwoDPreview();
       } finally {
         resume();
@@ -130,6 +134,32 @@ export function createStageModel(input: StageCharacterInput & StageRuntimeInput 
         : "Could not load the Runtime Export. Check the registered files and retry.");
     },
     onThreeDLoaded: threeD.attach,
+    async onThreeDReconnect(error, attachment, isCurrent, fail, signal) {
+      if (inputSubsystem.threeDInput.source !== "autonomous" || !(error instanceof StageConnectionError)) return false;
+      threeD.interrupt();
+      await threeD.release();
+      if (!isCurrent()) return false;
+      character.setPreviewVisible(false);
+      character.setInputDelay(false);
+      // Keep the original registration and hash. Do not replay a selection
+      // commit or overwrite a view edited since the initial attachment.
+      const transform = input.windowState.getStageViewTransform();
+      signal.addEventListener("abort", threeD.interrupt, { once: true });
+      try {
+        await threeD.attach({
+          manifest: attachment.manifest,
+          model: { ...attachment.model, transform },
+          applyView() {
+            const latest = input.windowState.getStageViewTransform();
+            if (latest !== transform) threeD.sendView(latest);
+          },
+          remember: async () => {}
+        }, isCurrent, fail);
+        return isCurrent();
+      } finally {
+        signal.removeEventListener("abort", threeD.interrupt);
+      }
+    },
     onTwoDPresented: () => input.outputManager?.setRuntime({ kind: "2d" }),
     onRuntimeExportChanging: async () => {
       if (disposed) return;
@@ -202,7 +232,7 @@ export function createStageModel(input: StageCharacterInput & StageRuntimeInput 
     session.dispose();
     threeD.interrupt();
     character.dispose();
-    setChannelModel(null);
+    setChannelModel(null, "stop");
   }
 
   return {

@@ -72,6 +72,9 @@ namespace RiggingLab.Stage3D.Format
             if (!type.IsArray && type != typeof(string) && !type.IsPrimitive && value is JObject obj)
             {
                 var fields = type.GetFields(BindingFlags.Public | BindingFlags.Instance);
+                if (type == typeof(StageCalibration))
+                    fields = fields.Where(f => (f.Name != nameof(StageCalibration.legs) &&
+                        f.Name != nameof(StageCalibration.contacts)) || obj.ContainsKey(f.Name)).ToArray();
                 if (type == typeof(StageModel) && (legacy || !obj.ContainsKey(nameof(StageModel.fingers))))
                     fields = fields.Where(f => f.Name != nameof(StageModel.fingers)).ToArray();
                 if (type == typeof(StageModel) && (legacy || !obj.ContainsKey(nameof(StageModel.sleeves))))

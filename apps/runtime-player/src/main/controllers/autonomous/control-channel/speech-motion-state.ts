@@ -10,11 +10,13 @@ export type SpeechMotionRequest = MotionKey & (
   | { readonly op: "play"; readonly stageY: StageYTrack }
 );
 
-export function parseSpeechMotionRequest(
-  payload: unknown,
-  selectionUnavailable?: (reason: string) => void,
-  snapshot?: SpeechMotionSnapshot
-): SpeechMotionRequest | null {
+export type MotionCommand = MotionKey & (
+  | { readonly op: "begin" | "end" | "cancel" }
+  | { readonly op: "play"; readonly performanceId: string; readonly attentionTargetId: string }
+  | { readonly op: "play"; readonly stageY: StageYTrack }
+);
+
+export function parseMotionCommand(payload: unknown): MotionCommand | null {
   if (typeof payload !== "object" || payload === null) return null;
   const { generation, sectionIndex, op, stageY, performanceId, attentionTargetId } =
     payload as Record<string, unknown>;
@@ -28,6 +30,17 @@ export function parseSpeechMotionRequest(
   if (op !== "play") return null;
   if (!hasSelection) return isStageYTrack(stageY) ? { generation, sectionIndex, op, stageY } : null;
   if (stageY !== undefined || typeof performanceId !== "string" || typeof attentionTargetId !== "string") return null;
+  return { generation, sectionIndex, op, performanceId, attentionTargetId };
+}
+
+export function parseSpeechMotionRequest(
+  payload: unknown,
+  selectionUnavailable?: (reason: string) => void,
+  snapshot?: SpeechMotionSnapshot
+): SpeechMotionRequest | null {
+  const command = parseMotionCommand(payload);
+  if (!command || !("performanceId" in command)) return command;
+  const { generation, sectionIndex, op, performanceId, attentionTargetId } = command;
   const selection = snapshot?.resolve(performanceId, attentionTargetId) ?? { reason: "speech-motion-catalog-unavailable" };
   if ("reason" in selection) {
     selectionUnavailable?.(selection.reason);
@@ -52,9 +65,44 @@ function isStageYTrack(value: unknown): value is StageYTrack {
 
 type Pose = Record<string, number>;
 
+/** One ordering rule for both bodies, including cancellation of a tail after end. */
+export class SpeechMotionCursor {
+  #cursor: (MotionKey & { owner: number; played: boolean; ended: boolean; cancelled: boolean }) | null = null;
+
+  accept(request: MotionKey & { op: MotionCommand["op"] }, owner: number): boolean {
+    const current = this.#cursor;
+    const { generation, sectionIndex, op } = request;
+    if (op === "begin") {
+      if (current && (owner < current.owner || (owner === current.owner &&
+          (generation < current.generation || (generation === current.generation && sectionIndex <= current.sectionIndex))))) {
+        return false;
+      }
+      this.#cursor = { generation, sectionIndex, owner, played: false, ended: false, cancelled: false };
+      return true;
+    }
+    if (!current || current.owner !== owner || current.generation !== generation ||
+        current.sectionIndex !== sectionIndex || current.cancelled || (current.ended && op !== "cancel")) return false;
+    if (op === "play") {
+      if (current.played) return false;
+      current.played = true;
+    } else {
+      current.ended = true;
+      current.cancelled = op === "cancel";
+    }
+    return true;
+  }
+
+  disconnect(owner?: number) {
+    const current = this.#cursor;
+    if (!current || current.cancelled || (owner !== undefined && current.owner !== owner)) return null;
+    current.cancelled = true;
+    return { owner: current.owner, generation: current.generation, sectionIndex: current.sectionIndex, op: "cancel" as const };
+  }
+}
+
 export class SpeechMotionState {
   readonly #playback = new SpeechMotionPlayback();
-  #cursor: (MotionKey & { owner: number; played: boolean; ended: boolean }) | null = null;
+  readonly #cursor = new SpeechMotionCursor();
   #diagnosticStageY = false;
 
   startNeutral(motion: NeutralMotion, now: number, parameters: readonly RuntimePlayerMappingTarget[]): void {
@@ -75,26 +123,13 @@ export class SpeechMotionState {
 
   /** An accepted play can be cancelled again before the next frame. */
   apply(request: SpeechMotionRequest, owner: number, now: number): "played" | undefined {
-    const current = this.#cursor;
-    if (request.op === "begin") {
-      if (current && (owner < current.owner || (owner === current.owner &&
-          (request.generation < current.generation || (request.generation === current.generation &&
-          request.sectionIndex <= current.sectionIndex))))) return;
+    if (!this.#cursor.accept(request, owner)) return;
+    if (request.op === "begin" || request.op === "cancel") {
       this.#release(now);
-      this.#cursor = { generation: request.generation, sectionIndex: request.sectionIndex, owner, played: false, ended: false };
-      return;
-    }
-    if (!current || current.owner !== owner || current.generation !== request.generation ||
-        current.sectionIndex !== request.sectionIndex) return;
-    if (request.op === "cancel") {
-      current.ended = true;
-      this.#release(now);
-    } else if (request.op === "end" && !current.ended) {
-      current.ended = true;
+    } else if (request.op === "end") {
       if (this.#diagnosticStageY) this.#release(now);
       else this.#playback.end(now);
-    } else if (request.op === "play" && !current.ended && !current.played) {
-      current.played = true;
+    } else if (request.op === "play") {
       if ("clip" in request) {
         this.#playback.start(request.clip, now, request.parameters ?? []);
       } else {
@@ -116,6 +151,10 @@ export class SpeechMotionState {
     return this.#playback.parameters(now, base);
   }
 
+  hasForeground(id: string): boolean {
+    return this.#playback.hasForeground(id);
+  }
+
   sampleStageY(now: number): number {
     return this.#playback.stage(now, "y", 0) ?? 0;
   }
@@ -129,14 +168,12 @@ export class SpeechMotionState {
   }
 
   disconnect(now: number, owner?: number): void {
-    if (!this.#cursor || (owner !== undefined && this.#cursor.owner !== owner)) return;
-    this.#cursor.ended = true;
-    this.#release(now);
+    if (this.#cursor.disconnect(owner)) this.#release(now);
   }
 
   clear(): void {
     this.#playback.clear();
-    if (this.#cursor) this.#cursor.ended = true;
+    this.#cursor.disconnect();
     this.#diagnosticStageY = false;
   }
 }

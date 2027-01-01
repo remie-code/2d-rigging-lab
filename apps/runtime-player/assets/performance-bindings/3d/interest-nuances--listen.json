@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "id": "interest-nuances--listen",
+  "targets": {
+    "game": "interest-listen"
+  }
+}

@@ -66,6 +66,7 @@ export function CharacterEditor({ target, selection, capabilities, saving, setSa
   useEffect(() => { input.current?.focus(); }, [mode]);
 
   const displayed = selection?.status.displayedModelId;
+  const supports3d = selection?.status.supports3d ?? capabilities.tracking;
   const stopsDisplay = displayed && (model ? model.modelId === displayed : person?.outfits.some(m => m.modelId === displayed));
   const changed = mode === "remove" && confirmedId !== (stopsDisplay ? displayed : null);
   const busy = saving || !!selection?.pending || !!selection?.status.loading;
@@ -109,7 +110,7 @@ export function CharacterEditor({ target, selection, capabilities, saving, setSa
     <Dialog.Title>{label}</Dialog.Title>
     {person && <p className="roster-caption">{person.label}{model && " / " + model.label}</p>}
     {mode === "menu" ? <div className="roster-menu">
-      {model && (model.kind !== "3d" || capabilities.tracking) && model.modelId === displayed &&
+      {model && (model.kind !== "3d" || supports3d) && model.modelId === displayed &&
         <PlayerButton disabled={busy} onClick={() => { close(); void selection?.select(model.modelId); }}>再読み込み</PlayerButton>}
       <PlayerButton onClick={() => setMode("rename")}>名前を変更</PlayerButton>
       {model ? <PlayerButton onClick={() => setMode("relocate")}>参照先を変更</PlayerButton> : <>
@@ -131,7 +132,7 @@ export function CharacterEditor({ target, selection, capabilities, saving, setSa
         <input ref={input} type="text" value={name} disabled={saving} onChange={e => setName(e.target.value)} required/>
       </label>}
       {choose && <p>{choose === "3d" ? "書き出した model.stage3d.json を選んでください。" : "2Dモデルの書き出しフォルダーを選んでください。"}
-        {choose === "3d" && !capabilities.tracking && "このステージでは登録のみ可能です。"}</p>}
+        {choose === "3d" && !supports3d && "このステージでは登録のみ可能です。"}</p>}
       {mode === "image" && <p>画像またはステージで保存したPNGを選んでください（32 MiB以内）。</p>}
       {mode === "clear" && <p>登録画像を解除して頭文字の表示に戻します。</p>}
       {mode === "relocate" && <p>同じモデルの移転先を指定します。別のモデルは「モデルを追加」から登録してください。</p>}

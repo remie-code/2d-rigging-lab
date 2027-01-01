@@ -1,5 +1,6 @@
 import type { RuntimePlayerMappingSlot, RuntimePlayerMappingTarget } from "../../../../preload/model-mapping-bridge-contract";
 import type { NeutralChannelState, NeutralSnapshot } from "./channel-neutral-state";
+import type { GazeChannelState } from "./channel-gaze-state";
 import type { RuntimePlayerControlChannelDiagnosticSink } from "./fire-diagnostics";
 import { reservedForLipSync, semanticAxis } from "./motion-transition";
 import type { NeutralContext } from "./neutral-context";
@@ -10,6 +11,7 @@ import type { SpeechMotionState } from "./speech-motion-state";
 export type NeutralMotionOptions = {
   readonly snapshot: NeutralMotionSnapshot;
   readonly channel: NeutralChannelState;
+  readonly gaze?: GazeChannelState;
   readonly random?: () => number;
   readonly diagnosticSink?: RuntimePlayerControlChannelDiagnosticSink;
 };

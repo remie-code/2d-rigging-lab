@@ -1,4 +1,4 @@
-import { profileSaveDeclined, type CharacterList, type ModelKind } from "../../preload/character-bridge-contract";
+import { autonomousThreeDUnsupported, profileSaveDeclined, type CharacterList, type ModelKind } from "../../preload/character-bridge-contract";
 import type { CharacterSelection } from "./use-character-selection";
 
 function labels<T extends { name: string }>(items: readonly T[]) {
@@ -15,7 +15,8 @@ function labels<T extends { name: string }>(items: readonly T[]) {
 export function characterDisplay(selection: CharacterSelection | null, tracking: boolean, management = false) {
   const status = selection?.status;
   const list = selection?.list;
-  const supports3d = tracking && status?.supports3d !== false;
+  // Older Stage snapshots omitted this capability and only supported tracking.
+  const supports3d = status?.supports3d ?? tracking;
   const byOwner = new Map<string, CharacterList["models"][number][]>();
   for (const m of list?.models ?? []) {
     if (!management && m.kind === "3d" && !supports3d) continue;
@@ -50,6 +51,7 @@ export function characterDisplay(selection: CharacterSelection | null, tracking:
     missing ? ["登録解除済み", "登録が解除されました。別の姿を選んでください。"] :
     selection.retryFailed ? ["再試行失敗", "ステージと通信できません。もう一度お試しください。"] :
     status?.errorMessage === profileSaveDeclined ? ["設定が未保存", profileSaveDeclined] :
+    status?.errorMessage === autonomousThreeDUnsupported ? ["3Dの更新が必要", autonomousThreeDUnsupported] :
     readFailure ? ["復元失敗", "以前のモデルまたはステージ設定を読み込めません。保存先と参照先を確認してください。"] :
     status?.errorMessage || selection.failedSelection || mismatch ?
       ["切替が未反映", "選択した姿を表示できません。登録内容と参照先を確認してください。"] :

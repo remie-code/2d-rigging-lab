@@ -10,6 +10,16 @@
 
 仕草の再生を実際に開始したとき、選択時のスナップショットで `reportGesture(gestureId)` を呼ぶ。置き換えられたスナップショットや不正な ID は `false`。有効ならその状態を送った接続だけに `neutral.gesture` を送る。戻り値は送信を試みたことを表し、相手側でのログ保存は保証しない。単独時に必要な観測は Player 内で行う。
 
+## 画面の動きへの反応
+
+`intent.gaze` は [視線の契約](channel-intent-gaze-payload-schema.json) に従う。現在の身体が対応し、`supportedKinds` に含まれるときだけ送る。現行の `bodyRevision` は必須。観測の `generation` とその世代内の `seq` は発話・場とは独立し、同じ接続からの逆行や重複は拒否する。
+
+画面左上を原点に `x, y, strength` を 0〜1 で表す。受信から `ttlMs`（整数1〜1000）の間、同じ接続の attention が game のときだけ参照する。画面から目を外す、場を移る、clear を受ける、期限が切れる、接続や身体が替わる、のいずれかで破棄する。新しい観測が届くまで復活しない。
+
+視線だけを送っても場の所有者は変わらない。最初の待機文脈の受信前や、場の所有者と異なる接続からの視線・解除は `invalidPayload` で拒否する。
+
+3D は一時仕草の開始を Unity が通知した時点で、現身体、接続、場、選択通番と ID を照合し、一度だけ `neutral.gesture` を返す。同じ3軸の再送は許容し、選択後に1軸でも変わっていれば、元の値に戻っていても古い開始通知は捨てる。
+
 ## Soul
 
 `connectChannel` と `createLazyChannel` が `sendNeutral` と `onNeutralGesture` を提供する。次の例は接続済みの lazy channel を使う。

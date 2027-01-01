@@ -2,6 +2,50 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Runtime Player Control Channel worked exchange examples (C4 §3/§8)",
   "description": "Pure-JSON message sequences the soul zone reads to learn the wire contract. `direction` is serverToClient (器 -> 魂) or clientToServer (魂 -> 器). The happy path is connect -> server.hello -> intent.set -> accepted; each rejection code has one rejected example. The 器 keeps the connection open for every rejection (C4 §3.5).",
+  "bodyChange": {
+    "description": "One connection. Clear all candidates during exchange, then publish only the new body's playable pairs.",
+    "messages": [
+      {
+        "direction": "serverToClient",
+        "message": {
+          "v": 1, "kind": "server.hello",
+          "payload": {
+            "protocol": 1, "bodyRevision": 0,
+            "supportedKinds": ["intent.set", "intent.envelope", "intent.speech", "intent.speechStream", "intent.motion", "intent.neutral", "intent.gaze"],
+            "speechMotions": {
+              "performances": { "ask": "Ask" }, "attentionTargets": { "partner": "Partner" },
+              "pairs": [{ "performanceId": "ask", "attentionTargetId": "partner", "clipId": "ask" }]
+            }
+          }
+        }
+      },
+      {
+        "direction": "serverToClient",
+        "message": {
+          "v": 1, "kind": "server.capabilities",
+          "payload": {
+            "protocol": 1, "bodyRevision": 1,
+            "supportedKinds": ["intent.set", "intent.envelope", "intent.speech", "intent.speechStream", "intent.motion", "intent.neutral"],
+            "speechMotions": { "performances": {}, "attentionTargets": {}, "pairs": [] }
+          }
+        }
+      },
+      {
+        "direction": "serverToClient",
+        "message": {
+          "v": 1, "kind": "server.capabilities",
+          "payload": {
+            "protocol": 1, "bodyRevision": 2,
+            "supportedKinds": ["intent.set", "intent.envelope", "intent.speech", "intent.speechStream", "intent.motion", "intent.neutral", "intent.gaze"],
+            "speechMotions": {
+              "performances": { "wave": "Wave" }, "attentionTargets": { "viewers": "Viewers" },
+              "pairs": [{ "performanceId": "wave", "attentionTargetId": "viewers", "clipId": "wave-3d" }]
+            }
+          }
+        }
+      }
+    ]
+  },
   "happyPath": {
     "description": "Connect, receive capabilities, set one intent, get accepted.",
     "messages": [

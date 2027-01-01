@@ -2,6 +2,7 @@ import {
   runtimePlayerControlChannelProtocolVersion,
   runtimePlayerControlChannelSupportedKinds,
   type RuntimePlayerControlChannelAcceptedResponse,
+  type RuntimePlayerControlChannelCapabilities,
   type RuntimePlayerControlChannelRejectedResponse,
   type RuntimePlayerControlChannelRejectionCode,
   type RuntimePlayerControlChannelRequestEnvelope,
@@ -48,18 +49,40 @@ export function parseControlChannelRequestEnvelope(
   };
 }
 
-export function createControlChannelServerHello(speechMotions?: SpeechMotionCatalog, neutralEnabled = false):
+export function createControlChannelServerHello(speechMotions?: SpeechMotionCatalog, neutralEnabled = false, bodyRevision?: number, gazeEnabled = false):
   RuntimePlayerControlChannelServerHello {
+  if (bodyRevision !== undefined && (!Number.isSafeInteger(bodyRevision) || bodyRevision < 0 || !speechMotions)) {
+    throw new Error("A versioned hello requires a valid body revision and full catalog.");
+  }
   return {
     v: runtimePlayerControlChannelProtocolVersion,
     kind: "server.hello",
     payload: {
       protocol: runtimePlayerControlChannelProtocolVersion,
-      supportedKinds: neutralEnabled ? runtimePlayerControlChannelSupportedKinds
-        : runtimePlayerControlChannelSupportedKinds.filter((kind) => kind !== "intent.neutral"),
-      ...(speechMotions ? { speechMotions } : {})
+      supportedKinds: runtimePlayerControlChannelSupportedKinds.filter(kind =>
+        (kind !== "intent.neutral" || neutralEnabled) &&
+        (kind !== "intent.gaze" || (gazeEnabled && neutralEnabled && bodyRevision !== undefined))),
+      ...(speechMotions ? { speechMotions } : {}),
+      ...(bodyRevision !== undefined ? { bodyRevision } : {})
     }
   };
+}
+
+export function createControlChannelCapabilities(
+  speechMotions: SpeechMotionCatalog, bodyRevision: number, neutralEnabled = false, gazeEnabled = false
+): RuntimePlayerControlChannelCapabilities {
+  const { payload } = createControlChannelServerHello(speechMotions, neutralEnabled, bodyRevision, gazeEnabled);
+  return {
+    v: runtimePlayerControlChannelProtocolVersion,
+    kind: "server.capabilities",
+    payload: { ...payload, bodyRevision, speechMotions }
+  };
+}
+
+/** A legacy client only knows the catalog from its own initial hello. */
+export function acceptsBodyRevision(value: unknown, current: number, initial: number): boolean {
+  return Number.isSafeInteger(current) && current >= 0 &&
+    (value === undefined ? current === initial : value === current);
 }
 
 export function createControlChannelAcceptedResponse(

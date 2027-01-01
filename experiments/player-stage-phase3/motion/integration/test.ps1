@@ -12,6 +12,8 @@ Add-Type -CompilerOptions '/define:STAGE_MOTION_REPLAY' -Path @(
     "$stage/Motion/Body/BodyMotion.cs"
     "$stage/Motion/Face/FaceDriver.cs"
     "$stage/Motion/Face/FaceResponse.cs"
+    "$stage/Motion/Face/ExpressionDriver.cs"
+    "$stage/Motion/Face/ExpressionResponse.cs"
     "$PSScriptRoot/StandIns.cs"
     "$PSScriptRoot/StageMotionTests.cs"
 )
