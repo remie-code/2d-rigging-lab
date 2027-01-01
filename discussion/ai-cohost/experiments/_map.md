@@ -1,5 +1,6 @@
 # AI Cohost Experiments Map
 
+- [3D演技52本と画面を見る3姿勢](stage3d-neutral-gaze.md)　実配信の区画別スコア、視線の基準比較、映画館版の評価とローカル試作の所在。
 - [チャッピーの3D演技と6通りの移行](stage3d-motion-continuity.md)　振り向き、5本の追加演技、笑いの再試作、個別調整と共通機構、t18・t19の比較と再現手順。
 
 - [白銀の城での長期的直観](long-term-intuition-silver-palace-2026-12-29.md)　77発話と過去の共有体験、呼び名の仮説、再照合の限界。ログは増やさない。

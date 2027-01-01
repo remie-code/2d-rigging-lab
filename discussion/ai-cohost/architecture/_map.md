@@ -2,6 +2,7 @@
 
 - [逐次発話の中断対策](speech-failure-isolation.md)　本文と読み上げ、先行文の保護、失敗記録。
 
+- [3Dの発話演技・ニュートラル姿勢・視線](stage3d-neutral-gaze.md)　正面のスクリーン、呼吸を入れない理由、画面変化への反射、モデル更新時の分担。
 - [3D演技と姿勢の引き継ぎ](stage3d-motion-continuity.md)　演技ごとに作るもの、再生時に引き継ぐもの、未検証の割り込み。
 
 > `ai-cohost/architecture/` の地図。設計方向・設計判断を保持する。裏付けとなる調査事実は research/ に分離。
