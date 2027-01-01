@@ -110,6 +110,8 @@ export function settingsFromSnapshot(s) {
     visionHistory: (s && s.visionHistory) ?? null,
     visualIntuition: s?.visualIntuition ?? null,
     visualIntuitionRevision: s?.visualIntuitionRevision ?? null,
+    screenGaze: s?.screenGaze ?? null,
+    screenGazeRevision: s?.screenGazeRevision ?? null,
     longTermIntuition: s?.longTermIntuition ?? null,
     longTermIntuitionStatus: s?.longTermIntuitionStatus ?? null,
     longTermIntuitionRevision: s?.longTermIntuitionRevision ?? null,
@@ -159,15 +161,23 @@ export function settingsFromSnapshot(s) {
  * @param {ReturnType<typeof settingsFromSnapshot>} current
  * @param {{ streamPrep?: any; streamPrepRevision?: number | null; directAudioSupported?: boolean | null;
  *   visualIntuition?: any; visualIntuitionRevision?: number | null;
+ *   screenGaze?: any; screenGazeRevision?: number | null;
  *   longTermIntuition?: any; longTermIntuitionStatus?: any; longTermIntuitionRevision?: number | null }} incoming
  */
 export function mergeStreamPrepSnapshot(current, incoming) {
-  // 直感は音声・OCR と版が独立。片方だけの保存応答でも、もう片方を巻き戻さない。
+  // 直感・視線・音声と OCR の版は独立。個別の保存応答で他の設定を巻き戻さない。
   if (incoming.visualIntuition && (incoming.visualIntuitionRevision ?? -1) >= (current.visualIntuitionRevision ?? -1)) {
     current = {
       ...current,
       visualIntuition: incoming.visualIntuition,
       visualIntuitionRevision: incoming.visualIntuitionRevision ?? null
+    };
+  }
+  if (incoming.screenGaze && (incoming.screenGazeRevision ?? -1) >= (current.screenGazeRevision ?? -1)) {
+    current = {
+      ...current,
+      screenGaze: incoming.screenGaze,
+      screenGazeRevision: incoming.screenGazeRevision ?? null
     };
   }
   // 長期的直観は設定と稼働状態で同じ版を使う。保存中に準備が終わる場合もある。
@@ -202,6 +212,8 @@ export function mergeSettingsSnapshot(previous, next) {
     windowCaptureRevision: capture.windowCaptureRevision,
     visualIntuition: previous.visualIntuition,
     visualIntuitionRevision: previous.visualIntuitionRevision,
+    screenGaze: previous.screenGaze,
+    screenGazeRevision: previous.screenGazeRevision,
     longTermIntuition: previous.longTermIntuition,
     longTermIntuitionStatus: previous.longTermIntuitionStatus,
     longTermIntuitionRevision: previous.longTermIntuitionRevision,

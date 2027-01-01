@@ -37,11 +37,17 @@ export function createVisualIntuition({
     pending = null;
   }
 
-  function reset() {
-    resetShortTerm();
+  function resetThoughts() {
+    maps.length = 0;
+    pending = null;
     memory.reset();
-    lastTick = -1;
     nextIndex = 0;
+  }
+
+  function reset() {
+    detector.reset();
+    resetThoughts();
+    lastTick = -1;
   }
 
   function finish() {
@@ -61,7 +67,7 @@ export function createVisualIntuition({
     }, values);
   }
 
-  function observe(tick, gray) {
+  function observe(tick, gray, { thinking = true, onScores } = {}) {
     if (!Number.isSafeInteger(tick) || tick <= lastTick || tick > Number.MAX_SAFE_INTEGER - WINDOW) {
       throw new RangeError("Expected increasing nonnegative 100 ms ticks");
     }
@@ -69,16 +75,18 @@ export function createVisualIntuition({
       throw new TypeError("Expected a 320x180 gray8 frame or null");
     }
 
-    // Settle [s, s+20) before touching the next sample, including when the
-    // deadline fell inside a long stall. No iteration over missing ticks.
-    const result = pending && tick >= pending.endTick ? finish() : null;
-    memory.expire(tick);
-    if (tick !== lastTick + 1) {
-      detector.reset();
-      maps.length = 0;
-    }
-    lastTick = tick;
+    // One score map feeds both consumers. The reflex does not wait for a
+    // thought to be confirmed, and cannot create a thought while it is off.
+    const gap = tick !== lastTick + 1;
+    if (gap) detector.reset();
     const frame = detector.observe(tick, gray);
+    onScores?.(frame?.scores ?? null);
+    // Settle [s, s+20) with the previous tick's maps before adding this one.
+    const result = thinking && pending && tick >= pending.endTick ? finish() : null;
+    lastTick = tick;
+    if (!thinking) return { confirmed: null, started: null };
+    memory.expire(tick);
+    if (gap) maps.length = 0;
     let started = null;
     if (frame) {
       maps.push(frame.scores);
@@ -97,5 +105,5 @@ export function createVisualIntuition({
     return { confirmed: result?.confirmed ?? null, started };
   }
 
-  return { observe, resetShortTerm, reset, stats: memory.stats };
+  return { observe, resetThoughts, resetShortTerm, reset, stats: memory.stats };
 }

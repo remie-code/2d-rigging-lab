@@ -17,6 +17,7 @@ import { createNeutralObservers, undelivered } from "./neutral-channel.mjs";
  * @param {typeof createSpeechSentencePlayback} [options.createMotion]  発話モーション判定のテスト差し替え口。
  * @param {(event: string, fields?: Record<string, unknown>) => void} [options.onTrace] passive diagnostics hook.
  * @returns {{
+ *   gazeTarget: () => import("./channel-client.mjs").GazeTarget | null;
  *   sendNeutral: (request: import("./neutral-channel.mjs").NeutralRequest, expectedConnectionGeneration?: number) => Promise<import("./neutral-channel.mjs").NeutralOutcome>;
  *   onNeutralGesture: (listener: (event: import("./neutral-channel.mjs").NeutralGesture) => void) => () => void;
  *   onSpeechMotionAccepted: (listener: (motion: {performanceId:string, attentionTargetId:string}) => void) => () => void;
@@ -48,8 +49,12 @@ export function createLazyChannel(url, options = {}) {
   /** @type {"unset" | "idle" | "connecting" | "connected" | "error"} */
   let connState = currentUrl == null ? "unset" : "idle";
   let connectionGeneration = 0;
+  let connectedChannel = null;
+  let gaze = null;
   let speechMotion = null;
   const retireSpeechMotion = () => {
+    connectedChannel = null;
+    gaze = null;
     const previous = speechMotion;
     speechMotion = null;
     void previous?.retire();
@@ -78,6 +83,7 @@ export function createLazyChannel(url, options = {}) {
         .then((channel) => {
           if (channelPromise === pending) {
             connState = "connected";
+            connectedChannel = channel;
             channel.onNeutralGesture?.((event) => {
               if (channelPromise === pending) neutralObservers.emit(event);
             });
@@ -127,6 +133,20 @@ export function createLazyChannel(url, options = {}) {
   };
 
   return {
+    // Only an already open connection can receive a short-lived screen reflex.
+    gazeTarget() {
+      const target = connectedChannel?.gazeTarget?.();
+      if (!target) return null;
+      if (gaze?.target !== target) {
+        const current = () => connectedChannel?.gazeTarget?.() === target;
+        gaze = { target, async send(request) {
+          if (!current()) return "undelivered";
+          const result = await target(request);
+          return current() ? result : "undelivered";
+        } };
+      }
+      return gaze.send;
+    },
     onNeutralGesture: neutralObservers.subscribe,
     onSpeechMotionAccepted(listener) {
       performanceListeners.add(listener);
@@ -221,13 +241,13 @@ export function createLazyChannel(url, options = {}) {
     speechSentencePlayback() {
       if (!speechMotion) {
         const motion = createMotion({
-          async getCatalog() {
-            if (speechMotion !== motion) return null;
-            const pending = ensure();
-            const channel = await pending;
-            return speechMotion === motion && channelPromise === pending ? channel.speechMotions : null;
-          },
           channel: {
+            async resolveMotionSource() {
+              if (speechMotion !== motion) return null;
+              const pending = ensure();
+              const channel = await pending;
+              return speechMotion === motion && channelPromise === pending ? channel : null;
+            },
             async sendMotion(intent) {
               // Only the venue present at dispatch may observe a late play reply.
               const listeners = intent.op === "play" ? [...performanceListeners] : [];
@@ -240,10 +260,12 @@ export function createLazyChannel(url, options = {}) {
                   diagnosticStage: "control_channel.preflight"
                 });
               });
-              if (speechMotion !== motion || channelPromise !== pending) throw retiredError();
+              const current = () => speechMotion === motion && channelPromise === pending &&
+                channel.bodyRevision === intent.bodyRevision;
+              if (!current()) throw retiredError();
               try {
                 const reply = await channel.sendMotion(intent);
-                if (reply?.result === "accepted" && speechMotion === motion && channelPromise === pending) {
+                if (reply?.result === "accepted" && current()) {
                   for (const listener of listeners) {
                     if (!performanceListeners.has(listener)) continue;
                     try {
@@ -257,7 +279,7 @@ export function createLazyChannel(url, options = {}) {
                 }
                 return reply;
               } catch (error) {
-                invalidateExact(pending, error);
+                if (current()) invalidateExact(pending, error);
                 throw error;
               }
             }

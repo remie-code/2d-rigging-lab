@@ -399,6 +399,7 @@ test("settingsFromSnapshot: 設定系現況の取り出し（欠落は null・ap
   assert.deepEqual(settingsFromSnapshot(null), {
     channel: null, visionTarget: null, windowCapture: null, windowCaptureRevision: null, visionHistory: null,
     visualIntuition: null, visualIntuitionRevision: null, selfFire: null, verbosity: null, audioDevice: null, chat: null,
+    screenGaze: null, screenGazeRevision: null,
     longTermIntuition: null, longTermIntuitionStatus: null, longTermIntuitionRevision: null,
     bargeIn: null, // 「朗読と合いの手」: gate 未生成なら null（selfFire と同型）。
     speakStart: null, // speak-now 合意 §5: scheduler 未生成なら null（verbosity と同型）。
@@ -422,6 +423,7 @@ test("settingsFromSnapshot: 設定系現況の取り出し（欠落は null・ap
     windowCaptureRevision: 42,
     visionHistory: { frameCount: 3, intervalMs: 500 },
     visualIntuition: { stream: false, discord: true }, visualIntuitionRevision: 7,
+    screenGaze: { stream: true, discord: false }, screenGazeRevision: 9,
     longTermIntuition: { stream: { enabled: true, threshold: 0.925 }, discord: { enabled: false, threshold: 0.9 } },
     longTermIntuitionStatus: { stream: { state: "ready" }, discord: { state: "stopped" } }, longTermIntuitionRevision: 8,
     selfFire: { enabled: true },

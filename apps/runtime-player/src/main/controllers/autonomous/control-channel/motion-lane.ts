@@ -28,6 +28,10 @@ export class MotionLane {
     return !this.#posture && !this.#foreground;
   }
 
+  get hasForeground(): boolean {
+    return this.#foreground !== undefined;
+  }
+
   active(now: number): boolean {
     return this.#foreground?.kind === "speech" && now < this.#foreground.releaseAt;
   }

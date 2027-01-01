@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using Newtonsoft.Json.Linq;
 using RiggingLab.Stage3D.Contract;
 using RiggingLab.Stage3D.Runtime;
+using RiggingLab.Stage3D.Input;
+using RiggingLab.Stage3D.Format;
 
 namespace RiggingLab.Stage3D.Transport
 {
@@ -12,6 +14,7 @@ namespace RiggingLab.Stage3D.Transport
         public StageTransport(string[] args) => Current = this;
         public readonly Queue<JObject> Requests = new Queue<JObject>();
         public readonly Queue<JObject> Replies = new Queue<JObject>();
+        public readonly StageAutonomousInbox Autonomous = new StageAutonomousInbox();
         public bool Disconnected { get; set; }
         public double NowMs { get; set; }
         public RiggingLab.Stage3D.Input.StageInputFrame ReadInput() => default;
@@ -47,7 +50,9 @@ namespace RiggingLab.Stage3D.Output
         public string Error { get; set; } = "OUTPUT_CONFLICT";
         public string Name { get; private set; }
         public void Start(string name, RenderTexture texture) { Name = name; State = StageSenderState.Starting; }
-        public void Send(long sampleSeq) { }
+        public int Sends { get; private set; }
+        public long LastSequence { get; private set; }
+        public void Send(long sampleSeq) { Sends++; LastSequence = sampleSeq; }
         public void Poll() { }
         public void Stop()
         {
@@ -60,14 +65,94 @@ namespace RiggingLab.Stage3D.Output
     }
 }
 
+namespace RiggingLab.Stage3D.Format
+{
+    sealed class StageModel
+    {
+        public string modelId => "model";
+        public string sha256 => "sha";
+        public object camera => null;
+        public object motion => null;
+    }
+
+    sealed class StageBindings { }
+
+    sealed class StageClip
+    {
+        public string Id, Kind;
+        public double DurationMs = 300, CueMs = 75;
+    }
+
+    sealed class StageMotionLibrary
+    {
+        public readonly Dictionary<string, StageClip> Speech = new Dictionary<string, StageClip>();
+        public readonly Dictionary<string, StageClip> Neutral = new Dictionary<string, StageClip>();
+        public readonly string[] Issues = Array.Empty<string>();
+        public object Calibration => null;
+        public JObject Capabilities => new JObject {
+            ["speechIds"] = new JArray(Speech.Keys), ["neutralIds"] = new JArray(Neutral.Keys)
+        };
+        public static StageMotionLibrary Load(JObject page, object model, object bindings, object root)
+        {
+            var library = new StageMotionLibrary();
+            foreach (string id in page["speech"].Values<string>())
+                library.Speech.Add(id, new StageClip { Id = id, Kind = "speech" });
+            foreach (string id in page["neutral"].Values<string>())
+                library.Neutral.Add(id, new StageClip { Id = id, Kind = id == "hold" ? "sustained" : "temporary" });
+            return library;
+        }
+    }
+}
+
 namespace RiggingLab.Stage3D.Motion
 {
+    sealed class AutonomousBody
+    {
+        public const double IdleSettleMs = 1200;
+        public float Contact => 0;
+        public float FootSlipMm => 0;
+        public float WristErrorMm => 0;
+    }
+
+    sealed class AutonomousDriver : IDisposable
+    {
+        public static Action OnCompleteTrace;
+        public void CompleteTrace() => OnCompleteTrace?.Invoke();
+        public static string Speech, Pose, Gesture;
+        public static float A;
+        public static bool HasGaze;
+        public static int Applied;
+        public static bool Disposed;
+        public AutonomousBody Body { get; } = new AutonomousBody();
+        public AutonomousGaze Reflex { get; } = new AutonomousGaze();
+        public static long PlaySeq;
+        public static double ClipMs;
+        public AutonomousDriver(object bindings, object profile, StageMotion motion, object calibration,
+            object root, Random random) { Disposed = false; Applied = 0; }
+        public void Apply(AutonomousFrame frame, double nowMs, float dt, StageClip speech, double speechMs, long playSeq,
+            StageClip pose, double poseMs, StageClip gesture, double gestureMs, bool interrupted)
+        {
+            A = frame?.Vowels[0] ?? 0;
+            HasGaze = frame?.Gaze != null;
+            Applied++;
+            PlaySeq = playSeq;
+            ClipMs = speechMs;
+            Speech = speech?.Id;
+            Pose = pose?.Id;
+            Gesture = gesture?.Id;
+        }
+        public void Dispose() => Disposed = true;
+    }
+
     sealed class StageMotion
     {
         public static float LastDt;
         public StageMotion(object root, object bindings, object profile) { }
+        bool autonomous;
+        public void ActivateAutonomous() => autonomous = true;
         public void Tick(object input, object hands, float dt)
         {
+            if (autonomous) throw new Exception("Tracking input after autonomous activation");
             if (hands != Transport.StageTransport.Current) throw new Exception("Missing hand input");
             LastDt = dt;
         }
@@ -97,10 +182,10 @@ namespace RiggingLab.Stage3D.Runtime
         {
             if (path == "missing") throw new System.IO.FileNotFoundException();
         }
-        public (string modelId, string sha256, object camera, object motion) Model => ("model", "sha", null, null);
+        public StageModel Model { get; } = new StageModel();
         public StageAvatar Actor => this;
-        public object transform => null;
-        public object Bindings => null;
+        public UnityEngine.Transform transform => null;
+        public StageBindings Bindings => null;
         public void Dispose() { }
     }
 
@@ -110,7 +195,7 @@ namespace RiggingLab.Stage3D.Runtime
     {
         public static int Count;
         public static bool Disposed;
-        public StageRenderer(object camera) { Count = 0; Disposed = false; }
+        public StageRenderer(object camera) { Count = Transfers = 0; Disposed = false; }
         public RenderTexture Output { get; private set; }
         public static int Transfers { get; private set; }
         RenderTexture transfer;

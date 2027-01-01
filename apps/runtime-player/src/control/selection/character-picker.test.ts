@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { CharacterApi, CharacterList, CharacterSelectionStatus } from "../../preload/character-bridge-contract";
+import { autonomousThreeDUnsupported, type CharacterApi, type CharacterList, type CharacterSelectionStatus } from "../../preload/character-bridge-contract";
 import { CharacterIdentity, CharacterPicker, type CharacterSelection } from "./index";
 import { characterDisplay } from "./character-display";
 import { createCharacterSession } from "./use-character-selection";
@@ -61,10 +61,10 @@ describe("compact character selection", () => {
     expect(characterDisplay({ ...snapshot(), list: onlyOther }, true).target("3d")).toBeUndefined();
   });
 
-  it("never exposes a 3D choice to a partner and honors a temporary unavailability", () => {
-    expect(render(snapshot(), false)).not.toContain("3D");
-    expect(characterDisplay(snapshot(), false).target("3d")).toBeUndefined();
-    expect(characterDisplay(snapshot({ supports3d: false }), true).target("3d")).toBeUndefined();
+  it.each([true, false])("offers the Stage's 3D capability regardless of tracking=%s", tracking => {
+    expect(render(snapshot(), tracking)).toContain("3D");
+    expect(characterDisplay(snapshot(), tracking).target("3d")).toBe("v2");
+    expect(characterDisplay(snapshot({ supports3d: false }), tracking).target("3d")).toBeUndefined();
   });
 
   it("uses the registered thumbnail on both surfaces, keeping long names and all entries accessible", () => {
@@ -104,6 +104,16 @@ describe("compact character selection", () => {
       .toBe("復元失敗");
     expect(characterDisplay(snapshot({ savedModelId: "a1" }), true).problem).toBe("設定が未保存");
     expect(characterDisplay({ ...snapshot(), retryFailed: true }, true).problem).toBe("再試行失敗");
+  });
+
+  it("explains how to retry a 3D selection with an older player", () => {
+    const selection = snapshot({
+      displayedKind: null, displayedModelId: null, requestedModelId: "v2", errorMessage: autonomousThreeDUnsupported
+    });
+    const view = characterDisplay(selection, false);
+    expect(view.details).toContain(autonomousThreeDUnsupported);
+    expect(view.details).toContain("冬");
+    expect(view.retry).toBe(selection.retry);
   });
 });
 

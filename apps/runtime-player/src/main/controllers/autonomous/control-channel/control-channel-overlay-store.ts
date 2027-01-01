@@ -60,6 +60,7 @@ import {
 } from "./slot-curve-state";
 import { SpeechMotionState, type SpeechMotionRequest } from "./speech-motion-state";
 import { AutonomousNeutralMotion, type NeutralMotionOptions } from "./autonomous-neutral-motion";
+import { ScreenGaze } from "../../../models/two-d/mapping/screen-gaze";
 import type { RuntimePlayerMappingSlot, RuntimePlayerMappingTarget } from "../../../../preload/model-mapping-bridge-contract";
 import { runtimePlayerControlChannelSpeechStreamMaxUtteranceLength } from "../../../control-channel/contract/channel-protocol-contract";
 import {
@@ -145,6 +146,7 @@ export class RuntimePlayerControlChannelOverlayStore {
   #modelBound = false;
   #neutralOptions?: NeutralMotionOptions;
   #neutral: AutonomousNeutralMotion | undefined;
+  #gaze: ScreenGaze | undefined;
 
   /** Configure once before the first model loads, whether or not the socket opens. */
   configureNeutralMotion(options: NeutralMotionOptions): void {
@@ -153,10 +155,11 @@ export class RuntimePlayerControlChannelOverlayStore {
 
   bindNeutralMotionModel(parameters: readonly RuntimePlayerMappingTarget[], slots: readonly RuntimePlayerMappingSlot[]): void {
     // A second load replaces the body even when neutral motion is unavailable.
-    if (this.#modelBound) this.clearAll();
+    if (this.#modelBound) this.clearBody();
     this.#modelBound = true;
     if (this.#neutralOptions) {
       this.#neutral = new AutonomousNeutralMotion(this.#neutralOptions, this.#motion, parameters, slots);
+      if (this.#neutralOptions.gaze) this.#gaze = new ScreenGaze(this.#neutralOptions.gaze, slots);
     }
   }
 
@@ -182,7 +185,8 @@ export class RuntimePlayerControlChannelOverlayStore {
   }
 
   resolveSpeechMotionModelParameters(nowMs: number, base: Record<string, number>): Record<string, number> {
-    return this.#motion.sampleModelParameters(nowMs, base);
+    const pose = this.#motion.sampleModelParameters(nowMs, base);
+    return this.#gaze?.apply(nowMs, pose, (id, slot) => this.#curves.has(slot) || this.#motion.hasForeground(id)) ?? pose;
   }
   readonly #curves = new Map<string, SlotCurveState>();
   /** The single live speech timeline (C6, 一発話=一タイムライン §7 裁定4), or null. */
@@ -354,23 +358,30 @@ export class RuntimePlayerControlChannelOverlayStore {
     };
   }
 
-  /**
-   * Hard-drop every curve (immediate, no release). Used only where there is no
-   * living body to ease toward — model unload / runtime-export teardown
-   * (runtime-player-main.ts). Client disconnect uses {@link releaseAll} instead.
-   */
-  clearAll(): void {
+  /** Stop the whole group together. A per-slot curve would break the 3D vowel sum. */
+  interruptSpeech(nowMs: number): void {
+    this.#yieldSpeechForSlot(RUNTIME_PLAYER_SPEECH_MOUTH_OPEN_SLOT, nowMs);
+  }
+
+  /** Drop model-bound inputs. The Stage's speech clock continues even with no frame consumer. */
+  clearBody(): void {
     this.#modelBound = false;
     this.#neutral = undefined;
+    this.#gaze = undefined;
     this.#motion.clear();
     this.#curves.clear();
-    this.#speech = null;
-    this.#stream = null;
     // An intent can arrive before the new model's first snapshot. Its attack
     // must start with the same clock and feedback as a newly created store.
     this.#lastNowMs = 0;
     this.#lastBaseValues = {};
     this.#lastResolved = {};
+  }
+
+  /** Explicit stop also retires any utterance. Disconnect uses releaseAll instead. */
+  clearAll(): void {
+    this.clearBody();
+    this.#speech = null;
+    this.#stream = null;
   }
 
   /**
@@ -381,10 +392,11 @@ export class RuntimePlayerControlChannelOverlayStore {
    * forced-released the same way — the 6 mouth slots ease from their current values to
    * base (口がすっと閉じる, §2.8). An open streamed utterance is stopped with it.
    */
-  releaseAll(nowMs: number, motionOwner?: number): void {
+  releaseAll(nowMs: number, motionOwner?: number, preserveSpeech = false): void {
     this.#motion.disconnect(nowMs, motionOwner);
     this.#lastNowMs = nowMs;
     for (const [slotId, curve] of this.#curves) {
+      if (preserveSpeech && isSpeechMouthGroupSlot(slotId)) continue;
       const sample = sampleSlotCurve(curve, nowMs, this.#livingBase(slotId));
       if (sample.done) {
         this.#curves.delete(slotId);
@@ -396,8 +408,10 @@ export class RuntimePlayerControlChannelOverlayStore {
         forcedReleaseFromValue: sample.value
       });
     }
-    this.#stream = null;
-    this.#forceReleaseSpeech(nowMs);
+    if (!preserveSpeech) {
+      this.#stream = null;
+      this.#forceReleaseSpeech(nowMs);
+    }
   }
 
   /**

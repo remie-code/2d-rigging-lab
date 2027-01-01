@@ -5,7 +5,7 @@ using Newtonsoft.Json.Linq;
 using RiggingLab.Stage3D.Format;
 using UnityEngine;
 
-static class FormatTests
+static partial class FormatTests
 {
     static int rejected;
     static string fixture;
@@ -191,16 +191,8 @@ static class FormatTests
         Invalid("Duplicate shape", m => m.shapes[0].name = m.shapes[1].name);
     }
 
-    static void FingerBindings(StageModel model, Transform root, SkinnedMeshRenderer skin)
+    static RolePath[] FingerPaths(StageModel model)
     {
-        if (StageFormat.Serialize(model).Contains("\"fingers\"") || StageFormat.Bind(model, root).Fingers.Count != 0)
-            throw new Exception("Legacy model gained fingers");
-        var json = JObject.Parse(fixture);
-        json["fingers"] = JValue.CreateNull();
-        Reject("fingers", () => StageFormat.Parse(json.ToString()));
-        json["fingers"] = new JArray();
-        Reject("fingers", () => StageFormat.Parse(json.ToString()));
-
         var paths = new System.Collections.Generic.List<RolePath>();
         foreach (string side in new[] { ".L", ".R" })
         foreach (string digit in new[] { "Thumb", "Index", "Middle", "Ring", "Little" })
@@ -212,6 +204,20 @@ static class FormatTests
                 paths.Add(new RolePath { role = digit + i + side, path = path });
             }
         }
+        return paths.ToArray();
+    }
+
+    static void FingerBindings(StageModel model, Transform root, SkinnedMeshRenderer skin)
+    {
+        if (StageFormat.Serialize(model).Contains("\"fingers\"") || StageFormat.Bind(model, root).Fingers.Count != 0)
+            throw new Exception("Legacy model gained fingers");
+        var json = JObject.Parse(fixture);
+        json["fingers"] = JValue.CreateNull();
+        Reject("fingers", () => StageFormat.Parse(json.ToString()));
+        json["fingers"] = new JArray();
+        Reject("fingers", () => StageFormat.Parse(json.ToString()));
+
+        var paths = FingerPaths(model);
         model.fingers = paths.Take(29).ToArray();
         Reject("Little3.R", () => StageFormat.Validate(model));
         model.fingers = paths.AsEnumerable().Reverse().ToArray();
@@ -231,8 +237,11 @@ static class FormatTests
         skin.bones = bones.Concat(transforms).ToArray();
         skin.sharedMesh.bindposeCount = skin.bones.Length;
         var bound = StageFormat.Bind(StageFormat.Parse(StageFormat.Serialize(model)), root);
-        if (bound.Fingers.Count != 30 || bound.Fingers[first.role] != transforms[0] || bound.Bones.Count != 85)
+        if (bound.Fingers.Count != 30 || bound.Fingers[first.role] != transforms[0] || bound.Bones.Count != model.bones.Length)
             throw new Exception("Finger round trip");
+        var calibrated = StageFormat.BindCalibration(StageFormat.ParseCalibration(calibrationFixture), model, root, bound);
+        if (!calibrated.HasChinRight || !calibrated.HasPlantedFeet)
+            throw new Exception("Expected finger and leg bindings to enable contact and planted feet");
         first.path = model.bones.Single(b => b.role == "Hand.L").path + "/wrong";
         root.EnsurePath(first.path);
         Reject("Wrong parent", () => StageFormat.Bind(model, root));
@@ -286,9 +295,8 @@ static class FormatTests
         skin.sharedMesh.bindposeCount = bones.Length;
     }
 
-    static void BindScene()
+    static Transform Scene(StageModel model)
     {
-        var model = Read();
         var root = new Transform();
         var rig = model.bones.ToDictionary(b => b.role, b => root.EnsurePath(b.path));
         foreach (var entry in model.renderers)
@@ -302,12 +310,21 @@ static class FormatTests
             };
             node.skins = new[] { skin };
         }
+        return root;
+    }
+
+    static void BindScene()
+    {
+        var model = Read();
+        var root = Scene(model);
         var bindings = StageFormat.Bind(model, root);
+        var rig = bindings.Bones;
         if (bindings.Bones.Count != 85 || bindings.Renderers.Count != 2 || bindings.Shapes.Count != 7 ||
             bindings.Bones["Tie04"] != rig["Tie04"] || bindings.Shapes["Blink"] != 6 ||
             bindings.Renderers["Portrait"] != root.EnsurePath("Skins/face").skins.Single())
             throw new Exception("Incorrect binding result");
 
+        TestCalibration(model, root, bindings);
         FingerBindings(model, root, bindings.Renderers["Portrait"]);
         SleeveBindings(model, root, bindings.Renderers["Garment"]);
         void Fail(string target) => Reject(target, () => StageFormat.Bind(model, root));
@@ -422,13 +439,23 @@ static class FormatTests
 
     internal static void Main(string[] args)
     {
+        if (args[0] == "--distribution")
+        {
+            TestDistribution(args[1], args[2]);
+            return;
+        }
         fixture = File.ReadAllText(args[0]);
+        var directory = Path.GetDirectoryName(args[0]);
+        calibrationFixture = File.ReadAllText(Path.Combine(directory, "valid.calibration.json"));
         ParseManifest();
         BlinkSensitivity();
         ParseMotionAndMigration();
         ValidateManifest();
         BindScene();
         PivotModel();
+        ExpressionModels(directory);
+        CalibrationFormat();
+        MotionLibrary(directory);
         Console.WriteLine($"PASS: v1 and v2 bindings, limits, serialization and {rejected} rejections.");
     }
 }

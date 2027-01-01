@@ -3,6 +3,7 @@ import { RuntimeChild } from "./runtime-child";
 import { ThreeDRuntimeError } from "./runtime-error";
 import { InputDelivery } from "./input-delivery";
 import { HandTransport } from "./hand-transport";
+import { AutonomousTransport } from "./autonomous-transport";
 import type {
   ThreeDConfigure, ThreeDFrame, ThreeDInputSample, ThreeDRuntime, ThreeDRuntimeOptions, ThreeDView
 } from "./three-d-runtime";
@@ -44,6 +45,8 @@ interface Pending {
 
 export class RuntimeSession implements ThreeDRuntime {
   hand?: HandTransport;
+  autonomous?: AutonomousTransport;
+  private inputSource: "tracking" | "autonomous" | undefined;
   private readonly config: ThreeDConfigure;
   private readonly timeouts: typeof defaults;
   private readonly input: InputDelivery;
@@ -135,7 +138,17 @@ export class RuntimeSession implements ThreeDRuntime {
       check(this.sameSize(message), "3D runtime initial frame size mismatch");
       check(message.enabled === false, "3D runtime enabled output before authorization");
       if (message.supportsHandTracking === true) {
-        this.hand = new HandTransport(this.child, this.timeouts.inputMs);
+        this.hand = new HandTransport(this.child, this.timeouts.inputMs, () => this.claim("tracking"));
+      }
+      if (message.supportsAutonomousV1 === true) {
+        this.autonomous = new AutonomousTransport(
+          this.config, () => this.claim("autonomous"),
+          (type, fields, expected, apply) => this.request(type, fields, expected, apply,
+            type === "autonomousActivate" ? this.timeouts.controlMs : this.timeouts.inputMs),
+          error => { if (this.phase === "running") this.fail(error); },
+          this.options.nowMs ?? (() => performance.now()),
+          message.supportsGazeEpoch === true
+        );
       }
       clearTimeout(this.deadline);
       this.phase = "running";
@@ -187,7 +200,9 @@ export class RuntimeSession implements ThreeDRuntime {
     }
     if (replyTo === undefined) {
       check(this.phase !== "starting");
-      if (type === "previewState") {
+      if (type === "autonomousGestureStarted" && this.autonomous) {
+        this.autonomous.gesture(message);
+      } else if (type === "previewState") {
         check(typeof message.visible === "boolean");
         if (this.phase === "running") this.options.onPreviewState?.(message.visible);
       } else if (type === "viewChanged") {
@@ -295,8 +310,14 @@ export class RuntimeSession implements ThreeDRuntime {
       .finally(() => { this.pinging = undefined; });
   }
 
+  private claim(source: "tracking" | "autonomous"): boolean {
+    if (this.phase !== "running") return false;
+    this.inputSource ??= source;
+    return this.inputSource === source;
+  }
+
   sendInput(sample: ThreeDInputSample): void {
-    if (this.phase === "running") this.input.submit(sample);
+    if (this.claim("tracking")) this.input.submit(sample);
   }
 
   discardPendingInput(): void {
@@ -306,6 +327,7 @@ export class RuntimeSession implements ThreeDRuntime {
   stop(): Promise<void> {
     if (this.phase === "running") {
       this.phase = "stopping";
+      this.autonomous?.close();
       this.hand?.close();
       this.input.suspend();
       clearInterval(this.heartbeat);
@@ -328,6 +350,7 @@ export class RuntimeSession implements ThreeDRuntime {
 
   private cleanup(error: Error): void {
     this.phase = "closed";
+    this.autonomous?.close();
     this.hand?.close();
     this.options.signal?.removeEventListener("abort", this.abort);
     this.input.suspend();

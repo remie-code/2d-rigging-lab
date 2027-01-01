@@ -1,10 +1,13 @@
 import type { RuntimePlayerMappingSlot } from "../../../../preload/model-mapping-bridge-contract";
 import {
   runtimePlayerControlChannelSupportedKinds,
+  type GazeRequest,
   type NeutralRequest,
   type RuntimePlayerControlChannelResponseEnvelope
 } from "../../../control-channel/contract/channel-protocol-contract";
 import { parseNeutralRequest } from "./channel-neutral-state";
+import { parseGazeRequest } from "./channel-gaze-state";
+import type { ThreeDMotionRequest } from "./channel-body";
 import {
   validateControlChannelIntentEnvelope,
   validateControlChannelIntentSet,
@@ -13,15 +16,17 @@ import {
   type ControlChannelSpeechStreamCursor
 } from "./channel-intent-validation";
 import {
+  acceptsBodyRevision,
   createControlChannelAcceptedResponse,
   createControlChannelRejectedResponse,
   parseControlChannelRequestEnvelope
 } from "./channel-protocol-messages";
 import {
+  parseMotionCommand,
   parseSpeechMotionRequest,
   type SpeechMotionRequest
 } from "./speech-motion-state";
-import { speechMotionModelIssue, type SpeechMotionSnapshot } from "./speech-motion-assets";
+import { speechMotionModelIssue, type SpeechMotionSnapshot, type Stage3dSpeechMotionSnapshot } from "./speech-motion-assets";
 import type { RuntimePlayerMappingTarget } from "../../../../preload/model-mapping-bridge-contract";
 import type { SpeechMora } from "./speech-timeline-state";
 
@@ -96,7 +101,9 @@ export type ControlChannelRequestDispatch =
       readonly speech?: ControlChannelSpeechWrite;
       readonly speechStream?: ControlChannelSpeechStreamWrite;
       readonly motion?: SpeechMotionRequest;
+      readonly threeDMotion?: ThreeDMotionRequest;
       readonly neutral?: NeutralRequest;
+      readonly gaze?: GazeRequest;
     };
 
 export type DispatchControlChannelRequestInput = {
@@ -109,7 +116,14 @@ export type DispatchControlChannelRequestInput = {
   readonly getCurrentSlots: () => readonly RuntimePlayerMappingSlot[] | null;
   readonly getMotionParameters?: () => readonly RuntimePlayerMappingTarget[] | null;
   readonly speechMotionSnapshot?: SpeechMotionSnapshot;
+  readonly threeDSnapshot?: Stage3dSpeechMotionSnapshot;
+  /** A previously selected body is being replaced. Initial selection and explicit stop are excluded. */
+  readonly exchanging?: boolean;
+  /** A delayed utterance cannot take ownership back from a newer connection. */
+  readonly retiredSpeechOwner?: boolean;
+  readonly revision?: { readonly current: number; readonly initial: number; readonly attached: boolean };
   readonly acceptsNeutral?: (request: NeutralRequest) => boolean;
+  readonly acceptsGaze?: (request: GazeRequest) => boolean;
   /** Wall-clock instant the request was received (overlay expiry anchor). */
   readonly receivedAtMs: number;
   /** Default TTL window applied when the intent omits `ttlMs` (C4 §4). */
@@ -141,7 +155,8 @@ export function dispatchControlChannelRequest(
     };
   }
 
-  if (!isSupportedKind(envelope.kind) || (envelope.kind === "intent.neutral" && !input.acceptsNeutral)) {
+  if (!isSupportedKind(envelope.kind) || (envelope.kind === "intent.neutral" && !input.acceptsNeutral) ||
+      (envelope.kind === "intent.gaze" && !input.acceptsGaze)) {
     // Unknown kind: reject, but the connection stays open (§3.5).
     return {
       kind: "reply",
@@ -151,6 +166,20 @@ export function dispatchControlChannelRequest(
         message: `Unsupported request kind: ${envelope.kind}.`
       })
     };
+  }
+
+  if (envelope.kind === "intent.gaze") {
+    const gaze = parseGazeRequest(envelope.payload);
+    if (!gaze || !input.revision?.attached || gaze.bodyRevision !== input.revision.current ||
+        !input.acceptsGaze?.(gaze)) {
+      return {
+        kind: "reply",
+        reply: createControlChannelRejectedResponse({
+          replyTo: envelope.id, code: "invalidPayload", message: "Invalid or retired gaze observation."
+        })
+      };
+    }
+    return { kind: "reply", reply: createControlChannelAcceptedResponse(envelope.id), gaze };
   }
 
   if (envelope.kind === "intent.neutral") {
@@ -167,10 +196,43 @@ export function dispatchControlChannelRequest(
     return { kind: "reply", reply: createControlChannelAcceptedResponse(envelope.id), neutral };
   }
 
+  if (input.retiredSpeechOwner && (envelope.kind === "intent.speech" ||
+      (envelope.kind === "intent.speechStream" && (envelope.payload as { op?: unknown } | null)?.op === "open"))) {
+    return {
+      kind: "reply",
+      reply: createControlChannelRejectedResponse({
+        replyTo: envelope.id, code: "invalidPayload", message: "Retired speech owner."
+      })
+    };
+  }
+
   if (envelope.kind === "intent.motion") {
+    const rejectMotion = (message: string): ControlChannelRequestDispatch => ({
+      kind: "reply", reply: createControlChannelRejectedResponse({ replyTo: envelope.id, code: "invalidPayload", message })
+    });
+    let payload = envelope.payload;
+    if (input.revision) {
+      if (!input.revision.attached || !payload || typeof payload !== "object" || Array.isArray(payload)) {
+        return rejectMotion("No active body or invalid motion payload.");
+      }
+      const { bodyRevision, ...command } = payload as Record<string, unknown>;
+      if (!acceptsBodyRevision(bodyRevision, input.revision.current, input.revision.initial)) {
+        return rejectMotion("Retired body revision.");
+      }
+      payload = command;
+    }
+    if (input.threeDSnapshot) {
+      const command = parseMotionCommand(payload);
+      if (!command || "stageY" in command) return rejectMotion("Invalid 3D speech motion request.");
+      const reply = createControlChannelAcceptedResponse(envelope.id);
+      if (!("performanceId" in command)) return { kind: "reply", reply, threeDMotion: command };
+      const selection = input.threeDSnapshot.resolve(command.performanceId, command.attentionTargetId);
+      if ("reason" in selection) return rejectMotion(selection.reason);
+      return { kind: "reply", reply, threeDMotion: { ...command, clipId: selection.clipId } };
+    }
     let selectionReason: string | undefined;
     let motion = parseSpeechMotionRequest(
-      envelope.payload, (reason) => { selectionReason = reason; },
+      payload, (reason) => { selectionReason = reason; },
       input.speechMotionSnapshot
     );
     if (motion === null) {
@@ -220,6 +282,7 @@ function dispatchIntentSet(
 ): ControlChannelRequestDispatch {
   const validation = validateControlChannelIntentSet({
     payload,
+    speechWithoutSlots: !!input.threeDSnapshot || !!input.exchanging,
     getCurrentSlots: input.getCurrentSlots
   });
 
@@ -253,7 +316,7 @@ function dispatchIntentEnvelope(
 ): ControlChannelRequestDispatch {
   const validation = validateControlChannelIntentEnvelope({
     payload,
-    getCurrentSlots: input.getCurrentSlots
+    getCurrentSlots: input.threeDSnapshot ? () => null : input.getCurrentSlots
   });
 
   if (!validation.ok) {
@@ -289,6 +352,7 @@ function dispatchIntentSpeech(
 ): ControlChannelRequestDispatch {
   const validation = validateControlChannelIntentSpeech({
     payload,
+    speechWithoutSlots: !!input.threeDSnapshot || !!input.exchanging,
     getCurrentSlots: input.getCurrentSlots
   });
 
@@ -319,6 +383,7 @@ function dispatchIntentSpeechStream(
 ): ControlChannelRequestDispatch {
   const validation = validateControlChannelIntentSpeechStream({
     payload,
+    speechWithoutSlots: !!input.threeDSnapshot || !!input.exchanging,
     getCurrentSlots: input.getCurrentSlots,
     ...(input.getSpeechStreamCursor !== undefined
       ? { getSpeechStreamCursor: input.getSpeechStreamCursor }

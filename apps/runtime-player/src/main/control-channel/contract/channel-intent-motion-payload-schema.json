@@ -9,6 +9,12 @@
     "sectionIndex"
   ],
   "properties": {
+    "bodyRevision": {
+      "description": "Use the revision captured at decision time for every operation. Absence is valid only for the initial catalog.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
     "op": {
       "enum": [
         "begin",

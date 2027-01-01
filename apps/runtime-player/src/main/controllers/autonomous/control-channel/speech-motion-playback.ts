@@ -45,6 +45,11 @@ export class SpeechMotionPlayback {
     return false;
   }
 
+  /** Query after sampling, so an expired release no longer owns its axis. */
+  hasForeground(id: string): boolean {
+    return this.#parameters.get(id)?.hasForeground ?? false;
+  }
+
   /** The motion and any authored hold; excludes the resting pose and release. */
   isNeutralMotionActive(now: number): boolean {
     return now < this.#neutralUntil;

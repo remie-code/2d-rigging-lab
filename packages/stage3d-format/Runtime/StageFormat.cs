@@ -42,14 +42,28 @@ namespace RiggingLab.Stage3D.Format
         public static IEnumerable<string> RequiredShapes(StageMotionProfile profile) =>
             (profile?.version == 2 ? FaceRoles : ShapeRoles).ToArray();
 
+        // Version 2 can add these three Portrait shapes as one optional set.
+        static readonly string[] ExpressionRoles = { "Startled", "WrySmile", "MouthFlat" };
+
+        public static IEnumerable<string> ExpressionShapes(StageMotionProfile profile) =>
+            profile?.version == 2 ? ExpressionRoles.ToArray() : Array.Empty<string>();
+
+        static IEnumerable<string> ExpectedShapes(StageModel model)
+        {
+            var extra = ExpressionShapes(model.motion);
+            var required = RequiredShapes(model.motion);
+            return model.shapes != null && model.shapes.Any(s => extra.Contains(s?.role))
+                ? required.Concat(extra) : required;
+        }
+
         public static IEnumerable<string> RequiredBones(StageMotionProfile profile) =>
             ParentsFor(profile).Keys.ToArray();
 
         static Dictionary<string, string> ParentsFor(StageMotionProfile profile) =>
-            profile?.version == 2 ? BoneParents(profile) : Parents;
+            profile?.version == 2 ? BoneParents(profile.swings ?? Array.Empty<StageSwing>()) : Parents;
 
         // Logical roles describe the required topology, independent of asset names.
-        static Dictionary<string, string> BoneParents(StageMotionProfile profile = null)
+        static Dictionary<string, string> BoneParents(StageSwing[] swings = null)
         {
             var result = new Dictionary<string, string>();
             void Chain(string parent, params string[] roles)
@@ -65,11 +79,11 @@ namespace RiggingLab.Stage3D.Format
             {
                 Chain("Hips", "UpperLeg" + side);
                 Chain("Chest", "Shoulder" + side, "UpperArm" + side, "LowerArm" + side, "Hand" + side);
-                if (profile == null) Chain("Head", "Eye" + side);
+                if (swings == null) Chain("Head", "Eye" + side);
             }
-            if (profile != null)
+            if (swings != null)
             {
-                foreach (var swing in profile.swings)
+                foreach (var swing in swings)
                 {
                     if (result.ContainsKey(swing.role) || swing.role == "TieChest")
                         throw new InvalidDataException("Duplicate or reserved swing role: " + swing.role);
@@ -105,12 +119,18 @@ namespace RiggingLab.Stage3D.Format
             if (model.motion == null) throw new InvalidDataException("Missing motion");
         }
 
+        static void ValidateIdentity(string modelId, string sha256)
+        {
+            if (!Regex.IsMatch(modelId ?? "", @"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\z"))
+                throw new InvalidDataException("Invalid modelId");
+            if (!Regex.IsMatch(sha256 ?? "", @"\A[0-9a-f]{64}\z")) throw new InvalidDataException("Invalid sha256");
+        }
+
         static void ValidateMetadata(StageModel model)
         {
             if (model == null) throw new InvalidDataException("Missing stage model");
             if (model.schemaVersion != 1) throw new InvalidDataException("Expected schemaVersion 1");
-            if (!Regex.IsMatch(model.modelId ?? "", @"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\z"))
-                throw new InvalidDataException("Invalid modelId");
+            ValidateIdentity(model.modelId, model.sha256);
             var name = model.displayName;
             // Stage's String.trim() also treats U+FEFF as whitespace.
             if (string.IsNullOrEmpty(name) || name.Length > 128 || name != name.Trim() ||
@@ -120,7 +140,6 @@ namespace RiggingLab.Stage3D.Format
             if (model.target != "StandaloneWindows64") throw new InvalidDataException("Expected target StandaloneWindows64");
             if (model.bundle != "avatar.bundle") throw new InvalidDataException("Expected bundle avatar.bundle");
             if (model.asset != "avatar") throw new InvalidDataException("Expected asset avatar");
-            if (!Regex.IsMatch(model.sha256 ?? "", @"\A[0-9a-f]{64}\z")) throw new InvalidDataException("Invalid sha256");
 
             var camera = model.camera;
             if (camera == null) throw new InvalidDataException("Missing camera");
@@ -139,7 +158,7 @@ namespace RiggingLab.Stage3D.Format
                 new[] { "Portrait", "Garment", "Ink" } : RendererRoles, paths);
 
             var names = new HashSet<string>();
-            CheckRoles("shapes", model.shapes, RequiredShapes(model.motion), s => s?.role);
+            CheckRoles("shapes", model.shapes, ExpectedShapes(model), s => s?.role);
             foreach (var shape in model.shapes)
             {
                 var expected = shape.role.StartsWith("Ink_", StringComparison.Ordinal) ? "Ink" : "Portrait";
@@ -178,31 +197,31 @@ namespace RiggingLab.Stage3D.Format
             }
         }
 
+        static void CheckJoint(string role, Transform node, string parent, Transform expected)
+        {
+            var q = node.rotation;
+            if (!Finite(node.position) || !Finite(node.lossyScale) ||
+                !Finite(q.x) || !Finite(q.y) || !Finite(q.z) || !Finite(q.w))
+                throw new InvalidDataException($"Non-finite transform for {role}");
+            if (parent == null) return;
+            if (node.parent != expected)
+                throw new InvalidDataException($"Wrong parent for {role}, expected {parent}");
+            float length = (node.position - node.parent.position).sqrMagnitude;
+            if (!Finite(length) || length <= 0)
+                throw new InvalidDataException($"Zero or invalid link length for {role} from {parent}");
+        }
+
         public static StageBindings Bind(StageModel model, Transform root)
         {
             Validate(model);
             if (!root || !root.gameObject.activeSelf) throw new InvalidDataException("Missing or inactive avatar root");
-            var bindings = new StageBindings();
+            var bindings = new StageBindings { Root = root, ModelId = model.modelId, BundleSha256 = model.sha256 };
             var parents = ParentsFor(model.motion);
             foreach (var bone in model.bones)
                 bindings.Bones.Add(bone.role, Resolve(root, bone));
             if (model.fingers != null)
                 foreach (var finger in model.fingers)
                     bindings.Fingers.Add(finger.role, Resolve(root, finger));
-
-            void CheckJoint(string role, Transform node, string parent, Transform expected)
-            {
-                var q = node.rotation;
-                if (!Finite(node.position) || !Finite(node.lossyScale) ||
-                    !Finite(q.x) || !Finite(q.y) || !Finite(q.z) || !Finite(q.w))
-                    throw new InvalidDataException($"Non-finite transform for {role}");
-                if (parent == null) return;
-                if (node.parent != expected)
-                    throw new InvalidDataException($"Wrong parent for {role}, expected {parent}");
-                float length = (node.position - node.parent.position).sqrMagnitude;
-                if (!Finite(length) || length <= 0)
-                    throw new InvalidDataException($"Zero or invalid link length for {role} from {parent}");
-            }
 
             foreach (var pair in bindings.Bones)
             {

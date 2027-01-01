@@ -1,5 +1,6 @@
 import type { RuntimePlayerMappingSlotId } from "../../../preload/model-mapping-bridge-contract";
 import type { NeutralContext } from "../../controllers/autonomous/control-channel/neutral-context";
+import type { SpeechMotionCatalog } from "../../controllers/autonomous/control-channel/speech-motion-assets";
 
 /**
  * Control Channel contract (C4 §3 外殻). The contract-of-record is the pure-JSON
@@ -39,12 +40,23 @@ export const runtimePlayerControlChannelSupportedKinds = [
   "intent.speech",
   "intent.speechStream",
   "intent.motion",
-  "intent.neutral"
+  "intent.neutral",
+  "intent.gaze"
 ] as const;
 
 export type NeutralRequest =
   | { readonly op: "set"; readonly generation: number; readonly context: NeutralContext }
   | { readonly op: "clear"; readonly generation: number };
+
+/** Observation order is independent of the speaker and neutral context. */
+export type GazeRequest = {
+  readonly bodyRevision: number;
+  readonly generation: number;
+  readonly seq: number;
+} & (
+  | { readonly op: "set"; readonly x: number; readonly y: number; readonly strength: number; readonly ttlMs: number }
+  | { readonly op: "clear" }
+);
 
 export type NeutralGestureEvent = {
   readonly v: RuntimePlayerControlChannelProtocolVersion;
@@ -132,7 +144,15 @@ export type RuntimePlayerControlChannelServerHello = {
     readonly protocol: RuntimePlayerControlChannelProtocolVersion;
     readonly supportedKinds: readonly RuntimePlayerControlChannelRequestKind[];
     readonly speechMotions?: SpeechMotionCatalog;
+    readonly bodyRevision?: number;
   };
+};
+
+/** A replacement always includes a full catalog, even with no attached body. */
+export type RuntimePlayerControlChannelCapabilities = {
+  readonly v: RuntimePlayerControlChannelProtocolVersion;
+  readonly kind: "server.capabilities";
+  readonly payload: Required<RuntimePlayerControlChannelServerHello["payload"]>;
 };
 
 /**
@@ -297,4 +317,3 @@ export type RuntimePlayerControlChannelIntentSpeechStreamPayload =
       readonly timeline: readonly RuntimePlayerControlChannelSpeechMoraPayload[];
     }
   | { readonly op: "end"; readonly utteranceId: string };
-import type { SpeechMotionCatalog } from "../../controllers/autonomous/control-channel/speech-motion-assets";

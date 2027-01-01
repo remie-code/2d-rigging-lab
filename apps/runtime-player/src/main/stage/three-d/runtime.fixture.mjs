@@ -38,6 +38,12 @@ let config;
 let frame;
 let delayed;
 let delayedHand;
+let delayedFrame;
+let delayedActivation;
+const delayedEvents = [];
+const autonomous = mode.startsWith("autonomous");
+const supportsGazeEpoch = mode === "autonomous-gaze-epoch" ? true : mode === "autonomous-gaze-number" ? 1 : undefined;
+let activated = false;
 let enabled = false;
 
 function line(type, fields = {}) {
@@ -82,9 +88,66 @@ for await (const text of lines) {
       }[mode];
       socket.write(line("ready", {
         replyTo, modelId: config.modelId, sha256: config.sha256, enabled, supportsMotionMirror: true,
-        supportsHandTracking: mode.startsWith("hand-") || undefined,
+        supportsHandTracking: mode.startsWith("hand-") || autonomous || undefined,
+        supportsAutonomousV1: autonomous || (mode === "old-auto" ? 1 : undefined),
+        supportsGazeEpoch,
         pixelWidth: frame.pixelWidth, pixelHeight: frame.pixelHeight, ...wrong
       }));
+      break;
+    }
+    case "autonomousActivate": {
+      assert.ok(autonomous && !activated && Buffer.byteLength(text) <= 65536);
+      const { approval, final } = request;
+      assert.equal(typeof final, "boolean");
+      const capabilities = {
+        speechIds: approval.speech.map(item => item.id), neutralIds: approval.neutral.map(item => item.id),
+        fingers: true, sleeves: false, gaze: true, legs: !!approval.profileSha256, chinRight: false,
+        faceRoles: ["Blink", "EyeSmile", "MouthSmile"]
+      };
+      if (mode === "autonomous-unapproved") capabilities.speechIds.push("unknown");
+      if (mode === "autonomous-inconsistent") capabilities.fingers = final;
+      if (mode === "autonomous-calibration-error" && approval.profileSha256) {
+        capabilities.profileIssue = "private child details: " + approval.root;
+        capabilities.legs = false;
+      }
+      activated = final;
+      const response = { replyTo, final, capabilities };
+      if (mode === "autonomous-activating") delayedActivation = response;
+      else socket.write(line("autonomousActivated", response));
+      break;
+    }
+    case "autonomousEvent":
+      assert.ok(activated);
+      if (mode === "autonomous-crash") process.exit(94);
+      if (mode === "autonomous-disconnect") {
+        assert.ok(enabled);
+        socket.end();
+        break;
+      }
+      delayedEvents.push(replyTo);
+      if (mode !== "autonomous-fifo" || request.event.op === "cancel") {
+        for (const seq of delayedEvents.splice(0)) socket.write(line("autonomousEventAck", { replyTo: seq }));
+      }
+      break;
+    case "autonomousFrame": {
+      assert.ok(activated);
+      if (mode === "autonomous-silent") break;
+      if (mode === "autonomous-bad-ack") {
+        socket.write(line("autonomousEventAck", { replyTo }));
+        break;
+      }
+      const { frameSeq, neutral, gaze } = request.frame;
+      if (gaze && supportsGazeEpoch !== true) assert.deepEqual(Object.keys(gaze).sort(), ["strength", "x", "y"]);
+      const gesture = neutral?.gestureId ? {
+        owner: neutral.owner, generation: neutral.generation, selectionSeq: neutral.selectionSeq, gestureId: neutral.gestureId
+      } : undefined;
+      if ((mode === "autonomous-fifo" || mode.startsWith("autonomous-gaze-") ||
+          mode === "autonomous-disconnect" || mode === "autonomous-crash") && frameSeq === 1) {
+        delayedFrame = { replyTo, gesture };
+      } else {
+        socket.write(line("autonomousFrameAck", { replyTo }));
+        if (gesture) socket.write(line("autonomousGestureStarted", gesture));
+      }
       break;
     }
     case "output":
@@ -172,6 +235,15 @@ for await (const text of lines) {
         skipped: { seq: 99 }, mismatched: { replyTo: replyTo - 1 }, transition: { type: "stopped" }
       }[mode];
       let notices = "";
+      if (delayedActivation) {
+        notices += line("autonomousActivated", delayedActivation);
+        delayedActivation = undefined;
+      }
+      if (delayedFrame) {
+        notices += line("autonomousFrameAck", { replyTo: delayedFrame.replyTo });
+        if (delayedFrame.gesture) notices += line("autonomousGestureStarted", delayedFrame.gesture);
+        delayedFrame = undefined;
+      }
       if (mode === "notices") {
         notices += line("previewState", { visible: false });
         for (const baseRevision of [config.revision, config.revision + 1]) {
@@ -199,7 +271,7 @@ for await (const text of lines) {
   }
 }
 
-if (mode.startsWith("fatal-")) {
+if (mode.startsWith("fatal-") || mode === "autonomous-disconnect") {
   assert.ok(socket.readableEnded);
   assert.equal(enabled, true);
   record({ type: "eof", enabled });

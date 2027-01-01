@@ -1,5 +1,8 @@
 import type { RuntimePlayerStageViewTransform } from "../../../preload/runtime-player-bridge-contract";
 import type { StageFrame } from "../../../shared/stage-frame";
+import type {
+  Stage3dMotionApproval, Stage3dMotionCapabilities
+} from "../../controllers/autonomous/control-channel/stage3d-motion-assets";
 import { RuntimeSession } from "./runtime-session";
 
 export { ThreeDRuntimeError, type ThreeDRuntimeErrorCode } from "./runtime-error";
@@ -67,7 +70,52 @@ export interface ThreeDHandChannel {
   submit(bytes: Uint8Array, transitUs: number): boolean;
 }
 
+type MotionOwner = { readonly owner: number; readonly generation: number };
+
+export type ThreeDAutonomousEvent = MotionOwner & { readonly sectionIndex: number } & (
+  | { readonly op: "begin" | "cancel" | "end" }
+  | { readonly op: "play"; readonly performanceId: string; readonly attentionTargetId: string; readonly clipId: string }
+);
+
+export type ThreeDAutonomousGesture = MotionOwner & {
+  readonly selectionSeq: number;
+  readonly gestureId: string;
+};
+
+export interface ThreeDAutonomousFrame {
+  readonly frameSeq: number;
+  readonly mouth: Readonly<Record<"a" | "i" | "u" | "e" | "o" | "open", number>>;
+  readonly neutral: (MotionOwner & {
+    readonly selectionSeq: number;
+    readonly poseId: string | null;
+    readonly gestureId: string | null;
+  }) | null;
+  readonly gaze: {
+    readonly x: number;
+    readonly y: number;
+    readonly strength: number;
+    /** A new non-negative safe integer after clear, even if the clear frame is coalesced. */
+    readonly epoch?: number;
+  } | null;
+}
+
+export type ThreeDAutonomousCapabilities = Stage3dMotionCapabilities & {
+  readonly sleeves: boolean;
+  readonly profileIssue?: string;
+};
+
+export interface ThreeDAutonomousChannel {
+  activate(
+    approval: Stage3dMotionApproval, onGestureStarted?: (gesture: ThreeDAutonomousGesture) => void
+  ): Promise<ThreeDAutonomousCapabilities>;
+  sendEvent(event: ThreeDAutonomousEvent): boolean;
+  sendFrame(frame: ThreeDAutonomousFrame): boolean;
+  /** Revoke input synchronously while the Stage drains output and shuts down the child. */
+  close?(): void;
+}
+
 export interface ThreeDRuntime {
+  readonly autonomous?: ThreeDAutonomousChannel;
   /** Absent for older renderers that only support face input. */
   readonly hand?: ThreeDHandChannel;
   /** Only available while this session owns a live runtime. */

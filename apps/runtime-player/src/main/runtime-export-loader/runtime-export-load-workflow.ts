@@ -61,6 +61,11 @@ export type RuntimeExportLifecycleCallbacks = {
   readonly onThreeDLoaded?: (
     attachment: ThreeDAttachment, isCurrent: () => boolean, fail: (error: Error) => void
   ) => Promise<void>;
+  /** One chance to restore an already presented child under the same usage lock. */
+  readonly onThreeDReconnect?: (
+    error: Error, attachment: ThreeDAttachment, isCurrent: () => boolean,
+    fail: (error: Error) => void, signal: AbortSignal
+  ) => Promise<boolean>;
   readonly onRuntimeExportChanging?: () => MaybePromise<void>;
   readonly onRuntimeExportLoaded?: (
     payload: RuntimeExportLoadedPayload,
@@ -86,6 +91,10 @@ export function createRuntimeExportLoadWorkflow(input: RuntimeExportLifecycleCal
   let pending = Promise.resolve();
   let active: ModelUse | undefined;
   let stopping = false;
+  let reconnecting: {
+    controller: AbortController;
+    onStopFailure: () => Promise<StageLoadResult>;
+  } | undefined;
 
   function releaseUse() {
     presented = undefined;
@@ -169,6 +178,7 @@ export function createRuntimeExportLoadWorkflow(input: RuntimeExportLifecycleCal
       // Cancel an unfinished 3D start immediately, even if it owns the queue.
       // A presented model, however, must remain live until its writes succeed.
       const replacing = presented !== undefined;
+      reconnecting?.controller.abort();
       if (!replacing) input.onRequest?.(target);
       const declined = await exclusive(async () => {
         if (!isCurrent()) return;
@@ -206,8 +216,27 @@ export function createRuntimeExportLoadWorkflow(input: RuntimeExportLifecycleCal
           if (!input.onThreeDLoaded) throw new Error("3D is unavailable.");
           active = loadingUse;
           loadingUse = undefined;
+          const terminal = (error: Error) => { void exclusive(() => fail(error)); };
           await input.onThreeDLoaded(attachment, isCurrent, error => {
-            void exclusive(() => fail(error));
+            if (!isCurrent() || !input.onThreeDReconnect) return terminal(error);
+            const attempt = { controller: new AbortController(), onStopFailure: () => fail(error) };
+            const { signal } = attempt.controller;
+            reconnecting = attempt;
+            void exclusive(async () => {
+              try {
+                if (!isCurrent() || presented !== request || stopping) return;
+                const live = () => !signal.aborted && isCurrent();
+                // The restarted child gets only the terminal handler. Its failure
+                // cannot start another retry until the user makes a new selection.
+                if (live() && await input.onThreeDReconnect!(error, attachment, live, terminal, signal)) return;
+              } catch (cause) {
+                if (!stopping) await fail(cause);
+                return;
+              } finally {
+                if (reconnecting === attempt) reconnecting = undefined;
+              }
+              if (!stopping) await fail(error);
+            });
           });
           if (isCurrent()) presented = request;
           return isCurrent() ? { result: "loaded" } : superseded;
@@ -244,10 +273,20 @@ export function createRuntimeExportLoadWorkflow(input: RuntimeExportLifecycleCal
     async stop(use: ModelUse) {
       if (disposed || stopping || active !== use || !input.onStop) throw new Error("Model changed.");
       stopping = true;
+      const interrupted = reconnecting;
+      interrupted?.controller.abort();
       try {
         await exclusive(async () => {
           if (disposed || active !== use) throw new Error("Model changed.");
-          await input.onStop!();
+          try {
+            await input.onStop!();
+          } catch (error) {
+            // A refused save normally leaves the current body untouched. If stop
+            // cancelled a reconnect, there is no live body to keep. Complete
+            // its deferred failure here, still under the same exclusive lock.
+            await interrupted?.onStopFailure();
+            throw error;
+          }
           current = ++issued;
           releaseUse();
           broadcastStatus(input.windows, input.session.clear());
@@ -257,7 +296,10 @@ export function createRuntimeExportLoadWorkflow(input: RuntimeExportLifecycleCal
       }
     },
     drain: () => pending,
-    dispose: () => { disposed = true; }
+    dispose: () => {
+      disposed = true;
+      reconnecting?.controller.abort();
+    }
   };
 }
 

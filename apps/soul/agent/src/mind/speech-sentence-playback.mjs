@@ -42,7 +42,7 @@ const localMotionErrors = new Set(["channel_motion_unsupported", "channel_motion
 /** One instance per Control Channel connection. Keys increase across the life of that connection. */
 export function createSpeechSentencePlayback({
   channel,
-  getCatalog = () => channel.speechMotions,
+  getCatalog,
   judge = createDecisionsQuestionsJudge(),
   recordSection = createSpeechSentenceRecorder()
 }) {
@@ -51,14 +51,21 @@ export function createSpeechSentencePlayback({
   let retired = false;
   const prepared = new Map();
 
+  // Keep the decision's original catalog for recording. Only playback follows the live revision.
+  const sameBody = (state) => state.source?.bodyRevision === state.bodyRevision;
+  const bodyChanged = () => ({ kind: "skipped", reason: "body-changed" });
+
   async function send(op, state, extra) {
+    if (!sameBody(state)) return bodyChanged();
     const { generation, sectionIndex } = state.section;
     const observed = { op, status: "reply-unknown" };
     state.requests.push(observed);
     try {
-      const reply = await channel.sendMotion({ op, generation, sectionIndex, ...extra });
+      const reply = await channel.sendMotion({ op, generation, sectionIndex, ...extra,
+        ...(state.bodyRevision === undefined ? {} : { bodyRevision: state.bodyRevision }) });
       observed.status = reply.result === "accepted" ? "accepted" : reply.result === "rejected" ? "rejected" : "reply-unknown";
       observed.reason = reply.error?.code ?? undefined;
+      if (!sameBody(state)) return bodyChanged();
       return reply.result === "accepted"
         ? { kind: "accepted" }
         : { kind: "failure", source: "channel-reply", op, reason: reply.error?.code ?? "rejected",
@@ -109,7 +116,11 @@ export function createSpeechSentencePlayback({
       state.decision = Promise.resolve().then(async () => {
         let catalog;
         try {
-          catalog = await getCatalog();
+          // Resolve the lazy connection before sampling both fields in the same turn.
+          const source = !getCatalog && channel.resolveMotionSource ? await channel.resolveMotionSource() : channel;
+          state.source = source;
+          state.bodyRevision = source?.bodyRevision;
+          catalog = getCatalog ? await getCatalog() : source?.speechMotions;
         } catch {
           catalog = null;
         }
@@ -143,10 +154,12 @@ export function createSpeechSentencePlayback({
       const playback = state.decision.then(async (decision) => {
         if (current !== state || state.status !== "playing") return { kind: "skipped" };
         if (!isVenueActive()) return { kind: "skipped", reason: "venue-inactive" };
+        if (!sameBody(state)) return bodyChanged();
         if (decision.kind === "failure") return { kind: "failure", source: "decision", reason: decision.reason };
         if (decision.kind !== "selected") return { kind: "no-motion", reason: decision.reason };
         const { performanceId, effectiveAttentionTargetId: attentionTargetId } = decision;
         const { generation, sectionIndex } = state.section;
+        if (consecutive && !sameBody(consecutive.owner)) consecutive = null;
         const last = consecutive;
         if (last?.generation === generation && last.sectionIndex + 1 === sectionIndex &&
             last.performanceId === performanceId && last.attentionTargetId === attentionTargetId) {
@@ -192,6 +205,7 @@ export function createSpeechSentencePlayback({
             const requests = state.requests.slice(0, requestsAtFinalize);
             const path = await recordSection({
               ...snapshot,
+              ...(state.bodyRevision === undefined ? {} : { bodyRevision: state.bodyRevision }),
               decision,
               decisionPlaybackState: state.decisionPlaybackState ?? null,
               definition: definitionFor(decision, state.catalog),

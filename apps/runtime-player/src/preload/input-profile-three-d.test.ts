@@ -81,7 +81,8 @@ async function connect(userDataPath: string) {
   const changes: RuntimePlayerInputProfileStatus[] = [];
   const unsubscribe = api.inputProfile.onStatusChanged(status => changes.push(status));
   await api.input.connect({ receivePort: 51025 });
-  const tracking = subsystem.threeDTracking!;
+  if (subsystem.threeDInput.source !== "tracking") throw new Error("Expected a tracking input");
+  const tracking = subsystem.threeDInput;
   const samples: ThreeDInputSample[] = [];
   let release = () => {};
   function bind() {

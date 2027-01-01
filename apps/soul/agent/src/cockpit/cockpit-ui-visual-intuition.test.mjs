@@ -27,6 +27,24 @@ test("直感と音声・OCR の版が独立し、場の途中の変更と古い�
   assert.deepEqual(mergeSettingsSnapshot(fromPost, settingsFromSnapshot(null)).visualIntuition, fromPost.visualIntuition);
 });
 
+test("画面の直感と視線の設定はそれぞれの最新版を保ち、明示した OFF を遅着した応答で戻さない", () => {
+  const previous = settingsFromSnapshot({
+    visualIntuition: { stream: true, discord: true }, visualIntuitionRevision: 8,
+    screenGaze: { stream: true, discord: true }, screenGazeRevision: 2
+  });
+  const saved = { screenGaze: { stream: false, discord: true }, screenGazeRevision: 3 };
+  const afterPost = mergeStreamPrepSnapshot(previous, saved);
+  assert.deepEqual(afterPost, { ...previous, ...saved });
+  const afterSse = mergeSettingsSnapshot(afterPost, {
+    ...previous, visualIntuition: { stream: true, discord: false }, visualIntuitionRevision: 9
+  });
+  assert.deepEqual(afterSse.screenGaze, saved.screenGaze);
+  assert.equal(afterSse.screenGazeRevision, 3);
+  assert.equal(afterSse.visualIntuition.discord, false);
+  assert.deepEqual(mergeStreamPrepSnapshot(afterSse, previous), afterSse);
+  assert.deepEqual(mergeSettingsSnapshot(afterSse, settingsFromSnapshot(null)).screenGaze, saved.screenGaze);
+});
+
 const visual = (feed, event) => feedAfterSseEvent(feed, "visualIntuition", event, 90000);
 
 test("直感の経過は場・起点とともにログだけに追加し、会話・コメント・発話中の表示には触れない", () => {

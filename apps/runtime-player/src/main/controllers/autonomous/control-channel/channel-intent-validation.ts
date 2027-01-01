@@ -51,6 +51,8 @@ export type ControlChannelIntentSetValidation =
 
 export type ValidateControlChannelIntentSetInput = {
   readonly payload: unknown;
+  /** In 3D or mid-exchange only the existing mouth-close interruption is writable. */
+  readonly speechWithoutSlots?: boolean;
   /**
    * The loaded model's current auto-mapping slots (createAutoMappingSlots
    * output, already held by the autonomous composer). `null` means no model is
@@ -90,7 +92,8 @@ export function validateControlChannelIntentSet(
     };
   }
 
-  if (!isSlotWritable(parsed.slotId, input.getCurrentSlots())) {
+  if (input.speechWithoutSlots ? parsed.slotId !== "mouth-open" || parsed.value !== 0
+    : !isSlotWritable(parsed.slotId, input.getCurrentSlots())) {
     return {
       ok: false,
       code: "slotNotWritable",
@@ -346,6 +349,7 @@ export type ControlChannelIntentSpeechValidation =
 
 export type ValidateControlChannelIntentSpeechInput = {
   readonly payload: unknown;
+  readonly speechWithoutSlots?: boolean;
   readonly getCurrentSlots: () => readonly RuntimePlayerMappingSlot[] | null;
 };
 
@@ -376,7 +380,7 @@ export function validateControlChannelIntentSpeech(
   }
 
   // The 6 mouth-group slots are driven as a UNIT — all must be writable.
-  if (!speechMouthGroupWritable(input.getCurrentSlots())) {
+  if (!input.speechWithoutSlots && !speechMouthGroupWritable(input.getCurrentSlots())) {
     return {
       ok: false,
       code: "slotNotWritable",
@@ -480,6 +484,7 @@ export type ControlChannelIntentSpeechStreamValidation =
 
 export type ValidateControlChannelIntentSpeechStreamInput = {
   readonly payload: unknown;
+  readonly speechWithoutSlots?: boolean;
   readonly getCurrentSlots: () => readonly RuntimePlayerMappingSlot[] | null;
   /** The store's open-utterance cursor (continuity / whole-utterance cap). Absent or
    * null → no utterance is open, so there is nothing to continue from. */
@@ -520,7 +525,7 @@ export function validateControlChannelIntentSpeechStream(
   }
 
   if (op === "open") {
-    if (!speechMouthGroupWritable(input.getCurrentSlots())) {
+    if (!input.speechWithoutSlots && !speechMouthGroupWritable(input.getCurrentSlots())) {
       return speechMouthGroupNotWritable();
     }
     return { ok: true, op, utteranceId };
@@ -541,7 +546,7 @@ export function validateControlChannelIntentSpeechStream(
       };
     }
   }
-  if (!speechMouthGroupWritable(input.getCurrentSlots())) {
+  if (!input.speechWithoutSlots && !speechMouthGroupWritable(input.getCurrentSlots())) {
     return speechMouthGroupNotWritable();
   }
 

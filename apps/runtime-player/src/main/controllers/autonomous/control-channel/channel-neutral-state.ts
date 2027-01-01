@@ -37,7 +37,17 @@ export type NeutralSnapshot = {
 export class NeutralChannelState {
   #owner = 0;
   #generation = 0;
+  #screenEpoch = 0;
+  #contextEpoch = 0;
   #current: NeutralSnapshot | null = null;
+
+  get owner(): number { return this.#owner; }
+
+  /** Even a move away from the game and back between ticks invalidates the previous point. */
+  get screenEpoch(): number { return this.#screenEpoch; }
+
+  /** A repeated set with exactly the same three hints is still the same gesture context. */
+  get contextEpoch(): number { return this.#contextEpoch; }
 
   get current(): NeutralSnapshot | null {
     return this.#current;
@@ -51,6 +61,12 @@ export class NeutralChannelState {
 
   apply(connectionGeneration: number, request: NeutralRequest, send: (event: NeutralGestureEvent) => void): void {
     if (!this.accepts(connectionGeneration, request)) return;
+    const previous = this.#current?.context;
+    const changedScreen = connectionGeneration !== this.#owner || request.generation !== this.#generation ||
+      request.op === "clear" || request.context.attention !== previous?.attention;
+    if (changedScreen) this.#screenEpoch++;
+    if (changedScreen || request.context.focus !== previous?.focus ||
+        request.context.participation !== previous?.participation) this.#contextEpoch++;
     this.#owner = connectionGeneration;
     this.#generation = request.generation;
     if (request.op === "clear") {
@@ -78,6 +94,10 @@ export class NeutralChannelState {
 
   disconnect(connection?: number): void {
     // Retain the high-water mark: an older socket must not take back ownership.
-    if (connection === undefined || connection === this.#owner) this.#current = null;
+    if (connection === undefined || connection === this.#owner) {
+      this.#screenEpoch++;
+      this.#contextEpoch++;
+      this.#current = null;
+    }
   }
 }

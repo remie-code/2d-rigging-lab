@@ -23,6 +23,7 @@ import { windowBridgeChannels as windowIpc } from "../preload/window-bridge-chan
 import { RuntimePlayerBrowserSourceServer } from "./broadcast-source/browser-source-server";
 import { RuntimePlayerBrowserSourceSession } from "./broadcast-source/browser-source-session";
 import { RuntimePlayerBrowserSourceConfigStore } from "./broadcast-source/browser-source-config-store";
+import type { ChannelBody } from "./controllers/autonomous/control-channel/channel-body";
 import type { RuntimePlayerControlChannelServerOptions, RuntimePlayerControlChannelServerState } from "./controllers/autonomous/control-channel/channel-server";
 import { RuntimePlayerControlChannelDiagnosticLog } from "./controllers/autonomous/control-channel/fire-diagnostics";
 import type { IFacialMocapUdpReceiverOptions } from "./controllers/tracking/input-adapters/ifacialmocap/ifacialmocap-udp-receiver";
@@ -121,7 +122,7 @@ vi.mock("./controllers/tracking/input-adapters/ifacialmocap/ifacialmocap-udp-rec
   }
 }));
 
-let channel: RuntimePlayerControlChannelServerOptions;
+let channelBody: ChannelBody | undefined;
 const openChannel = vi.fn(async () => ({ kind: "open", port: 50001 } as const));
 const closeChannel = vi.fn(async () => {});
 vi.mock("./controllers/autonomous/control-channel/channel-server", async (importOriginal) => {
@@ -130,7 +131,11 @@ vi.mock("./controllers/autonomous/control-channel/channel-server", async (import
     RuntimePlayerControlChannelServer: class extends actual.RuntimePlayerControlChannelServer {
       constructor(options: RuntimePlayerControlChannelServerOptions) {
         super(options);
-        channel = options;
+        channelBody = options.body;
+      }
+      override setBody(body: ChannelBody) {
+        super.setBody(body);
+        channelBody = body;
       }
       private testState: RuntimePlayerControlChannelServerState = { kind: "closed" };
       override getState() { return this.testState; }
@@ -976,8 +981,7 @@ describe("Runtime Player main lifecycle", () => {
       .mockImplementationOnce(async (directoryPath) => {
         // The new export may take time to read. Neither write path may still
         // address the first model during that gap.
-        expect(channel.getCurrentSlots?.()).toBeNull();
-        expect(channel.getMotionParameters?.()).toBeNull();
+        expect(channelBody).toBeNull();
         expect(invokeFrom(windows[1]!, exportsIpc.getLoadedPayload)).toBeNull();
         expect(invoke(browserSourceBridgeChannels.getStatus)).toMatchObject({
           latestFrame: null, runtimeExport: { state: "empty" }
@@ -996,8 +1000,8 @@ describe("Runtime Player main lifecycle", () => {
     expect(restored)
       .toMatchObject({ result: "loaded", runtimeExport: { operation: "startup-restore" } });
     expect(load).toHaveBeenCalledWith(first);
-    expect(channel.getMotionParameters?.()).toMatchObject([{ parameterId: "first" }]);
-    expect(channel.getCurrentSlots?.()?.length).toBeGreaterThan(0);
+    expect(channelBody).toMatchObject({ kind: "2d", parameters: [{ parameterId: "first" }] });
+    expect(channelBody?.kind === "2d" && channelBody.slots.length).toBeGreaterThan(0);
     expect(showOpenDialog).not.toHaveBeenCalled();
 
     vi.clearAllMocks();
@@ -1011,7 +1015,7 @@ describe("Runtime Player main lifecycle", () => {
     expect(clearFrame).not.toHaveBeenCalledBefore(clearExport);
     expect(clearExport).toHaveBeenCalledBefore(load);
     expect(load).toHaveBeenCalledBefore(publish);
-    expect(channel.getMotionParameters?.()).toMatchObject([{ parameterId: "second" }]);
+    expect(channelBody).toMatchObject({ kind: "2d", parameters: [{ parameterId: "second" }] });
     expect(windows[1]!.webContents.send).toHaveBeenCalledWith(exportsIpc.loadedPayload, model("second"));
 
     vi.clearAllMocks();
@@ -1023,8 +1027,7 @@ describe("Runtime Player main lifecycle", () => {
     });
     expect(publish).not.toHaveBeenCalled();
     expect(invokeFrom(windows[1]!, exportsIpc.getLoadedPayload)).toBeNull();
-    expect(channel.getCurrentSlots?.()).toBeNull();
-    expect(channel.getMotionParameters?.()).toBeNull();
+    expect(channelBody).toBeNull();
     const saved = await new RuntimePlayerStartupStateStore({ userDataPath: userData }).getSnapshot();
     expect(saved.document.lastRuntimeExportDirectory).toBe(first);
     const { list, status } = await invoke(characters.read) as Awaited<ReturnType<CharacterApi["read"]>>;

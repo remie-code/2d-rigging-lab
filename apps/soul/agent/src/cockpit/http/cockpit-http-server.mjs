@@ -31,6 +31,8 @@ export function createCockpitHttpServer({ reservedServer, host, isClosed, remote
     ["POST /api/vision-target", operations.handleVisionTarget],
     ["GET /api/visual-intuition", operations.handleVisualIntuition],
     ["POST /api/visual-intuition", operations.handleVisualIntuition],
+    ["GET /api/screen-gaze", operations.handleScreenGaze],
+    ["POST /api/screen-gaze", operations.handleScreenGaze],
     ["GET /api/long-term-intuition", operations.handleLongTermIntuition],
     ["POST /api/long-term-intuition", operations.handleLongTermIntuition],
     ["GET /api/vision-history", operations.handleVisionHistory],

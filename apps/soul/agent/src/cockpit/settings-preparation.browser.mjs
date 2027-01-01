@@ -248,12 +248,13 @@ async function verify(browser, width, height) {
   await find(".btn-channel-set").click();
   await expect(channel).toHaveValue("");
   const count = find("#stream-frame-count");
+  const historySave = "#cockpit-settings-panel-prepare .vision-history-settings button[type=submit]";
   await count.fill("7");
-  await expect(find("#cockpit-settings-panel-prepare button[type=submit]")).toBeDisabled();
+  await expect(find(historySave)).toBeDisabled();
   await count.fill("5");
-  await failure("/api/vision-history", "visionHistory", "#cockpit-settings-panel-prepare button[type=submit]");
+  await failure("/api/vision-history", "visionHistory", historySave);
   await expect(count).toHaveValue("5");
-  await find("#cockpit-settings-panel-prepare button[type=submit]").click();
+  await find(historySave).click();
   assert.deepEqual(await page.evaluate(() => posts.at(-1).body), { frameCount: 5, intervalMs: 2000 });
   await failure("/api/stream/ocr-enabled", "screenOcr", "#stream-ocr-enabled");
   await failure("/api/window-audio", "windowAudio", "#stream-window-audio-enabled");

@@ -23,6 +23,7 @@ import { RuntimePlayerPhysiologyState } from "../physiology-profiles/physiology-
 import { adoptRuntimePlayerLegacyDefaults } from "../profile-slots/legacy-adoption";
 import type { RuntimePlayerSlotLaunch } from "../profile-slots/role-launch-resolution";
 import { createPreferredPortFactory } from "../profile-slots/slot-preferred-port";
+import { bindAutonomousThreeD } from "../role-composition/autonomous-three-d";
 import {
   composeRuntimePlayerInputSubsystem,
   type RuntimePlayerInputSubsystem
@@ -197,6 +198,8 @@ export function createRuntimePlayerStage(
     inputSubsystem = composeRuntimePlayerInputSubsystem(role, {
       windows,
       userDataPath,
+      // Channel creation uses this subsystem's overlay store and finishes before selection.
+      bindAutonomousThreeD: (runtime, context) => bindAutonomousThreeD(runtime, context, channel?.threeD),
       createHandNative: () => createHandNative({
         packaged: app.isPackaged, resourcesPath: process.resourcesPath ?? "",
         defaultUserDataPath: launch.defaultUserDataPath,

@@ -65,7 +65,7 @@ export function CharacterPage(props: PlayerSurfaceProps) {
                 <small>{(model.kind ?? "2d").toUpperCase()}</small>
                 <span title={model.label}>{model.label}</span>
                 {active ? <span className="roster-active"><Check size={20}/>使用中</span> :
-                  unavailable ? <span className="settings-note">本人のみ再生可</span> :
+                  unavailable ? <span className="settings-note">このステージでは再生できません</span> :
                   <PlayerButton disabled={busy} aria-label={model.label + "に切り替える"}
                     onClick={() => void selection?.select(model.modelId)}>切り替える</PlayerButton>}
                 <PlayerButton variant="ghost" aria-label={model.label + "のその他の操作"} disabled={busy}

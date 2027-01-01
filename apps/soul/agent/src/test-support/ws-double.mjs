@@ -23,7 +23,7 @@
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 
-const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B39";
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 /**
  * Control Channel サーバのテストダブルを作る。
@@ -32,6 +32,8 @@ const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B39";
  *   声の差し替え Wave 1 で intent.speechStream を足した）。
  * @param {number} [options.protocol]  server.hello の protocol（既定 1）。
  * @param {unknown} [options.speechMotions] Optional hello speech motion metadata.
+ * @param {number} [options.bodyRevision] Initial body revision. Omit for a legacy server.
+ * @param {(payload: any, message: any) => { result: string; error?: unknown }} [options.onMotion]
  * @param {boolean} [options.sendHello]  接続時に server.hello を送るか（既定 true）。false で hello 不着を再現。
  * @param {(payload: any, message: any) => { result: string; error?: unknown }} [options.onSpeech]
  *   intent.speech を受けたときの返答判断（既定 accepted）。rejected を返せば拒否も再現できる。
@@ -50,6 +52,7 @@ const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B39";
  *   close: () => Promise<void>;
  *   received: any[];
  *   connectionCount: () => number;
+ *   acceptedConnectionCount: () => number;
  *   sendServerEvent: (obj: unknown) => void;
  *   sendRawText: (text: string) => void;
  *   dropConnections: () => void;
@@ -73,6 +76,7 @@ export function createChannelServerDouble(options = {}) {
   const received = [];
   /** @type {Set<import("node:net").Socket>} */
   const sockets = new Set();
+  let acceptedConnections = 0;
   let boundPort = 0;
 
   const server = createServer((_req, res) => {
@@ -94,6 +98,7 @@ export function createChannelServerDouble(options = {}) {
         `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
     );
     sockets.add(socket);
+    acceptedConnections++;
     socket.on("close", () => sockets.delete(socket));
     socket.on("error", () => sockets.delete(socket));
 
@@ -104,6 +109,7 @@ export function createChannelServerDouble(options = {}) {
             v: 1,
             kind: "server.hello",
             payload: { protocol, supportedKinds,
+              ...(options.bodyRevision === undefined ? {} : { bodyRevision: options.bodyRevision }),
               ...(options.speechMotions === undefined ? {} : { speechMotions: options.speechMotions }) }
           })
         )
@@ -158,20 +164,13 @@ export function createChannelServerDouble(options = {}) {
     if (!message || typeof message.id !== "string") {
       return;
     }
-    if (
-      message.kind === "intent.speech" ||
-      message.kind === "intent.envelope" ||
-      message.kind === "intent.set" ||
-      message.kind === "intent.speechStream"
-    ) {
-      const verdict =
-        message.kind === "intent.speech"
-          ? onSpeech(message.payload, message)
-          : message.kind === "intent.envelope"
-            ? onEnvelope(message.payload, message)
-            : message.kind === "intent.speechStream"
-              ? onSpeechStream(message.payload, message)
-              : onSet(message.payload, message);
+    const handler = message.kind === "intent.motion" ? options.onMotion
+      : message.kind === "intent.speech" ? onSpeech
+      : message.kind === "intent.envelope" ? onEnvelope
+      : message.kind === "intent.speechStream" ? onSpeechStream
+      : message.kind === "intent.set" ? onSet : null;
+    if (handler) {
+      const verdict = handler(message.payload, message);
       if (verdict.result === "drop") {
         // 応答せず接続を落とす（channel-client の pending が closedError で reject される経路）。
         socket.destroy();
@@ -232,6 +231,10 @@ export function createChannelServerDouble(options = {}) {
     received,
     connectionCount() {
       return sockets.size;
+    },
+    /** 切断済みを含む WebSocket 接続の累計。 */
+    acceptedConnectionCount() {
+      return acceptedConnections;
     },
     /** 任意のサーバ発イベント（JSON）を全接続へ送る（未知 kind 黙殺の検証用）。 */
     sendServerEvent(obj) {

@@ -35,24 +35,51 @@ export function DirectAudioToggle({ experience, enabled, supported, saving, erro
   `;
 }
 
-/** @param {{ venue: "stream" | "discord"; enabled?: boolean; saving: boolean;
- * onSave: (venue: "stream" | "discord", enabled: boolean) => void }} props */
-export function VisualIntuitionToggle({ venue, enabled, saving, onSave }) {
-  const id = venue + "-visual-intuition-enabled";
+const screenOptions = {
+  visualIntuition: {
+    path: "visual-intuition", label: "画面の直感",
+    hint: "指定した窓の変化に気づくと、自発発話が OFF でも黙って考えます。"
+  },
+  screenGaze: {
+    path: "screen-gaze", label: "画面の変化に目を向ける",
+    hint: "「画面の直感」が OFF でも、選んだ窓を観測して視線を動かします。"
+  }
+};
+
+/** @typedef {keyof typeof screenOptions} ScreenOption */
+/** @param {{ venue: "stream" | "discord"; option: ScreenOption; enabled?: boolean; saving: boolean;
+ * onSave: (option: ScreenOption, venue: "stream" | "discord", enabled: boolean) => void }} props */
+function ScreenToggle({ venue, option, enabled, saving, onSave }) {
+  const { path, label, hint } = screenOptions[option];
+  const id = venue + "-" + path + "-enabled";
   const known = typeof enabled === "boolean";
   return html`
     <div class="drawer-row">
-      <label for=${id}>画面の直感</label>
+      <label for=${id} title=${hint}>${label}</label>
       <input id=${id} type="checkbox" checked=${enabled === true} disabled=${!known || saving}
-        aria-describedby=${id + "-hint"}
+        aria-describedby=${id + "-hint"} title=${hint}
         onChange=${(/** @type {any} */ event) => {
           const input = event.currentTarget;
           const next = input.checked;
           input.checked = enabled;
-          onSave(venue, next);
+          onSave(option, venue, next);
         }} />
       <span class="prep-toggle-state">${known ? enabled ? "ON" : "OFF" : "設定を確認中"}</span>
-      <span class="drawer-hint" id=${id + "-hint"}>指定した窓の変化に気づくと、自発発話が OFF でも黙って考えます。</span>
+      <span class="drawer-hint" id=${id + "-hint"}>${hint}</span>
+    </div>
+  `;
+}
+
+/** @param {{ venue: "stream" | "discord"; settings: any; saving: boolean;
+ * onSave: (option: ScreenOption, venue: "stream" | "discord", enabled: boolean) => void }} props */
+export function ScreenOptions({ venue, settings, saving, onSave }) {
+  return html`
+    <div class="screen-options">
+      <${ScreenToggle} venue=${venue} option="visualIntuition" enabled=${settings?.visualIntuition?.[venue]}
+        saving=${saving} onSave=${onSave} />
+      <${ScreenToggle} venue=${venue} option="screenGaze" enabled=${settings?.screenGaze?.[venue]}
+        saving=${saving} onSave=${onSave} />
+      <span class="drawer-hint screen-options-hint">直感が OFF でも、視線が ON なら選んだ窓を観測します。</span>
     </div>
   `;
 }
@@ -119,16 +146,17 @@ export function usePreparation({ settings, doFetch, postJson, saveStreamPrep, no
     setWinSelected((/** @type {string} */ current) => savedDeviceSelection(winOptions, savedValue, current, winEditedRef.current));
   }, [winOptions, savedValue]);
   const streamPrep = settings?.streamPrep;
-  /** @param {"stream" | "discord"} venue @param {boolean} enabled */
-  const saveVisualIntuition = (venue, enabled) =>
+  /** @param {ScreenOption} option @param {"stream" | "discord"} venue @param {boolean} enabled */
+  const saveScreenOption = (option, venue, enabled) =>
     saveStreamPrep(async () => {
-      const result = await postJson("/api/visual-intuition", { venue, enabled });
-      const saved = result.j?.visualIntuition;
-      if (!result.ok || saved?.[venue] !== enabled || typeof saved.stream !== "boolean" || typeof saved.discord !== "boolean") {
+      const result = await postJson("/api/" + screenOptions[option].path, { venue, enabled });
+      const saved = result.j?.[option];
+      if (!result.ok || saved?.[venue] !== enabled || typeof saved.stream !== "boolean" || typeof saved.discord !== "boolean" ||
+          !Number.isSafeInteger(result.j[option + "Revision"])) {
         throw result;
       }
       return result;
-    }).catch(error => report("visualIntuition", error));
+    }).catch(error => report(option, error));
 
   /** @param {"stream" | "discord"} venue @param {{ enabled: boolean } | { threshold: number }} change */
   const saveLongTermIntuition = async (venue, change) => {
@@ -169,7 +197,7 @@ export function usePreparation({ settings, doFetch, postJson, saveStreamPrep, no
   useEffect(() => { loadWindows(); }, []);
   return {
     pending, runOnce, listedWindows, winOptions, winSelected, setWinSelected, winEditedRef, report,
-    loadWindows, savedWindow, streamPrep, discordVenue, saveVisualIntuition, saveLongTermIntuition, saveDirectAudio, saveWindowAudio
+    loadWindows, savedWindow, streamPrep, discordVenue, saveScreenOption, saveLongTermIntuition, saveDirectAudio, saveWindowAudio
   };
 }
 
@@ -202,6 +230,15 @@ export const PREPARATION_CSS = `
 .prep-panel .capture-status:is([data-state=minimized],[data-state=notFound],[data-state=ambiguous],[data-state=failed]) { color: var(--amber); }
 .prep-panel .prep-toggle-state { color: var(--muted); font-size: 12px; font-weight: 600; }
 .prep-panel input:checked + .prep-toggle-state { color: var(--teal); }
+.screen-options .screen-options-hint { display: none; }
+@media (min-width: 960px) and (min-height: 481px) {
+  .screen-options { display: flex; align-items: center; gap: var(--row-gap); }
+  .screen-options .drawer-row { flex: none; }
+  .screen-options .drawer-row > .drawer-hint { display: none; }
+  .screen-options .drawer-row + .drawer-row > label:not([class]) { flex-basis: auto; }
+  .screen-options .prep-toggle-state { min-width: 2.25em; }
+  .screen-options .screen-options-hint { display: block; }
+}
 .prep-panel .intuition-status { font-size: 12px; color: var(--fg-soft); }
 .prep-panel .intuition-status[data-state=degraded] { color: var(--amber); }
 .prep-panel .intuition-status[data-state=failed] { color: var(--down); }

@@ -7,7 +7,7 @@ const COLUMNS = WIDTH / SIDE;
 export const CELL_COUNT = COLUMNS * (HEIGHT / SIDE);
 export const FRAME_BYTES = WIDTH * HEIGHT;
 const BASELINE = 30;
-const RECENT = 3;
+export const RECENT = 3;
 
 const cells = Array.from({ length: CELL_COUNT }, (_, i) => i);
 const column = i => i % COLUMNS;

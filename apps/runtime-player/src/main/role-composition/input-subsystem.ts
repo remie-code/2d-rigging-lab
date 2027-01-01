@@ -26,7 +26,13 @@ import type { RuntimePlayerLiveMappingState } from "../models/two-d/mapping/live
 import type { RuntimePlayerLiveParameterBridgeRegistration } from "../live-parameter-bridge-handlers";
 import type { ModelMappingProfileStore } from "../models/two-d/mapping/profiles/model-mapping-profile-store";
 import type { RuntimePlayerHostRole } from "../profile-slots/host-role";
+import type { ThreeDBind, ThreeDBindContext } from "../stage/three-d/stage-three-d";
+import type { ThreeDRuntime } from "../stage/three-d/three-d-runtime";
 import type { RuntimePlayerWindowSet } from "../window-management/runtime-player-windows";
+
+type ThreeDInput =
+  | ({ readonly source: "tracking"; readonly bindBeforeOutput: false } & Pick<ThreeDCalibrationController, "bind" | "getStatus">)
+  | { readonly source: "autonomous"; readonly bindBeforeOutput: true; readonly bind?: ThreeDBind };
 
 /**
  * Stage keeps this role-specific subsystem across model changes. Tracking
@@ -38,8 +44,8 @@ export type RuntimePlayerInputSubsystem = {
   readonly usesTrackingInput: boolean;
   readonly startAutoReceive?: () => Promise<void>;
   readonly getMotionMirror?: () => boolean;
-  /** The tracking host binds a ready 3D child here and detaches it before shutdown. */
-  readonly threeDTracking?: Pick<ThreeDCalibrationController, "bind" | "getStatus">;
+  /** Stage can offer 3D only when the selected input source supplies a binder. */
+  readonly threeDInput: ThreeDInput;
   /**
    * Whether this subsystem DRIVES a physiology generator (C3 Domain C). DATA that
    * expresses「生理サブシステムの有無」— the Autonomous Host's frame heart drives
@@ -111,6 +117,10 @@ export type RuntimePlayerInputSubsystemDependencies = {
   // Autonomous-only seam (the tracking composer ignores it): lets tests inject a
   // fake frame heart. Defaults to the real 60Hz heart.
   readonly createAutonomousFrameHeart?: typeof defaultCreateAutonomousFrameHeart;
+  /** A separate 3D driver uses the same Stage's Channel without starting tracking. */
+  readonly bindAutonomousThreeD?: (
+    runtime: Pick<ThreeDRuntime, "autonomous">, context: ThreeDBindContext
+  ) => Promise<() => void>;
   // ツマミ即時反映 config seam (裁定3). The持ち主 is the main-process Physiology
   // state (both roles共通); ONLY the autonomous composer wires it to the heart
   // (the tracking composer ignores it — role差は合成テーブルのこの1点のみ, no
@@ -225,7 +235,9 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
       usesTrackingInput: true,
       startAutoReceive: inputBridge.startAutoReceive,
       getMotionMirror: preferences.getMotionMirror,
-      threeDTracking: {
+      threeDInput: {
+        source: "tracking",
+        bindBeforeOutput: false,
         bind: runtime => {
           const unbindFace = tracking.bind(runtime);
           const unbindHands = hands.bind(runtime.hand);
@@ -330,8 +342,43 @@ export const composeStaticInputSubsystem: RuntimePlayerInputSubsystemComposer = 
       : {})
   });
 
+  const { bindAutonomousThreeD } = deps;
+  let releaseThreeD: (() => void) | undefined;
+  let epoch = 0;
+  function stopThreeD() {
+    ++epoch;
+    releaseThreeD?.();
+  }
+  const threeDInput: ThreeDInput = {
+    source: "autonomous",
+    // Do not grant the OBS sender to a child that cannot activate this input.
+    bindBeforeOutput: true,
+    ...(bindAutonomousThreeD && {
+      async bind(runtime: ThreeDRuntime, context: ThreeDBindContext) {
+        if (!context.isCurrent()) return () => {};
+        stopThreeD();
+        heart.stop();
+        const binding = epoch;
+        const isCurrent = () => epoch === binding && context.isCurrent();
+        const unbind = await bindAutonomousThreeD(runtime, { ...context, isCurrent });
+        if (!isCurrent()) {
+          unbind();
+          return () => {};
+        }
+        const release = () => {
+          if (releaseThreeD !== release) return;
+          releaseThreeD = undefined;
+          unbind();
+        };
+        releaseThreeD = release;
+        return release;
+      }
+    })
+  };
+
   return {
     usesTrackingInput: false,
+    threeDInput,
     // The Autonomous Host's frame heart drives the physiology generator.
     providesPhysiology: true,
     getLatestTrackingFrame: () => null,
@@ -365,6 +412,7 @@ export const composeStaticInputSubsystem: RuntimePlayerInputSubsystemComposer = 
       deps.liveParameters.clear();
     },
     setRuntimeExportPayload: async (payload) => {
+      stopThreeD();
       const slots = createAutoMappingSlots(payload);
       controlChannelOverlayStore.bindNeutralMotionModel(createDirectTargetCandidates(payload), slots);
       heart.start({
@@ -374,12 +422,15 @@ export const composeStaticInputSubsystem: RuntimePlayerInputSubsystemComposer = 
       });
     },
     clearRuntimeExport: () => {
+      stopThreeD();
       heart.stop();
-      controlChannelOverlayStore.clearAll();
+      controlChannelOverlayStore.clearBody();
     },
     flushPendingProfileSave: async () => {},
     disconnect: async () => {
+      stopThreeD();
       heart.stop();
+      controlChannelOverlayStore.clearAll();
     }
   };
 };

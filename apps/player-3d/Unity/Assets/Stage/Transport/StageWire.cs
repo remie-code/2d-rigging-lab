@@ -60,6 +60,60 @@ namespace RiggingLab.Stage3D.Transport
             Coordinate(value["pan"]["y"]);
         }
 
+        static double Unit(JToken value)
+        {
+            Check(value?.Type == JTokenType.Float || value?.Type == JTokenType.Integer);
+            double number = (double)value;
+            Check(number >= 0 && number <= 1);
+            return number;
+        }
+
+        static void CheckAutonomousFrame(JObject frame)
+        {
+            Check(frame != null && frame.Count == 4);
+            Integer(frame["frameSeq"]);
+            var mouth = frame["mouth"] as JObject;
+            Check(mouth != null && mouth.Count == 6);
+            double sum = Unit(mouth["a"]) + Unit(mouth["i"]) + Unit(mouth["u"]) + Unit(mouth["e"]) + Unit(mouth["o"]);
+            Check(Math.Abs(sum - Unit(mouth["open"])) <= 1e-5);
+            if (frame["neutral"]?.Type != JTokenType.Null)
+            {
+                var neutral = frame["neutral"] as JObject;
+                Check(neutral != null && neutral.Count == 5);
+                Integer(neutral["owner"]);
+                Integer(neutral["generation"]);
+                Integer(neutral["selectionSeq"]);
+                if (neutral["poseId"]?.Type != JTokenType.Null) Text(neutral, "poseId");
+                if (neutral["gestureId"]?.Type != JTokenType.Null) Text(neutral, "gestureId");
+            }
+            if (frame["gaze"]?.Type != JTokenType.Null)
+            {
+                var gaze = frame["gaze"] as JObject;
+                Check(gaze != null && gaze.Count == (gaze["epoch"] == null ? 3 : 4));
+                if (gaze["epoch"] != null) Integer(gaze["epoch"]);
+                Unit(gaze["x"]);
+                Unit(gaze["y"]);
+                Unit(gaze["strength"]);
+            }
+        }
+
+        static void CheckEvent(JObject e)
+        {
+            Check(e != null);
+            Integer(e["owner"]);
+            Integer(e["generation"]);
+            Integer(e["sectionIndex"]);
+            string op = Text(e, "op");
+            if (op == "play")
+            {
+                Check(e.Count == 7);
+                Text(e, "clipId");
+                Text(e, "performanceId");
+                Text(e, "attentionTargetId");
+            }
+            else Check(e.Count == 4 && (op == "begin" || op == "end" || op == "cancel"));
+        }
+
         internal static JObject Decode(byte[] bytes, int count, string session, long expectedSeq)
         {
             var message = StageJson.ReadObject(Utf8.GetString(bytes, 0, count));
@@ -98,6 +152,17 @@ namespace RiggingLab.Stage3D.Transport
                     break;
                 case "preview":
                     Check(message.Count == 5 && message["visible"]?.Type == JTokenType.Boolean);
+                    break;
+                case "autonomousActivate":
+                    Check(message.Count == 6 && message["final"]?.Type == JTokenType.Boolean && message["approval"] is JObject);
+                    break;
+                case "autonomousEvent":
+                    Check(message.Count == 5);
+                    CheckEvent(message["event"] as JObject);
+                    break;
+                case "autonomousFrame":
+                    Check(message.Count == 5);
+                    CheckAutonomousFrame(message["frame"] as JObject);
                     break;
                 case "ping":
                 case "stop":
