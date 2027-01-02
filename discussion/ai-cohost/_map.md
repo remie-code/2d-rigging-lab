@@ -1,5 +1,7 @@
 # AI Cohost Map
 
+- [1月1日のアークナイツ配信と推論負荷](cognition/long-term-intuition-live.md#2027-01-01-アークナイツ配信と推論負荷)　直観による推論658回のうち477回は発話なし。体験を優先して現状維持。
+
 - [絵文字と後続文の合成失敗による発話中断](architecture/speech-failure-isolation.md)・[3 Waveの計画と進行](implementation/orchestration/speech-failure-isolation.md)
 
 - [チャッピーの3D自律演技計画](implementation/orchestration/chappy-stage3d-wave-plan.md)　W0〜8。W3で本人が代表演技を比較する。
