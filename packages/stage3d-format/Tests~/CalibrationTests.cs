@@ -112,6 +112,12 @@ static partial class FormatTests
         Reject("Missing path", () => Bind(calibration));
         var legs = calibration.legs.Select(e => root.EnsurePath(e.path)).ToArray();
         Reject("absent from skin", () => Bind(calibration));
+        var tracked = StageFormat.Parse(StageFormat.Serialize(model));
+        tracked.bones = tracked.bones.Concat(calibration.legs).ToArray();
+        if (model.motion.version == 1)
+            Reject("absent from skin", () => StageFormat.Bind(tracked, root));
+        else
+            Reject("Unknown or duplicate", () => StageFormat.Validate(tracked));
         var skin = bindings.Renderers["Portrait"];
         skin.bones = skin.bones.Concat(legs).ToArray();
         skin.sharedMesh.bindposeCount = skin.bones.Length;
@@ -137,6 +143,24 @@ static partial class FormatTests
         legs[0].position.x = float.NaN;
         Reject("Non-finite", () => Bind(calibration));
         legs[0].position = previous;
+        if (model.motion.version == 1)
+        {
+            var roundTrip = StageFormat.Parse(StageFormat.Serialize(tracked));
+            var both = StageFormat.Bind(roundTrip, root);
+            var shared = StageFormat.BindCalibration(calibration, roundTrip, root, both);
+            foreach (var role in StageFormat.TrackingLegRoles)
+                if (both.Bones[role] != bound.Legs[role] || shared.Legs[role] != both.Bones[role])
+                    throw new Exception("Inconsistent leg bindings: " + role);
+            var conflict = ReadCalibration();
+            conflict.legs[0].path = conflict.legs[1].path + "/other";
+            root.EnsurePath(conflict.legs[0].path);
+            Reject("Duplicate leg", () => StageFormat.BindCalibration(conflict, roundTrip, root, both));
+            var feet = roundTrip.bones.Where(b => b.role.StartsWith("Foot.")).ToArray();
+            (feet[0].path, feet[1].path) = (feet[1].path, feet[0].path);
+            Reject("Wrong parent", () => StageFormat.Bind(roundTrip, root));
+            tracked.bones = tracked.bones.Take(tracked.bones.Length - 1).ToArray();
+            Reject("Missing bones role", () => StageFormat.Validate(tracked));
+        }
         StageFormat.Bind(model, root);
     }
 }

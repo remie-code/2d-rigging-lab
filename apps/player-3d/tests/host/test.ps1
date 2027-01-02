@@ -25,6 +25,8 @@ $faces = (Get-ChildItem -LiteralPath "$project/Motion/Face" -Filter '*.cs').Full
     "$format/StageModel.cs" "$format/Motion/StageMotionProfile.cs" "$format/Motion/StageClip.cs" "$format/Motion/StageClip.Body.cs" `
     "$project/Input/StageInputFrame.cs" "$project/Input/StageAutonomousInbox.cs" "$project/Motion/StageMotion.cs" `
     "$project/Motion/Body/BodyDriver.cs" "$project/Motion/Body/BodyMotion.cs" @faces `
+    "$project/Motion/Body/TrackedStance.cs" "$project/Motion/Autonomous/TwoBoneChain.cs" "$PSScriptRoot/../body/Rig.cs" `
+    "$project/Motion/Body/StanceSupport.cs" `
     "$project/Runtime/StageAutonomous.cs" "$root/experiments/player-stage-phase3/motion/integration/StandIns.cs" `
     "$PSScriptRoot/AutonomousFaceTests.cs" "$PSScriptRoot/AutonomousCatalogTests.cs"
 if ($LASTEXITCODE) { throw "Autonomous face tests did not compile" }

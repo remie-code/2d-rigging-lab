@@ -175,6 +175,7 @@ namespace RiggingLab.Stage3D.Transport
                 {
                     int expectedFields = message["motionMirror"] == null ? 14 : 15;
                     if (message["blinkCalibration"] != null) ++expectedFields;
+                    if (message["trackedStance"] != null) ++expectedFields;
                     if (message.Count != expectedFields) throw new InvalidDataException("Unexpected input fields");
                     input.Accept(message, receivedMs);
                 }

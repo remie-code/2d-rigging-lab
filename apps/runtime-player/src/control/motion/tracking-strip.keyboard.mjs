@@ -27,7 +27,7 @@ const fixture = `
     localIpCandidates: ["192.0.2.1"], packetCount: 17, remote: { address: "192.0.2.2", port: 50001 },
     diagnostics: { trackingFrame: { head: { rotationEulerDeg: {} }, blendshapes: {} } } });
   const input = source(packet("idle"));
-  const inputPreferences = source({ revision: 1, saveState: "saved", preferences: { receivePort: 51028, iphoneHost: "", motionMirror: true, autoReceive: true } });
+  const inputPreferences = source({ revision: 1, saveState: "saved", preferences: { receivePort: 51028, iphoneHost: "", motionMirror: true, trackedStance: true, autoReceive: true } });
   const inputProfile = source({ profileMode: "saved", activeProfileId: "saved" });
   input.connect = async (...args) => {
     events.push(["start", ...args]);
@@ -198,6 +198,7 @@ async function checkSettings(page) {
   });
   await button("開始").waitFor();
   assert.equal(await toggle("手の動きを反映").count(), 0);
+  assert.equal(await toggle("立ち姿を連動").count(), 0);
   await page.evaluate(async () => {
     const prefs = window.runtimePlayer.inputPreferences;
     const current = await prefs.getStatus();
@@ -297,6 +298,11 @@ async function checkSettings(page) {
   await button("正面に合わせる").click();
   await page.waitForFunction(() => window.events.at(-1)[0] === "toast");
   assert.deepEqual(await page.evaluate(() => window.events.at(-2)), ["align", { kind: "3d", profileId: "saved", generation: 10 }]);
+  const stance = toggle("立ち姿を連動");
+  assert.equal(await stance.getAttribute("aria-checked"), "true");
+  await stance.click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="立ち姿を連動"]').getAttribute("aria-checked") === "false");
+  assert.deepEqual(await page.evaluate(() => window.events.at(-1)), ["update", { trackedStance: false }]);
   const hand = toggle("手の動きを反映");
   const preview = button("プレビューを表示");
   assert.equal(await hand.getAttribute("aria-checked"), "false");
@@ -324,8 +330,10 @@ async function checkSettings(page) {
   await page.evaluate(() => window.settings(true, "2d"));
   await dialog.waitFor({ state: "detached" });
   assert.equal(await hand.count(), 0);
+  assert.equal(await stance.count(), 0);
   await page.evaluate(() => window.settings(true, "3d"));
   await page.waitForFunction(() => document.querySelector("#hand-camera")?.value === "mf-id");
+  assert.equal(await stance.getAttribute("aria-checked"), "false");
   assert.equal(await hand.getAttribute("aria-checked"), "true");
   assert.deepEqual(await page.evaluate(() => window.handEvents.slice(2)), [true, false, true, false, true, false]);
   for (const change of [{ connected: false }, { preferences: { enabled: true, cameraId: "other" } }]) {

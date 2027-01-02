@@ -1,4 +1,5 @@
-#if STAGE_HOST
+using System.Collections.Generic;
+using RiggingLab.Stage3D.Format;
 using UnityEngine;
 
 namespace RiggingLab.Stage3D.Motion
@@ -74,5 +75,40 @@ namespace RiggingLab.Stage3D.Motion
             return Vector3.Distance(anchor, ankle.position);
         }
     }
+
+    // Capture both anchors in the same resting pose, after any authored
+    // calibration corrections and before applying the first pelvis delta.
+    internal sealed class PlantedFeet
+    {
+        readonly Transform hips;
+        readonly Quaternion rest;
+        readonly Vector3 up;
+        readonly PlantedLeg left, right;
+
+        internal static PlantedFeet ForTracking(StageBindings bindings, Quaternion basis)
+        {
+            var bones = bindings.Bones;
+            if (!bones.ContainsKey("LowerLeg.L") || !bones.ContainsKey("Foot.L") ||
+                !bones.ContainsKey("LowerLeg.R") || !bones.ContainsKey("Foot.R")) return null;
+            return new PlantedFeet(bindings, bones, basis);
+        }
+
+        internal PlantedFeet(StageBindings bindings, IReadOnlyDictionary<string, Transform> legs, Quaternion basis)
+        {
+            var bones = bindings.Bones;
+            hips = bones["Hips"];
+            rest = hips.rotation;
+            up = basis * Vector3.up;
+            left = new PlantedLeg(bones["UpperLeg.L"], legs["LowerLeg.L"], legs["Foot.L"], basis);
+            right = new PlantedLeg(bones["UpperLeg.R"], legs["LowerLeg.R"], legs["Foot.R"], basis);
+        }
+
+        // Returns the larger of the two anchor errors in millimetres.
+        internal float Plant()
+        {
+            hips.position -= up * Mathf.Max(left.Dip(up), right.Dip(up));
+            var turn = hips.rotation * Quaternion.Inverse(rest);
+            return 1000 * Mathf.Max(left.Plant(turn), right.Plant(turn));
+        }
+    }
 }
-#endif

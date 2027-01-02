@@ -41,7 +41,8 @@ static partial class HostTests
         {
             var ready = Reply("ready", 1);
             Check(!(bool)ready["enabled"] && Sender.State == StageSenderState.Off);
-            Check((bool)ready["supportsHandTracking"] && (bool)ready["supportsMotionMirror"]);
+            Check((bool)ready["supportsHandTracking"] && (bool)ready["supportsMotionMirror"] &&
+                (bool)ready["supportsTrackedStance"]);
             Check((bool)ready["supportsAutonomousV1"]);
             Check((bool)ready["supportsGazeEpoch"]);
         }

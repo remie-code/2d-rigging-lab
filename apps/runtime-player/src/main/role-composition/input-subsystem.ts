@@ -159,8 +159,8 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
     const preferences = registerInputPreferences({
       userDataPath: deps.userDataPath,
       controlWindow: deps.windows.controlWindow,
+      onThreeDMotionChanged: () => tracking.refreshMotionOptions(),
       onMirrorChanged: () => {
-        tracking.refreshMotionMirror();
         hands.refreshMotionMirror();
         deps.bodyFollowState.resetLateral();
         deps.requestStageMotionRepublish();
@@ -174,6 +174,7 @@ export const composeTrackingHostInputSubsystem: RuntimePlayerInputSubsystemCompo
       getMotionMirror: preferences.getMotionMirror
     });
     const tracking = new ThreeDCalibrationController({
+      getTrackedStance: preferences.getTrackedStance,
       getMotionMirror: preferences.getMotionMirror,
       userDataPath: deps.userDataPath,
       getProfile: () => inputProfileBridge.getStatus(),

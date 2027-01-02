@@ -25,7 +25,7 @@ function windowStub() {
     webContents: { mainFrame: {}, send: vi.fn(), isDestroyed: () => false }
   };
 }
-const defaults = { autoReceive: true, motionMirror: true, receivePort: 49983, iphoneHost: "" };
+const defaults = { autoReceive: true, motionMirror: true, trackedStance: true, receivePort: 49983, iphoneHost: "" };
 const saved = { ...defaults, version: 1, receivePort: 52034, iphoneHost: "127.0.0.1", motionMirror: false };
 
 function setup() {
@@ -36,7 +36,8 @@ function setup() {
   bind(settings);
   const onMirrorChanged = vi.fn();
   vi.mocked(ipcMain.handle).mockClear();
-  const preferences = registerInputPreferences({ controlWindow, userDataPath: root, onMirrorChanged });
+  const onThreeDMotionChanged = vi.fn();
+  const preferences = registerInputPreferences({ controlWindow, userDataPath: root, onMirrorChanged, onThreeDMotionChanged });
   const stop = vi.fn(async () => {});
   const createReceiver = vi.fn<RuntimePlayerInputReceiverFactory>(({ handlers }) => ({
     start: async () => handlers.onListening(), stop
@@ -49,10 +50,29 @@ function setup() {
     const handler = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === channel)![1];
     return handler({ sender, senderFrame } as never, request);
   }
-  return { ...bridge, control, settings, preferences, createReceiver, stop, invoke, bind, onMirrorChanged };
+  return { ...bridge, control, settings, preferences, createReceiver, stop, invoke, bind, onMirrorChanged, onThreeDMotionChanged };
 }
 
 describe("tracking preferences and receiver lifecycle", () => {
+  it("defaults legacy settings to linked stance and restores OFF without resetting mirror or hands", async () => {
+    const { trackedStance, ...legacy } = saved;
+    await writeFile(path, JSON.stringify(legacy));
+    const h = setup();
+    expect((await h.preferences.getStatus()).preferences.trackedStance).toBe(true);
+    h.onThreeDMotionChanged.mockClear();
+    h.onMirrorChanged.mockClear();
+    await h.invoke(prefs.update, { trackedStance: false });
+    expect(h.onThreeDMotionChanged).toHaveBeenCalledOnce();
+    expect(h.onMirrorChanged).not.toHaveBeenCalled();
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual({ ...saved, trackedStance: false });
+    await h.preferences.close();
+    const reopened = setup();
+    await reopened.preferences.getStatus();
+    expect(reopened.preferences.getTrackedStance()).toBe(false);
+    await reopened.invoke(prefs.update, { trackedStance });
+    expect(reopened.preferences.getTrackedStance()).toBe(true);
+  });
+
   it.each([true, false])("shares a pending start across windows and autoReceive=%s", async autoReceive => {
     await writeFile(path, JSON.stringify({ ...saved, autoReceive }));
     const h = setup();
@@ -184,7 +204,7 @@ describe("tracking preferences and receiver lifecycle", () => {
     expect(() => h.invoke(input.disconnect, undefined, windowStub().webContents)).toThrow();
     expect(() => h.invoke(input.disconnect, undefined, h.settings.webContents, {})).toThrow();
     await expect(h.invoke(prefs.update, { autoReceive: false }, h.control.webContents)).rejects.toThrow();
-    for (const bad of [{ receivePort: 0 }, { iphoneHost: "bad host" }, { autoReceive: 1 }, { version: 2 }, []]) {
+    for (const bad of [{ receivePort: 0 }, { iphoneHost: "bad host" }, { autoReceive: 1 }, { trackedStance: "automatic" }, { trackedStance: null }, { version: 2 }, []]) {
       await expect(h.invoke(prefs.update, bad)).rejects.toThrow();
     }
     await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });

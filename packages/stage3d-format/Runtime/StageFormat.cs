@@ -13,6 +13,7 @@ namespace RiggingLab.Stage3D.Format
         static readonly Dictionary<string, string> FingerParents = BuildFingerParents();
 
         public static IEnumerable<string> SleeveRoles => new[] { "Sleeve.L", "SleeveEnd.L", "Sleeve.R", "SleeveEnd.R" };
+        public static IEnumerable<string> TrackingLegRoles => LegParents.Keys.ToArray();
         public static IEnumerable<string> FingerRoles => FingerParents.Keys.ToArray();
 
         static Dictionary<string, string> BuildFingerParents()
@@ -149,7 +150,11 @@ namespace RiggingLab.Stage3D.Format
                 throw new InvalidDataException("Invalid camera.verticalFovDeg");
 
             var paths = new HashSet<string>();
-            ValidatePaths("bones", model.bones, RequiredBones(model.motion), paths);
+            var bones = RequiredBones(model.motion);
+            if (model.motion?.version == 1 && model.bones != null &&
+                model.bones.Any(b => b?.role != null && LegParents.ContainsKey(b.role)))
+                bones = bones.Concat(TrackingLegRoles);
+            ValidatePaths("bones", model.bones, bones, paths);
             if (model.fingers != null)
                 ValidatePaths("fingers", model.fingers, FingerParents.Keys, paths);
             if (model.sleeves != null)
@@ -225,7 +230,7 @@ namespace RiggingLab.Stage3D.Format
 
             foreach (var pair in bindings.Bones)
             {
-                string parent = parents[pair.Key];
+                if (!parents.TryGetValue(pair.Key, out var parent)) parent = LegParents[pair.Key];
                 CheckJoint(pair.Key, pair.Value, parent, parent == null ? null : bindings.Bones[parent]);
             }
             foreach (var pair in bindings.Fingers)

@@ -6,7 +6,7 @@ using RiggingLab.Stage3D.Input;
 using RiggingLab.Stage3D.Motion;
 using UnityEngine;
 
-public static class StageMotionTests
+public static partial class StageMotionTests
 {
     const float Step = 1 / 60f;
     static readonly Vector3 Front = new Vector3(0, 0, 179);
@@ -30,13 +30,29 @@ public static class StageMotionTests
         if (!ok) throw new Exception(reason);
     }
 
-    static StageBindings Bind()
+    static StageBindings Bind(bool legs = false)
     {
         var rig = new StageBindings();
-        foreach (var key in new[] { "Hips", "Spine", "Chest", "Neck", "Head" }) rig.Bones.Add(key, new Transform());
-        foreach (var role in new[] { "UpperLeg", "Shoulder", "UpperArm", "LowerArm", "Hand", "Eye" })
-            foreach (var side in new[] { ".L", ".R" })
-                rig.Bones.Add(role + side, new Transform { parent = rig.Bones["Head"] });
+        Transform Bone(string name, Transform parent, float x, float y, float z = 0) =>
+            rig.Bones[name] = new Transform { parent = parent, localPosition = new Vector3(x, y, z) };
+        var hips = Bone("Hips", null, 0, 0);
+        var spine = Bone("Spine", hips, 0, .16f);
+        var chest = Bone("Chest", spine, 0, .17f);
+        var neck = Bone("Neck", chest, 0, .17f);
+        var head = Bone("Head", neck, 0, .09f);
+        foreach (int sign in new[] { -1, 1 })
+        {
+            string side = sign < 0 ? ".L" : ".R";
+            Bone("Eye" + side, head, sign * .03f, 0, .06f);
+            var shoulder = Bone("Shoulder" + side, chest, sign * .06f, .1f);
+            var upper = Bone("UpperArm" + side, shoulder, sign * .12f, 0);
+            var lower = Bone("LowerArm" + side, upper, 0, -.26f);
+            Bone("Hand" + side, lower, 0, -.23f, .05f);
+            var thigh = Bone("UpperLeg" + side, hips, sign * .08f, 0);
+            if (!legs) continue;
+            var shin = Bone("LowerLeg" + side, thigh, 0, -.42f, .015f);
+            Bone("Foot" + side, shin, 0, -.4f, -.015f);
+        }
         var skin = rig.Renderers["Portrait"] = new SkinnedMeshRenderer();
         int index = 17;
         foreach (var name in new[] { "EyeSmile", "Mouth_A", "Mouth_I", "Blink", "Mouth_U", "Mouth_E", "Mouth_O" })
@@ -46,6 +62,100 @@ public static class StageMotionTests
             skin.SetBlendShapeWeight(index++, 3);
         }
         return rig;
+    }
+
+    static void LegRestoration(StageMotionProfile profile)
+    {
+        var rig = Bind(true);
+        var roles = new[] { "LowerLeg.L", "Foot.L", "LowerLeg.R", "Foot.R" };
+        for (int i = 0; i < roles.Length; ++i)
+        {
+            rig.Bones[roles[i]].localPosition = new Vector3(0, -.4f, .01f * i);
+            rig.Bones[roles[i]].localRotation = Quaternion.Euler(i + 1, 0, 0);
+        }
+        var motion = new StageMotion(new Transform(), rig, profile);
+        motion.Tick(Fresh(Sample(149)), Step);
+        foreach (var role in roles)
+        {
+            rig.Bones[role].localPosition = default;
+            rig.Bones[role].localRotation = Quaternion.Euler(20, 30, 40);
+        }
+        motion.Tick(Fresh(Sample(149, valid: false)), Step);
+        for (int i = 0; i < roles.Length; ++i)
+        {
+            var bone = rig.Bones[roles[i]];
+            Check(bone.localPosition.Equals(new Vector3(0, -.4f, .01f * i)) &&
+                bone.localRotation.Equals(Quaternion.Euler(i + 1, 0, 0)), "Restoration failed for " + roles[i]);
+        }
+
+        var legacy = Bind();
+        var current = new StageMotion(new Transform(), legacy, profile);
+        current.Tick(Fresh(Sample(149)), Step);
+        foreach (var side in new[] { ".L", ".R" })
+        {
+            var thigh = legacy.Bones["UpperLeg" + side];
+            thigh.rotation = Quaternion.Euler(10, 20, 30);
+            current.Tick(Fresh(Sample(149)), Step);
+            Check(Quaternion.Angle(thigh.rotation, Quaternion.identity) < .1f, "Legacy thigh changed " + side);
+        }
+        Console.WriteLine("PASS lower legs and feet restored on both sides, legacy thigh reset");
+    }
+
+    static void Stance(StageMotionProfile profile, int fps)
+    {
+        var active = Bind(true);
+        var plain = Bind(true);
+        var legacy = Bind();
+        var motion = new StageMotion(new Transform(), active, profile);
+        var baseline = new StageMotion(new Transform(), plain, profile, false);
+        var fallback = new StageMotion(new Transform(), legacy, profile);
+        var neutral = new StageInputCalibration(1, true, default, default, Eye, Eye);
+        var weights = new Dictionary<string, float>();
+        float maxHead = 0, maxHand = 0, maxSlip = 0, shoulder = 0;
+        var sides = new[] { ".L", ".R" };
+        void Tick(float x, float z = 0)
+        {
+            var frame = Fresh(new StageInputSample(1, 0, true, new Vector3(6, 20, 9),
+                new Vector3(x, 0, z), Eye, Eye, weights, neutral));
+            motion.Tick(frame, 1f / fps);
+            baseline.Tick(frame, 1f / fps);
+            fallback.Tick(frame, 1f / fps);
+            Check(motion.Body.StanceActive && !baseline.Body.StanceActive && !fallback.Body.StanceActive,
+                "stance must default on with both leg chains and respect OFF");
+            Check(baseline.Body.CsvRow == fallback.Body.CsvRow, "unsupported rig changed the tracking pose");
+            Vector3 Offset(string role) => active.Bones[role].position - plain.Bones[role].position;
+            Check(Quaternion.Angle(active.Bones["Head"].rotation, plain.Bones["Head"].rotation) < .1f,
+                "stance changed head direction");
+            maxHead = Math.Max(maxHead, Offset("Head").magnitude);
+            maxSlip = Math.Max(maxSlip, motion.Body.FootSlipMm);
+            foreach (var side in sides)
+            {
+                maxHand = Math.Max(maxHand, Offset("Hand" + side).magnitude);
+                shoulder = Math.Max(shoulder, Math.Abs(Offset("UpperArm" + side).y));
+                Check(Quaternion.Angle(active.Bones["Foot" + side].rotation, Quaternion.identity) < .1f,
+                    "foot twisted " + side);
+            }
+        }
+        for (int i = 0; i < fps; ++i) Tick(0);
+        Check(motion.Body.StanceShiftM == 0, "head rotation alone moved support");
+        foreach (int sign in new[] { 1, -1 })
+        {
+            float start = motion.Body.StanceShiftM;
+            for (int i = 1; i <= 3 * fps; ++i)
+            {
+                Tick(.14f * sign, .08f);
+                if (i == fps / 10)
+                    Check(Math.Abs(motion.Body.StanceShiftM - start) < .004f, "pelvis moved too early");
+            }
+            float shift = sign * motion.Body.StanceShiftM;
+            Check(shift > .035f && shift <= .045f, $"pelvis failed to follow or overshot {shift}");
+            Check(Math.Abs(active.Bones["Hips"].position.x - plain.Bones["Hips"].position.x - sign * shift)
+                < .0001f, "reported shift differs from pelvis");
+        }
+        Console.WriteLine($"Stance {fps} fps, peak head {1000*maxHead:F2}, hands {1000*maxHand:F2}, " +
+            $"shoulder Y {1000*shoulder:F2}, slip {maxSlip:F5} mm");
+        Check(maxHead < .025f && maxHand < .040f && shoulder > .002f && maxSlip < .05f,
+            "head, hand, shoulder or foot constraint");
     }
 
     static void CalibratedEyes(StageMotionProfile profile)
@@ -123,6 +233,10 @@ public static class StageMotionTests
     public static void Run(StageMotionProfile profile)
     {
         profile.Validate();
+        LegRestoration(profile);
+        foreach (int fps in new[] { 30, 60, 120 }) Stance(profile, fps);
+        SupportContinuity(profile);
+        SupportLifecycle(profile);
         CalibratedEyes(profile);
         var rig = Bind();
         var m = new StageMotion(new Transform(), rig, profile);

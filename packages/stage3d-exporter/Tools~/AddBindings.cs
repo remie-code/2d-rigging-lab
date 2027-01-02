@@ -15,22 +15,25 @@ public static class AddBindings
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
     const string Manifest = "model.stage3d.json";
 
-    public static void Run()
+    public static void Run() => ExportAll(false);
+    public static void AddLegs() => ExportAll(true);
+
+    static void ExportAll(bool legsOnly)
     {
         var project = Directory.GetParent(Application.dataPath).FullName;
         string inputs = Path.Combine(project, "inputs");
         string pending = Path.Combine(project, "pending");
         Directory.CreateDirectory(pending);
         foreach (var source in Directory.GetDirectories(inputs))
-            Export(source, Path.Combine(pending, Path.GetFileName(source)));
+            Export(source, Path.Combine(pending, Path.GetFileName(source)), legsOnly);
         Directory.Move(pending, Path.Combine(project, "models"));
         Debug.Log("[Stage3D] Exported verified bindings");
     }
 
-    static void Export(string source, string target)
+    static void Export(string source, string target, bool legsOnly)
     {
         var model = StageFormat.Parse(Utf8.GetString(File.ReadAllBytes(Path.Combine(source, Manifest))));
-        if (Application.unityVersion != model.unityVersion || model.fingers != null || model.sleeves != null)
+        if (Application.unityVersion != model.unityVersion || (!legsOnly && (model.fingers != null || model.sleeves != null)))
             throw new InvalidDataException("Expected an unextended model from the same Unity version");
 
         var bytes = File.ReadAllBytes(Path.Combine(source, model.bundle));
@@ -55,26 +58,32 @@ public static class AddBindings
                     throw new InvalidDataException("Expected one unique transform for " + fields[0]);
                 mapping.Add(fields[0], nodes[fields[1]].Single());
             }
-            var required = StageFormat.FingerRoles;
-            if (mapping.Keys.Except(required.Concat(StageFormat.SleeveRoles)).Any())
-                throw new InvalidDataException("Unknown role");
-            var fingers = required.ToDictionary(key => key, key => mapping[key]);
-            model.fingers = StageFingerPaths.FromRig(root, fingers);
-            if (mapping.Count > fingers.Count)
+            if (legsOnly)
+                model.bones = model.bones.Concat(StageFingerPaths.LegsFromRig(root, mapping)).ToArray();
+            else
             {
-                var sleeves = StageFormat.SleeveRoles.ToDictionary(key => key, key => mapping[key]);
-                model.sleeves = StageFingerPaths.SleevesFromRig(root, sleeves);
+                var required = StageFormat.FingerRoles;
+                if (mapping.Keys.Except(required.Concat(StageFormat.SleeveRoles)).Any())
+                    throw new InvalidDataException("Unknown role");
+                var fingers = required.ToDictionary(key => key, key => mapping[key]);
+                model.fingers = StageFingerPaths.FromRig(root, fingers);
+                if (mapping.Count > fingers.Count)
+                {
+                    var sleeves = StageFormat.SleeveRoles.ToDictionary(key => key, key => mapping[key]);
+                    model.sleeves = StageFingerPaths.SleevesFromRig(root, sleeves);
+                }
             }
             var text = StageFormat.Serialize(model);
             var bound = StageFormat.Bind(StageFormat.Parse(text), root);
-            if (bound.Fingers.Concat(bound.Sleeves).Any(p => mapping[p.Key] != p.Value) ||
-                bound.Fingers.Count + bound.Sleeves.Count != mapping.Count)
+            var added = legsOnly ? bound.Bones.Where(p => StageFormat.TrackingLegRoles.Contains(p.Key))
+                : bound.Fingers.Concat(bound.Sleeves);
+            if (added.Count() != mapping.Count || added.Any(p => mapping[p.Key] != p.Value))
                 throw new InvalidDataException("Binding round trip failed");
 
             Directory.CreateDirectory(target);
             File.WriteAllBytes(Path.Combine(target, model.bundle), bytes);
             File.WriteAllText(Path.Combine(target, Manifest), text, Utf8);
-            Debug.Log($"[Stage3D] Verified {model.modelId}: {bound.Fingers.Count} fingers, {bound.Sleeves.Count} sleeve anchors");
+            Debug.Log($"[Stage3D] Verified {model.modelId}: {bound.Fingers.Count} fingers, {bound.Sleeves.Count} sleeve anchors, {bound.Bones.Count} bones");
         }
         finally
         {

@@ -39,6 +39,15 @@ const faceShapes = [
 ];
 const expressiveShapes = [...faceShapes, "Startled", "WrySmile", "MouthFlat"];
 
+function hasBodyBindings(value: unknown, swingCount: number | undefined): boolean {
+  if (swingCount !== undefined) return hasBindings(value, 15 + swingCount, ["role", "path"]);
+  const legs = ["LowerLeg.L", "Foot.L", "LowerLeg.R", "Foot.R"];
+  if (!Array.isArray(value) || !hasBindings(value, value.length, ["role", "path"])) return false;
+  const tracked = value.filter(bone => legs.includes(bone.role));
+  return value.length - tracked.length === 85 &&
+    (tracked.length === 0 || (tracked.length === legs.length && new Set(tracked.map(b => b.role)).size === legs.length));
+}
+
 // The three optional expressions are one complete Portrait set, in any order.
 function hasShapeBindings(value: unknown, version: 1 | 2): boolean {
   const roles = version === 1 ? legacyShapes :
@@ -94,7 +103,7 @@ function parseManifest(bytes: Buffer) {
       !Number.isFinite(fov) || fov <= 0 || fov >= 180) {
     throw new Error("Invalid 3D camera settings.");
   }
-  if (!hasBindings(value.bones, pivots && Array.isArray(swings) ? 15 + swings.length : 85, ["role", "path"]) ||
+  if (!hasBodyBindings(value.bones, pivots && Array.isArray(swings) ? swings.length : undefined) ||
       ("fingers" in value && !hasBindings(value.fingers, 30, ["role", "path"])) ||
       ("sleeves" in value && !hasBindings(value.sleeves, 4, ["role", "path"])) ||
       !hasBindings(value.renderers, pivots ? 3 : 2, ["role", "path"]) ||

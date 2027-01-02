@@ -10,7 +10,7 @@ import { readInputConnectRequest } from "./input-connect-request-validation";
 import { IFACIALMOCAP_DEFAULT_UDP_PORT } from "./input-adapters/ifacialmocap/ifacialmocap-udp-start-request";
 
 const defaults: InputPreferences = {
-  autoReceive: true, motionMirror: true, receivePort: IFACIALMOCAP_DEFAULT_UDP_PORT, iphoneHost: ""
+  autoReceive: true, motionMirror: true, trackedStance: true, receivePort: IFACIALMOCAP_DEFAULT_UDP_PORT, iphoneHost: ""
 };
 
 function validate(value: unknown, base?: InputPreferences): InputPreferences {
@@ -19,13 +19,13 @@ function validate(value: unknown, base?: InputPreferences): InputPreferences {
     throw new Error("入力設定の形式が正しくありません。");
   }
   const settings = { ...base, ...value };
-  const { autoReceive, motionMirror } = settings;
+  const { autoReceive, motionMirror, trackedStance } = settings;
   if (typeof autoReceive !== "boolean" || typeof motionMirror !== "boolean" ||
-    typeof settings.receivePort !== "number" || typeof settings.iphoneHost !== "string") {
+    typeof trackedStance !== "boolean" || typeof settings.receivePort !== "number" || typeof settings.iphoneHost !== "string") {
     throw new Error("入力設定の値が正しくありません。");
   }
   const { receivePort, iphoneHost } = readInputConnectRequest(settings);
-  return { autoReceive, motionMirror, receivePort, iphoneHost: iphoneHost ?? "" };
+  return { autoReceive, motionMirror, trackedStance, receivePort, iphoneHost: iphoneHost ?? "" };
 }
 
 async function read(path: string): Promise<InputPreferences> {
@@ -38,12 +38,13 @@ async function read(path: string): Promise<InputPreferences> {
   }
   const { version, ...settings } = JSON.parse(text);
   if (version !== 1) throw new Error("入力設定のバージョンが違います。");
-  return validate(settings);
+  return validate({ trackedStance: true, ...settings });
 }
 
 export function registerInputPreferences(input: {
   readonly controlWindow: BrowserWindow;
   readonly userDataPath: string;
+  readonly onThreeDMotionChanged: () => void;
   readonly onMirrorChanged: () => void;
 }) {
   const path = join(input.userDataPath, "input-preferences.json");
@@ -54,10 +55,12 @@ export function registerInputPreferences(input: {
   let closed = false;
 
   function set(preferences: InputPreferences, saveState: InputPreferencesStatus["saveState"], errorMessage?: string) {
-    const changed = status.preferences.motionMirror !== preferences.motionMirror;
+    const mirrorChanged = status.preferences.motionMirror !== preferences.motionMirror;
+    const stanceChanged = status.preferences.trackedStance !== preferences.trackedStance;
     status = { preferences, revision: status.revision + 1, saveState, ...(errorMessage ? { errorMessage } : {}) };
     if (closed) return;
-    if (changed) input.onMirrorChanged();
+    if (mirrorChanged || stanceChanged) input.onThreeDMotionChanged();
+    if (mirrorChanged) input.onMirrorChanged();
     sendControlEvent(input.controlWindow, channels.statusChanged, status);
   }
 
@@ -129,6 +132,7 @@ export function registerInputPreferences(input: {
   return {
     getStatus,
     getMotionMirror: () => status.preferences.motionMirror,
+    getTrackedStance: () => status.preferences.trackedStance,
     flush: () => pending,
     close: async () => {
       closed = true;

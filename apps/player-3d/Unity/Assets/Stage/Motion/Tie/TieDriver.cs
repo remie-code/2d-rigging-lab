@@ -40,7 +40,8 @@ namespace RiggingLab.Stage3D.Motion
 #if STAGE_MOTION_REPLAY
             end = endpoint;
             // The mesh comparison is specific to the reference garment used by the pendulum replay.
-            if (System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "-stageBindingProbe") < 0)
+            var args = System.Environment.GetCommandLineArgs();
+            if (System.Array.IndexOf(args, "-stageBindingProbe") < 0 && System.Array.IndexOf(args, "-stageStanceProbe") < 0)
                 projection = new TieProjection(bindings.Renderers["Garment"], rig);
 #endif
         }

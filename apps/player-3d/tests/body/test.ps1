@@ -18,7 +18,8 @@ if ($LASTEXITCODE) { throw 'Unity API compilation failed' }
 
 $clips = (Get-ChildItem -LiteralPath "$format/Motion" -Filter 'StageClip*.cs').FullName
 & $mono "$lib/csc.exe" @argsCommon "-out:$out/BodyTests.exe" "-r:$lib/System.Numerics.dll" @body @clips `
-    "$format/StageModel.cs" "$format/Motion/StageMotionProfile.cs" "$PSScriptRoot/Rig.cs" "$PSScriptRoot/BodyTests.cs"
+    "$format/StageModel.cs" "$format/Motion/StageMotionProfile.cs" "$PSScriptRoot/Rig.cs" `
+    "$PSScriptRoot/Calibration.cs" "$PSScriptRoot/BodyTests.cs"
 if ($LASTEXITCODE) { throw 'Body tests did not compile' }
 $old = $env:MONO_PATH
 try {

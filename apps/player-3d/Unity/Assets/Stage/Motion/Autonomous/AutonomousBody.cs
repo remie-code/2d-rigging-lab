@@ -55,7 +55,7 @@ namespace RiggingLab.Stage3D.Motion
         readonly Joint hips, spine, chest, neck, head;
         readonly Joint[] arms, fingers;
         readonly Vector3 restPosition;
-        readonly PlantedLeg left, right;
+        readonly PlantedFeet feet;
         readonly ChinContact chin;
         Vector3 offset;
         bool initialized;
@@ -93,12 +93,7 @@ namespace RiggingLab.Stage3D.Motion
                 Bind("Shoulder.R"), upperR, lowerR, Bind("Hand.R", lowerR) };
             fingers = bindings.Fingers.Select(p => new Joint(p.Key, p.Value, finger: true)).ToArray();
             if (calibration?.HasPlantedFeet == true)
-            {
-                left = new PlantedLeg(bones["UpperLeg.L"], calibration.Legs["LowerLeg.L"],
-                    calibration.Legs["Foot.L"], basis);
-                right = new PlantedLeg(bones["UpperLeg.R"], calibration.Legs["LowerLeg.R"],
-                    calibration.Legs["Foot.R"], basis);
-            }
+                feet = new PlantedFeet(bindings, calibration.Legs, basis);
             if (calibration?.HasChinRight == true)
                 chin = new ChinContact(bones, calibration.Calibration.contacts.chinRight, basis);
         }
@@ -175,13 +170,7 @@ namespace RiggingLab.Stage3D.Motion
                 bool carry = carrying && finger.Right;
                 finger.Apply(carry ? hold : curl, capture, carry);
             }
-            if (left != null)
-            {
-                var up = basis * Vector3.up;
-                hips.Bone.position -= up * Mathf.Max(left.Dip(up), right.Dip(up));
-                var turn = hips.Bone.rotation * Quaternion.Inverse(hips.Rest);
-                FootSlipMm = 1000 * Mathf.Max(left.Plant(turn), right.Plant(turn));
-            }
+            if (feet != null) FootSlipMm = feet.Plant();
             chin?.Apply(contact, hold, curl);
             // Release from the last constrained solution, keeping elbow and
             // wrist rotations local while the upper arm comes away.

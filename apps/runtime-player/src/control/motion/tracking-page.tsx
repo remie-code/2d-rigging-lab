@@ -178,7 +178,12 @@ function TrackingSettings(props: PlayerSurfaceProps) {
       </div>
     </section>
     <section className="settings-section">
-      <h2>動きの向き</h2>
+      <h2>{is3D ? "動きの設定" : "動きの向き"}</h2>
+      {selection?.status.displayedKind === "3d" && !switching && <div className="settings-row">
+        <span>立ち姿を連動<span className="settings-note">対応する3Dモデルで、体を左右に寄せた後も重心を保ちます。</span></span>
+        <PlayerSwitch label="立ち姿を連動" checked={saved?.trackedStance ?? true} disabled={locked}
+          onChange={trackedStance => void change({ trackedStance })}/>
+      </div>}
       <div className="settings-row">
         <span>動きを左右反転<span className="settings-note">2D・3D 共通</span></span>
         <PlayerSwitch label="動きを左右反転" checked={!!saved?.motionMirror} disabled={locked} onChange={motionMirror => void change({ motionMirror })}/>

@@ -32,6 +32,7 @@ function blinkCalibration(eyes?: InputProfileCalibration["eyes"]) {
 export class ThreeDTracking {
   private readonly userDataPath: string;
   private readonly nowMs: () => number;
+  private readonly getTrackedStance: () => boolean;
   private readonly getMotionMirror: () => boolean;
   private binding: { runtime: Destination } | null = null;
   private sampleSeq = 0;
@@ -46,9 +47,12 @@ export class ThreeDTracking {
   private failed = false;
   private message = prompt;
 
-  constructor(options: { userDataPath: string; nowMs?: () => number; getMotionMirror?: () => boolean }) {
+  constructor(options: {
+    userDataPath: string; nowMs?: () => number; getMotionMirror?: () => boolean; getTrackedStance?: () => boolean
+  }) {
     this.userDataPath = options.userDataPath;
     this.nowMs = options.nowMs ?? (() => performance.now());
+    this.getTrackedStance = options.getTrackedStance ?? (() => true);
     this.getMotionMirror = options.getMotionMirror ?? (() => false);
   }
 
@@ -133,9 +137,9 @@ export class ThreeDTracking {
     return true;
   }
 
-  refreshMotionMirror(): void {
+  refreshMotionOptions(): void {
     const last = this.lastReceived;
-    if (!last || last.motionMirror === this.getMotionMirror()) return;
+    if (!last || (last.motionMirror === this.getMotionMirror() && last.trackedStance === this.getTrackedStance())) return;
     this.binding?.runtime.discardPendingInput();
     // Re-issue only a fresh observation, without counting it again towards calibration
     // or making a disconnected device appear live. Unity uses the same 100 ms limit.
@@ -149,7 +153,7 @@ export class ThreeDTracking {
     this.lastReceived = {
       ...sample, observedMs, sampleSeq: ++this.sampleSeq, calibration: this.calibration,
       blinkCalibration: this.blink,
-      motionMirror: this.getMotionMirror()
+      motionMirror: this.getMotionMirror(), trackedStance: this.getTrackedStance()
     };
     try {
       this.binding.runtime.sendInput(this.lastReceived);

@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$SourceRoot,
     [Parameter(Mandatory)][string]$Destination,
     [Parameter(Mandatory)][hashtable]$Profiles,
+    [switch]$LegsOnly,
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2022.3.22f1\Editor\Unity.exe'
 )
 $ErrorActionPreference = 'Stop'
@@ -32,7 +33,10 @@ foreach ($name in $Profiles.Keys) {
         Assert-OrdinaryPath "$SourceRoot\$name\$file"
     }
     $model = Get-Content -Raw -Encoding utf8 "$SourceRoot\$name\model.stage3d.json" | ConvertFrom-Json -AsHashtable
-    if ($model.ContainsKey('fingers') -or $model.ContainsKey('sleeves')) { throw 'Already extended' }
+    if ($LegsOnly) {
+        if ($model.motion.version -ne 1) { throw 'Expected version 1 motion' }
+        if ($model.bones.role -cmatch '^(LowerLeg|Foot)\.[LR]$') { throw 'Already extended' }
+    } elseif ($model.ContainsKey('fingers') -or $model.ContainsKey('sleeves')) { throw 'Already extended' }
     if ((Get-FileHash -LiteralPath "$SourceRoot\$name\avatar.bundle").Hash -ne $model.sha256) {
         throw 'Source bundle mismatch'
     }
@@ -58,9 +62,10 @@ Copy-Item -LiteralPath "$PSScriptRoot\AddBindings.cs" -Destination "$project\Ass
 '{"dependencies":{"com.unity.nuget.newtonsoft-json":"3.2.1","com.unity.modules.animation":"1.0.0","com.unity.modules.assetbundle":"1.0.0","com.unity.modules.jsonserialize":"1.0.0"}}' |
     Set-Content -Encoding ASCII "$project\Packages\manifest.json"
 'm_EditorVersion: 2022.3.22f1' | Set-Content -Encoding ASCII "$project\ProjectSettings\ProjectVersion.txt"
+$method = if ($LegsOnly) { 'AddBindings.AddLegs' } else { 'AddBindings.Run' }
 $process = Start-Process -FilePath $Editor -WindowStyle Hidden -WorkingDirectory $project -PassThru -ArgumentList @(
     '-batchmode', '-nographics', '-quit', '-buildTarget', 'Win64', '-projectPath', ('"{0}"' -f $project),
-    '-logFile', ('"{0}\export.log"' -f $root), '-executeMethod', 'AddBindings.Run'
+    '-logFile', ('"{0}\export.log"' -f $root), '-executeMethod', $method
 )
 $process.WaitForExit()
 if ($process.ExitCode -ne 0 -or !(Select-String -LiteralPath "$root\export.log" -SimpleMatch '[Stage3D] Exported verified bindings' -Quiet)) {
