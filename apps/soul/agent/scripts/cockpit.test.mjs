@@ -3157,7 +3157,7 @@ test("記憶をロールごとにの結線: 引っ越し（写しのフォルダ
   assert.doesNotMatch(source, /createStreamRecordIdentity|createStreamRecordLog\(\{ dir: DEFAULT_MEMORY_DIR/);
   const writer = source.slice(source.indexOf("const memoryRecorder = createMemoryRecorder"), source.indexOf("const memoryStatus = () =>"));
   assert.match(writer, /getPlace: \(\) => memoryPlaces\.place\(\)/);
-  assert.match(writer, /record: place\.streamRecord,\s*dir: place\.dir,/, "場の保存の持ち回りそのものを渡す（記憶の整理 Domain A）");
+  assert.match(writer, /record: place\.streamRecord,\s*roleId: place\.roleId,\s*dir: place\.dir,/, "場の保存の持ち回りそのものと、その置き場のロールを渡す（記憶の整理 Domain A・振り返りのロール照合）");
   assert.match(writer, /const prepareRecall = \(job\) => \{\s*const place = memoryPlaces\.place\(\);[\s\S]*?dir: place\.dir,/);
   // 配信の組み直し Domain D: ロールの切り替えでは置き場の準備を待たない（応答を git init で遅らせない・場の始まりで待つ）。
   const onSetRole = main.slice(main.indexOf("const onSetRole = async (id) =>"), main.indexOf("const roleStatus = () =>"));
