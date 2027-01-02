@@ -39,13 +39,13 @@ function previewKey(event) {
 /**
  * 選択と変更通知はブラウザに任せる。全文確認には公開用ラベルだけを使う。
  * @param {{ id?: string; className?: string; options: readonly {value: string; label: string}[];
- *   value?: string; onChange?: (ev: any) => void; disabled?: boolean }} props
+ *   value?: string; onChange?: (ev: any) => void; disabled?: boolean; describedBy?: string }} props
  */
-export function SettingsSelect({ id, className, options, value, onChange, disabled }) {
+export function SettingsSelect({ id, className, options, value, onChange, disabled, describedBy }) {
   const label = (options.find(o => o.value === value) ?? options[0])?.label ?? "";
   return html`
     <select id=${id} class=${className || "drawer-select"} data-settings-select=""
-      value=${value} onChange=${onChange} disabled=${disabled}
+      value=${value} onChange=${onChange} disabled=${disabled} aria-describedby=${describedBy}
       onFocus=${showPreview} onBlur=${hidePreview} onMouseEnter=${showPreview}
       onMouseLeave=${hidePreview} onMouseDown=${hidePreview} onKeyDown=${previewKey} onWheel=${previewWheel}>
       ${options.map(o => html`<option key=${o.value} value=${o.value}>${o.label}</option>`)}

@@ -79,7 +79,7 @@ test("feedAfterSseEvent: selfFire kind:speak-now-judgment は判定行 / error �
 });
 
 test("SSE は speak-now のために増やさない（selfFire に相乗り）", () => {
-  assert.equal(SSE_EVENT_NAMES.length, 18);
+  assert.equal(SSE_EVENT_NAMES.length, 19);
   assert.ok(SSE_EVENT_NAMES.includes("selfFire"));
 });
 

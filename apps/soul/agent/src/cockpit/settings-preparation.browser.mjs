@@ -110,6 +110,9 @@ async function verify(browser, width, height) {
   const initial = await bounds();
   await stable();
   await shot("stream");
+  await expect(find(".prep-material > summary")).toContainText("画像 ");
+  await find(".prep-material > summary").click();
+  await stable();
   async function holdRequest(path, button) {
     const before = await page.evaluate(path => {
       window.release = null;
@@ -269,6 +272,7 @@ async function verify(browser, width, height) {
   await failure("/api/audio-device", "audioDevice", ".btn-audio-device-set");
   await checkReselection("/api/audio-device", "#audio-device-select", ".btn-audio-device-set", 1, 0, /A$/);
   await tab("discord");
+  await find(".discord-more > summary").click();
   await find(".btn-discord-catalog").click();
   await expect(find("#discord-guild-select option")).toHaveCount(3);
   await page.evaluate(() => { clearToast(); });

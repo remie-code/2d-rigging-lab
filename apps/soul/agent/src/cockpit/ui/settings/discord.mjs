@@ -1,7 +1,7 @@
 // @ts-check
 import { restoreWindowChoice, windowChoice } from "../../view-logic/settings.mjs";
 import { VisionHistorySettings } from "../vision-history-settings.mjs";
-import { LongTermIntuitionSettings } from "./long-term-intuition.mjs";
+import { LongTermIntuitionThreshold, LongTermIntuitionToggle } from "./long-term-intuition.mjs";
 import { WindowAudioSettings } from "../window-audio-settings.mjs";
 import { html, useState, useEffect, useLayoutEffect, useRef } from "../../vendor/htm.preact.standalone.mjs";
 import { STT_ENGINE_OPTIONS } from "../../view-logic/settings.mjs";
@@ -197,6 +197,7 @@ export function DiscordTab({
         </div>
         <div class="drawer-note">
           <span class="drawer-hint">一覧の取得にはロールの Bot を使います。VC には入りません。参加先と音声設定は自動保存されます。</span>
+          ${discordLocked ? html`<span class="drawer-hint">${DISCORD_PREP_LOCKED_NOTE}</span>` : null}
         </div>
         <h3>共有する画面</h3>
         <div class="drawer-row">
@@ -222,22 +223,7 @@ export function DiscordTab({
         </div>
         <${ScreenOptions} venue="discord" settings=${settings}
           saving=${streamPrepSaving} onSave=${preparation.saveScreenOption} />
-        <${VisionHistorySettings} settings=${settings?.visionHistory} fetchImpl=${fetchImpl} report=${report} experience="discord" />
         <h3>通話の音声</h3>
-        <div class="drawer-row">
-          <label for="discord-stt-engine-select">文字起こし</label>
-          <${SettingsSelect}
-            id="discord-stt-engine-select"
-            className="drawer-select discord-stt-engine-select"
-            options=${STT_ENGINE_OPTIONS}
-            value=${discordPrep.sttEngine ?? "whisper"}
-            disabled=${discordLocked || prepSaving}
-            onChange=${(/** @type {any} */ ev) => saveDiscordPrep({ sttEngine: (ev && ev.target ? ev.target.value : "") || null })}
-          />
-        </div>
-        <div class="drawer-note">
-          ${discordLocked ? html`<span class="drawer-hint">${DISCORD_PREP_LOCKED_NOTE}</span>` : null}
-        </div>
         <${DirectAudioToggle}
           experience="discord"
           enabled=${streamPrep?.directAudio?.discord}
@@ -254,8 +240,26 @@ export function DiscordTab({
           saving=${streamPrepSaving}
           save=${saveWindowAudio}
         />
-        <${LongTermIntuitionSettings} venue="discord" settings=${settings}
+        <h3>会話と日記</h3>
+        <${LongTermIntuitionToggle} venue="discord" settings=${settings}
           saving=${streamPrepSaving} onSave=${preparation.saveLongTermIntuition} />
+        <details class="discord-more">
+          <summary>詳細設定<span class="drawer-hint">通話の文字起こし・発話時に渡す画像・長期的直観の感度</span></summary>
+          <div class="drawer-row">
+            <label for="discord-stt-engine-select">文字起こし</label>
+            <${SettingsSelect}
+              id="discord-stt-engine-select"
+              className="drawer-select discord-stt-engine-select"
+              options=${STT_ENGINE_OPTIONS}
+              value=${discordPrep.sttEngine ?? "whisper"}
+              disabled=${discordLocked || prepSaving}
+              onChange=${(/** @type {any} */ ev) => saveDiscordPrep({ sttEngine: (ev && ev.target ? ev.target.value : "") || null })}
+            />
+          </div>
+          <${VisionHistorySettings} settings=${settings?.visionHistory} fetchImpl=${fetchImpl} report=${report} experience="discord" />
+          <${LongTermIntuitionThreshold} venue="discord" label="長期的直観の感度" settings=${settings}
+            saving=${streamPrepSaving} onSave=${preparation.saveLongTermIntuition} />
+        </details>
         ${discordJoinErrorView.phase === "open" ? html`
           <div class="drawer-note discord-join-note">
             <span class="drawer-hint">${discordVenue ? DISCORD_OPEN_NOTE : STREAM_OPEN_NOTE_IN_DISCORD_PREP}</span>

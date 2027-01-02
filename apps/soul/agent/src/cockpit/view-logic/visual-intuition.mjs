@@ -1,7 +1,7 @@
 // @ts-check
 // このログに窓名、画像、応答本文、例外メッセージは残さない。
 /** @param {any} event */
-function completion(event) {
+export function intuitionCompletion(event) {
   if (event.fired === true) return { text: "発話" };
   switch (event.reason) {
     case "intentional-silence": return { text: "沈黙を選択" };
@@ -37,7 +37,7 @@ function stage(event) {
     case "joined": return { text: "通常の応答に合流して思考開始" };
     case "response-wait": return { text: event.cause === "manual" ? "手動の応答が思考終了を待機" : "通常の応答が思考終了を待機" };
     case "human-wait": return { text: "人の発言から思考終了まで" };
-    case "completed": return completion(event);
+    case "completed": return intuitionCompletion(event);
     default: return null;
   }
 }

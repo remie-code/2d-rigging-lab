@@ -90,7 +90,7 @@ test("feedAfterSseEvent: 弾いた行（chatDiagnostic）・反応の判定行 /
 });
 
 test("SSE はコメント判定のために増やさない（selfFire / chatDiagnostic に相乗り）・settingsFromSnapshot は commentBusy を取り出す", () => {
-  assert.equal(SSE_EVENT_NAMES.length, 18);
+  assert.equal(SSE_EVENT_NAMES.length, 19);
   assert.ok(SSE_EVENT_NAMES.includes("selfFire") && SSE_EVENT_NAMES.includes("chatDiagnostic"));
   assert.equal(settingsFromSnapshot({ commentBusy: "drop" }).commentBusy, "drop");
   assert.equal(settingsFromSnapshot({}).commentBusy, null);
@@ -115,7 +115,7 @@ test("CommentBusySelect vnode: 「忙しい間のコメント: あとで拾う /
 test("配信の準備のたたんだもの（配信の組み直し Domain E で運転のタブから移した）: 声の出力先の下に忙しい間のコメントのプルダウン・POST /api/comment-busy・エラー文言", () => {
   const src = settingsSource();
   const prepare = src.slice(src.indexOf('id="cockpit-settings-panel-prepare"'), src.indexOf('id="cockpit-settings-panel-role"'));
-  const more = prepare.slice(prepare.indexOf('<details class="prepare-more">'), prepare.indexOf("</details>"));
+  const more = prepare.slice(prepare.indexOf('<details class="prepare-more">'), prepare.lastIndexOf("</details>"));
   const audioAt = more.indexOf('id="audio-device-select"');
   const busyAt = more.indexOf("<${CommentBusySelect}");
   assert.ok(audioAt > 0 && busyAt > audioAt, "たたんだものの中・声の出力先の下");

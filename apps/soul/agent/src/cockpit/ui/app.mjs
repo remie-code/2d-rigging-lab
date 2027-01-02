@@ -76,6 +76,7 @@ export const SSE_EVENT_NAMES = [
   "fire", //           受理マーカー行（ログ）+ fire-note + きっかけ（cause）を fireId で覚える
   "visionCaptured", // 視覚マーカー行（ログ）
   "visualIntuition", // 直感の起点・保留・思考と結果（ログのみ）
+  "voiceIntuition", // 声の印・一言・思考と結果（ログのみ）
   "longTermIntuition", // 日記との照合・受領・検索・発声（ログのみ）
   "usage", //          usage 表示（ログ）
   "selfFire", //       自発マーカー行 / ゴースト行（ログ）・判定の札 / 相槌の間隔の薄い行（会話）
@@ -110,6 +111,9 @@ export function settingsFromSnapshot(s) {
     visionHistory: (s && s.visionHistory) ?? null,
     visualIntuition: s?.visualIntuition ?? null,
     visualIntuitionRevision: s?.visualIntuitionRevision ?? null,
+    voiceIntuition: s?.voiceIntuition ?? null,
+    voiceIntuitionStatus: s?.voiceIntuitionStatus ?? null,
+    voiceIntuitionRevision: s?.voiceIntuitionRevision ?? null,
     screenGaze: s?.screenGaze ?? null,
     screenGazeRevision: s?.screenGazeRevision ?? null,
     longTermIntuition: s?.longTermIntuition ?? null,
@@ -161,6 +165,7 @@ export function settingsFromSnapshot(s) {
  * @param {ReturnType<typeof settingsFromSnapshot>} current
  * @param {{ streamPrep?: any; streamPrepRevision?: number | null; directAudioSupported?: boolean | null;
  *   visualIntuition?: any; visualIntuitionRevision?: number | null;
+ *   voiceIntuition?: any; voiceIntuitionStatus?: any; voiceIntuitionRevision?: number | null;
  *   screenGaze?: any; screenGazeRevision?: number | null;
  *   longTermIntuition?: any; longTermIntuitionStatus?: any; longTermIntuitionRevision?: number | null }} incoming
  */
@@ -171,6 +176,15 @@ export function mergeStreamPrepSnapshot(current, incoming) {
       ...current,
       visualIntuition: incoming.visualIntuition,
       visualIntuitionRevision: incoming.visualIntuitionRevision ?? null
+    };
+  }
+  // 保存応答は状態を持たないため、届いているときだけ状態も更新する。
+  if (incoming.voiceIntuition && (incoming.voiceIntuitionRevision ?? -1) >= (current.voiceIntuitionRevision ?? -1)) {
+    current = {
+      ...current,
+      voiceIntuition: incoming.voiceIntuition,
+      voiceIntuitionStatus: incoming.voiceIntuitionStatus ?? current.voiceIntuitionStatus,
+      voiceIntuitionRevision: incoming.voiceIntuitionRevision ?? null
     };
   }
   if (incoming.screenGaze && (incoming.screenGazeRevision ?? -1) >= (current.screenGazeRevision ?? -1)) {
@@ -212,6 +226,9 @@ export function mergeSettingsSnapshot(previous, next) {
     windowCaptureRevision: capture.windowCaptureRevision,
     visualIntuition: previous.visualIntuition,
     visualIntuitionRevision: previous.visualIntuitionRevision,
+    voiceIntuition: previous.voiceIntuition,
+    voiceIntuitionStatus: previous.voiceIntuitionStatus,
+    voiceIntuitionRevision: previous.voiceIntuitionRevision,
     screenGaze: previous.screenGaze,
     screenGazeRevision: previous.screenGazeRevision,
     longTermIntuition: previous.longTermIntuition,

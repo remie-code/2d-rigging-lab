@@ -841,6 +841,56 @@ for (const mode of ["standalone", "merged", "muted", "spoken"]) {
   });
 }
 
+for (const gone of ["none", "screen", "eye"]) {
+  test("codex-session: 声の直感は turn/start 直前に残った画像と文だけを送り、記録する gone=" + gone, async () => {
+    const { createFireOrchestrator } = await import("./fire-orchestrator.mjs");
+    const { createTranscriptBuffer } = await import("../ears/transcript-buffer.mjs");
+    await withScratch(async (scratch) => {
+      let stale = false;
+      const inputs = [], accepted = [];
+      const harness = makeSpawnHarness(() => ({
+        onThread(request, api) {
+          stale = true;
+          api.response(request, { thread: { id: "voice" } });
+        },
+        onTurn(request, api) {
+          inputs.push(request.params.input.map((item) => item.type === "localImage" ? readFileSync(item.path, "utf8") : item.text));
+          successfulTurn(api, request, "<silent>");
+        }
+      }));
+      const session = createTestSession(harness, scratch);
+      const buffer = createTranscriptBuffer();
+      const orch = createFireOrchestrator({
+        getBuffer: () => buffer, session, body: false,
+        getScreenRecorder: () => (frames, times) => accepted.push([frames.map(bytes => bytes.toString()), times])
+      });
+      const shot = (label, capturedAtMs) => ({
+        tick: 1, jpegBase64: Buffer.from(label).toString("base64"), width: 1, height: 1, capturedAtMs, offsetMs: 0
+      });
+      const voice = (seq, held) => ({ speakerId: "someone", atMs: 2000, readyAtMs: 4000, text: "うわっ", seq, screen: held, isCurrent: () => true });
+      try {
+        buffer.append({ startMs: 0, endMs: 1, text: "うわっ" });
+        const result = await orch.fire({
+          voice: voice(0, { frames: [shot("声の瞬間", 1900), shot("今", 4000)], isCurrent: () => !(stale && gone === "screen") }),
+          ...(gone === "eye" ? { intuition: { frames: [shot("目の瞬間", 1000)], isCurrent: () => !stale } } : {}),
+          intuitionOnly: true, canSpeakForIntuition: () => true
+        });
+        assert.equal(result.reason, "intentional-silence");
+        assert.equal(result.vision, gone !== "screen");
+        assert.deepEqual(inputs[0].slice(0, -1), gone === "screen" ? [] : ["声の瞬間", "今"]);
+        assert.match(inputs[0].at(-1), /you: うわっ\n今、ふと声が気になりました。.*「うわっ」という一言です。/);
+        assert.equal(inputs[0].at(-1).includes("画像"), gone !== "screen");
+        assert.deepEqual(accepted, gone === "screen" ? [] : [[["声の瞬間", "今"], [1900, 4000]]]);
+        await orch.fire({ voice: voice(0, null), intuitionOnly: true, canSpeakForIntuition: () => true });
+        assert.match(inputs[1][0], /^（前回から新しい発言はなし）\n.*少し前の一言「うわっ」です。/);
+      } finally {
+        orch.dispose();
+        await session.dispose();
+      }
+    });
+  });
+}
+
 test("reflection records silent single-window turns without a freshness hook across compaction, excluding Discord files", async () => {
   const { createFireOrchestrator } = await import("./fire-orchestrator.mjs");
   const { createTranscriptBuffer } = await import("../ears/transcript-buffer.mjs");

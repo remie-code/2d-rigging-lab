@@ -69,9 +69,11 @@
  */
 
 import { spawn } from "node:child_process";
+import { createVoiceIntuitionVenue, LOCAL_SPEAKER_ID } from "./voice-intuition-venue.mjs";
 import { createCockpitAssets } from "./http/cockpit-assets.mjs";
 import { createCockpitHttpServer } from "./http/cockpit-http-server.mjs";
 import { boundVisionLogEvent } from "./view-logic/vision-log.mjs";
+import { normalizeVoiceIntuitionSettings, validVoiceLevel } from "./view-logic/voice-intuition.mjs";
 import { createCockpitSse } from "./http/cockpit-sse.mjs";
 import { errMessage, readJsonBody, readJsonBodyStrict, sendJson } from "./http/http-messages.mjs";
 
@@ -585,6 +587,8 @@ export function enumerateDevices(options = {}) {
  *   setDirectAudioEnabled: (experience: "stream" | "discord", enabled: boolean) => boolean;
  *   getVisualIntuitionSettings: () => { stream: boolean; discord: boolean };
  *   setVisualIntuitionEnabled: (venue: "stream" | "discord", enabled: boolean) => boolean;
+ *   getVoiceIntuitionSettings: () => { stream: import("./view-logic/voice-intuition.mjs").VoiceLevel; discord: import("./view-logic/voice-intuition.mjs").VoiceLevel };
+ *   setVoiceIntuitionLevel: (venue: "stream" | "discord", level: import("./view-logic/voice-intuition.mjs").VoiceLevel) => boolean;
  *   getScreenGazeSettings: () => { stream: boolean; discord: boolean };
  *   setScreenGazeEnabled: (venue: "stream" | "discord", enabled: boolean) => boolean;
  *   getLongTermIntuitionSettings: () => ReturnType<typeof normalizeLongTermIntuitionSettings>;
@@ -598,6 +602,7 @@ export function createInMemorySettingsStore(initialDevice = null, initialChannel
   let lastChannelUrl = initialChannelUrl;
   let streamOcrEnabled = true;
   const visualIntuition = { stream: true, discord: true };
+  const voiceIntuition = normalizeVoiceIntuitionSettings(null);
   const screenGaze = { stream: true, discord: true };
   const longTermIntuition = normalizeLongTermIntuitionSettings();
   let visionHistory = normalizeVisionHistorySettings();
@@ -613,6 +618,11 @@ export function createInMemorySettingsStore(initialDevice = null, initialChannel
       lastChannelUrl = url;
     },
     getVisualIntuitionSettings: () => ({ ...visualIntuition }),
+    getVoiceIntuitionSettings: () => ({ ...voiceIntuition }),
+    setVoiceIntuitionLevel(venue, level) {
+      voiceIntuition[venue] = level;
+      return true;
+    },
     getScreenGazeSettings: () => ({ ...screenGaze }),
     setScreenGazeEnabled(venue, enabled) {
       screenGaze[venue] = enabled;
@@ -678,6 +688,8 @@ const MAX_PORT_REROLLS = 50;
  * @param {number} [options.transcriptHistory=DEFAULT_TRANSCRIPT_HISTORY]  状態に載せる直近転写件数。
  * @param {{ getLastDevice: () => any; setLastDevice: (d: any) => any; getStreamOcrEnabled?: () => boolean; setStreamOcrEnabled?: (enabled: boolean) => void; getVisionHistory?: () => unknown; setVisionHistory?: (settings: unknown) => void;
  *   getVisualIntuitionSettings?: () => { stream: boolean; discord: boolean }; setVisualIntuitionEnabled?: (venue: "stream" | "discord", enabled: boolean) => boolean;
+ *   getVoiceIntuitionSettings?: () => { stream: import("./view-logic/voice-intuition.mjs").VoiceLevel; discord: import("./view-logic/voice-intuition.mjs").VoiceLevel };
+ *   setVoiceIntuitionLevel?: (venue: "stream" | "discord", level: import("./view-logic/voice-intuition.mjs").VoiceLevel) => boolean;
  *   getScreenGazeSettings?: () => { stream: boolean; discord: boolean }; setScreenGazeEnabled?: (venue: "stream" | "discord", enabled: boolean) => boolean;
  *   getLongTermIntuitionSettings?: () => ReturnType<typeof normalizeLongTermIntuitionSettings>;
  *   setLongTermIntuitionSettings?: (venue: "stream" | "discord", value: { enabled: boolean; threshold: number }) => boolean;
@@ -715,6 +727,9 @@ const MAX_PORT_REROLLS = 50;
  * @param {{hasBody: () => boolean, gazeTarget: () => import("../channel/channel-client.mjs").GazeTarget | null}} [options.screenGaze]
  * @param {(hooks: {onReady: () => void, onReset: () => void, onEvent: (event: object) => void, nowImpl: () => number, getGazeTarget: () => import("../channel/channel-client.mjs").GazeTarget | null}) => any} [options.visualExperienceFactory]
  * @param {(event: object) => void} [options.onVisualIntuition]
+ * @param {{ store: { load: (speakerId: string) => unknown; save: (speakerId: string, data: any) => unknown }; connected?: boolean;
+ *   onRecord?: (record: object) => void }} [options.voiceIntuition]
+ *   声の直観。未注入なら声を測らない。connected が偽なら印を記録するだけで、考える機会は作らない。
  * @param {() => {roleId: string, dir: string, ready: Promise<unknown>} | null} [options.getLongTermMemoryPlace]
  * @param {() => object} [options.getLongTermIntuitionSettings]
  * @param {typeof import("../long-term-intuition/runtime.mjs").createLongTermRuntime} [options.longTermRuntimeFactory]
@@ -1156,6 +1171,26 @@ export function createCockpitServer(options = {}) {
   let visualIntuitionRevision = Date.now();
   const initialIntuition = settings.getVisualIntuitionSettings?.();
   const visualIntuition = { stream: initialIntuition?.stream !== false, discord: initialIntuition?.discord !== false };
+  const voiceIntuition = normalizeVoiceIntuitionSettings(settings.getVoiceIntuitionSettings?.());
+  // 設定と状態で同じ版を使う。状態だけが変わるときも版を進める。
+  let voiceIntuitionRevision = Date.now();
+  const voiceIntuitionStatus = { state: "idle", connected: options.voiceIntuition?.connected === true };
+  /** @type {ReturnType<typeof createVoiceIntuitionVenue> | null} */
+  let voiceVenue = null;
+  let voiceWasThinking = false;
+
+  // 声から考える機会を作ってよいか。Discord は後でつなぐ（人ごとの耳に buildEarPipeline の voice を渡す）。
+  function voiceThinking() {
+    return !!voiceVenue?.experience && !closed && !killed && venueLifecycle.phase === "open" &&
+      venueExperience === streamExperience && voiceIntuition.stream !== "off";
+  }
+
+  function setVoiceState(state) {
+    if (voiceIntuitionStatus.state === state) return;
+    voiceIntuitionStatus.state = state;
+    voiceIntuitionRevision = Math.max(Date.now(), voiceIntuitionRevision + 1);
+    if (!closed) broadcastState();
+  }
   const initialGaze = settings.getScreenGazeSettings?.();
   const screenGaze = { stream: initialGaze?.stream !== false, discord: initialGaze?.discord !== false };
   let screenGazeRevision = Date.now();
@@ -1189,16 +1224,23 @@ export function createCockpitServer(options = {}) {
     }
     const thinking = visualIntuition[venue];
     const gaze = live && !killed && screenGaze[venue] && options.screenGaze?.hasBody() === true;
-    const title = live && (thinking || gaze)
+    const voice = voiceThinking();
+    if (voiceWasThinking && !voice) {
+      // 切・KILL・場の終了。聞いている途中の声も、声から始まった思考も声にしない。
+      voiceVenue?.experience?.cancel();
+      visualThinking?.muteVoice();
+    }
+    voiceWasThinking = voice;
+    const title = live && (thinking || gaze || voice)
       ? normalizeWindowTitle(discord ? discordVisionTitle() : visionTargetStatusImpl?.()?.title) : null;
-    if (!thinking) visualThinking?.mute();
-    visualExperience.setModes?.({ thinking, gaze });
+    if (!thinking) visualThinking?.mute({ keepVoice: voice });
+    visualExperience.setModes?.({ thinking, gaze, voice });
     // Match visionSourceKey even when two windows have the same title.
     const selection = discord ? currentDiscordSelection() : streamSelection;
     if (intuitionSource) {
       if (sameVenue && intuitionSource.title === title && intuitionSource.selection === selection) return;
       // A window change alone leaves the manual response intact.
-      if (sameVenue) visualThinking?.mute();
+      if (sameVenue) visualThinking?.mute({ keepVoice: voice });
       visualExperience.stop();
       intuitionSource = null;
     }
@@ -1966,6 +2008,7 @@ export function createCockpitServer(options = {}) {
       // S5「目が開く」: 視覚発火の対象ウインドウの現況（未注入なら null）。
       visionHistory: visionHistorySettings,
       visualIntuition: { ...visualIntuition }, visualIntuitionRevision,
+      voiceIntuition: { ...voiceIntuition }, voiceIntuitionRevision, voiceIntuitionStatus: { ...voiceIntuitionStatus },
       screenGaze: { ...screenGaze }, screenGazeRevision,
       ...longTermControl.snapshot(),
       ...windowCaptureSnapshot(),
@@ -2237,6 +2280,7 @@ export function createCockpitServer(options = {}) {
     if (bargeInGate) bargeInGate.handle(e);
     // S6 自発発火: VAD を発火スケジューラへも回す（区切り応答の無音待ち・沈黙の活動リセット）。
     if (fireScheduler) fireScheduler.handleVadEvent(e);
+    voiceVenue?.speech(e);
   }
 
   /**
@@ -2664,6 +2708,7 @@ export function createCockpitServer(options = {}) {
    *   captureFactory?: (opts: any) => any;
    *   segmenter?: object;
    *   whisperPortOffset?: number;
+   *   voice?: { speakerId: string; venue: "stream" | "discord" };
    *   transcriptBuffer: any;
    *   onTranscript: (entry: any, meta: any) => void;
    *   onDiagnostic: (d: any) => void;
@@ -2726,6 +2771,8 @@ export function createCockpitServer(options = {}) {
       // Discord の耳だけ: 音の入口（ffmpeg の代わりに人ごとの音を流す口）。
       ...(spec.captureFactory ? { captureFactory: spec.captureFactory } : {}),
       onVadEvent: ears.vadMouth(spec.key),
+      // 声の直観: その耳で話す人の「いつもの声」から外れた瞬間に印を付ける。
+      ...(spec.voice && voiceVenue ? { voice: voiceVenue.earOptions(ears, spec.voice) } : {}),
       transcriptBuffer: spec.transcriptBuffer,
       onTranscript: spec.onTranscript,
       // 咳・空・失敗で言葉が積まれなかったときも、文字を待っていた直観を起こす。
@@ -2754,6 +2801,7 @@ export function createCockpitServer(options = {}) {
       earPlan: { engine, elevenLabs, localStt },
       ears,
       key: STREAM_EAR_KEY,
+      voice: { speakerId: LOCAL_SPEAKER_ID, venue: "stream" },
       capture: {
         ...(/** @type {any} */ (baseOptions).capture ?? {}),
         ...(device != null ? { device } : {}),
@@ -2776,6 +2824,7 @@ export function createCockpitServer(options = {}) {
     } catch (error) {
       // start 失敗（whisper spawn 失敗等）: pipeline は自身で dispose 済み。状態を畳む（正本は場が手放す）。
       pipeline = null;
+      voiceVenue?.close();
       streamDirectAudio = null;
       syncDirectAudio();
       earsState = "stopped";
@@ -2986,6 +3035,8 @@ export function createCockpitServer(options = {}) {
     venueTranscript = buffer;
     venueTranscriptUnsubs = [
       buffer.onAppend((entry) => {
+        // 下の予定や判定がこの行で返事を始める前に、気になった一言へ文字を届ける。
+        pipeline?.voiceHeard?.(entry);
         if (isGameScreenEntry(entry)) {
           const { appended, discarded } = buffer.stats();
           broadcast("transcript", { ...toWireEntry(entry), appended, discarded });
@@ -3065,6 +3116,7 @@ export function createCockpitServer(options = {}) {
     if (!pipeline) return false;
     const ears = pipeline;
     pipeline = null;
+    voiceVenue?.close();
     streamDirectAudio = null;
     syncDirectAudio();
     try {
@@ -4108,6 +4160,7 @@ export function createCockpitServer(options = {}) {
       handleVisionTarget,
       handleVisionHistory,
       handleVisualIntuition,
+      handleVoiceIntuition,
       handleScreenGaze,
       handleLongTermIntuition,
       handleVisionFire,
@@ -4279,6 +4332,29 @@ export function createCockpitServer(options = {}) {
       broadcastState();
     }
     sendJson(res, 200, { visualIntuition: { ...visualIntuition }, visualIntuitionRevision });
+  }
+
+  async function handleVoiceIntuition(req, res) {
+    if (req.method === "POST") {
+      const input = await readJsonBodyStrict(req);
+      const { venue, level } = input.ok ? input.value : {};
+      if ((venue !== "stream" && venue !== "discord") || !validVoiceLevel(level)) {
+        return sendJson(res, 400, { error: "声の直感の設定を読み取れない" });
+      }
+      if (!settings.setVoiceIntuitionLevel) return sendJson(res, 503, { error: "声の直感の設定を保存できない" });
+      try {
+        if (settings.setVoiceIntuitionLevel(venue, level) !== true) {
+          return sendJson(res, 500, { error: "声の直感の設定を保存できない" });
+        }
+      } catch {
+        return sendJson(res, 500, { error: "声の直感の設定を保存できない" });
+      }
+      voiceIntuition[venue] = level;
+      voiceIntuitionRevision = Math.max(Date.now(), voiceIntuitionRevision + 1);
+      syncVisualIntuition();
+      broadcastState();
+    }
+    sendJson(res, 200, { voiceIntuition: { ...voiceIntuition }, voiceIntuitionRevision });
   }
 
   async function handleScreenGaze(req, res) {
@@ -5424,8 +5500,29 @@ export function createCockpitServer(options = {}) {
     !!commentReact?.inFlight() || !!commentReact?.heldCount();
   // 直観だけで考えている間に言葉が届いたら譲るか。操縦席の「かぶり」に従う。
   const yieldToSpeech = () => bargeInGate?.isEnabled() === true;
+  if (options.voiceIntuition) {
+    const { store, connected, onRecord } = options.voiceIntuition;
+    voiceVenue = createVoiceIntuitionVenue({
+      // 考える機会は画面の直感と同じ場所で作る。それが無ければ記録だけにする。
+      store, connected: connected === true && !!visualExperience, nowImpl,
+      getLevel: venue => voiceIntuition[venue],
+      isCurrent: ears => pipeline === ears, isOpen: voiceThinking,
+      holdScreen: () => visualExperience?.hold?.() ?? null,
+      onReady: () => visualThinking?.wake(), onReset: () => visualThinking?.reset(),
+      onState: setVoiceState,
+      onEvent(event) {
+        if (!closed) broadcast("voiceIntuition", event);
+      },
+      onRecord(record) {
+        try { onRecord?.(record); } catch { /* Diagnostic only. */ }
+      }
+    });
+    voiceIntuitionStatus.connected = voiceVenue.experience !== null;
+  }
   if (visualExperience) {
     visualThinking = createVisualThinking({
+      voice: voiceVenue?.experience ?? null, voiceObserving: voiceThinking,
+      onVoiceEvent: event => voiceVenue?.report(event),
       experience: visualExperience, nowImpl, onEvent: reportVisualIntuition, fire: trackFire,
       generation: () => venueLifecycle.generation,
       observing: () => intuitionSource !== null && visualIntuition[intuitionSource.venue],

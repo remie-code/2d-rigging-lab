@@ -11,6 +11,7 @@
  *    （場は放送・割り込み・発火の予定を 1 本で受ける）。束から外れた耳の出来事も場へは渡す（話しているかは覚えない）。
  *  - userSpeaking(): どれか 1 本でも話していれば真。
  *  - transcribing(): どれか 1 本でも、話し終わった言葉がまだ文字になっていなければ真。
+ *  - voiceHeard(entry): 正本の行を全部の耳へ回す（自分の一言だと分かるのは、それを積んでいる耳だけ）。
  *  - start(): 束ねた耳を順に起こす。どれかが起きなければ、起きた分を畳んで束を空にし、その例外を投げ直す
  *    （起きなかった耳は耳の側が自分を畳む＝ear-pipeline の約束。ここでは畳まない）。
  *  - dispose(): 全部を畳む（冪等・1 本が投げても残りは畳む）。
@@ -18,7 +19,7 @@
  * 会話の正本と耳ごとの口（cockpit-server の earTranscriptMouth）は束が持たない: 場が作った同じ正本と同じ耳ごとの口を
  * 各耳に渡せば、耳が N 本でも購読は N 重にならない（Domain A の約束）。
  *
- * @typedef {{ start?: () => (Promise<void> | void); dispose?: () => (Promise<void> | void); transcribing?: () => boolean }} BundledEar
+ * @typedef {{ start?: () => (Promise<void> | void); dispose?: () => (Promise<void> | void); transcribing?: () => boolean; voiceHeard?: (entry: any) => void }} BundledEar
  */
 
 /**
@@ -89,6 +90,10 @@ export function createEarBundle(options = {}) {
     transcribing() {
       for (const { ear } of members.values()) if (ear?.transcribing?.()) return true;
       return false;
+    },
+    /** @param {any} entry  正本に積まれた行。 */
+    voiceHeard(entry) {
+      for (const { ear } of members.values()) ear?.voiceHeard?.(entry);
     },
     async start() {
       /** @type {BundledEar[]} */

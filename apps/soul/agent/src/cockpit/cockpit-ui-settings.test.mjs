@@ -4,6 +4,7 @@
 //  - view-logic の新しい導出（ロールの編集・保存した値の select・記憶のタブ・手動の発火・状態のピル・下の帯）
 //  - 設定のダイアログの 5 タブの中身（配信の準備 / ロール / 運転 / 記憶）の置き場と、場の途中の固まり方
 // このファイルは src/cockpit/ 直下（配信サブツリー外）に置く（静的配信ツリーへ node:test を import するファイルを混ぜない）。
+import { materialSummary } from "./view-logic/preparation.mjs";
 import { settingsSource } from "./cockpit-settings-source.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -363,13 +364,31 @@ test("配信の準備: 毎回見るもの（YouTube → 体があるときだけ
   assert.ok(at('id="channel-url"') > at('id="chat-source"') && at('id="channel-url"') < at('id="vision-target-select"'), "器の URL は接続欄にまとめる");
   assert.match(prepare, /\$\{showChannel \? html`\n\s+<div class="drawer-row channel-row">/, "器の URL はロールに体があるときだけ");
   assert.match(settingsSource(), /const showChannel = channelFieldVisible\(settings\);/);
+  const materialAt = at('<details class="prep-material">');
   const detailsAt = at('<details class="prepare-more">');
-  assert.ok(detailsAt > at('id="channel-url"'), "たたんだものは毎回見るものの下");
-  for (const id of ['id="device-select"', 'id="stt-engine-select"', 'id="audio-device-select"', "<${CommentBusySelect}"]) {
-    assert.ok(at(id) > detailsAt && at(id) < at("</details>"), `${id} はたたんだものの中`);
+  assert.ok(materialAt > at('id="vision-target-select"') && detailsAt > materialAt, "たたんだものは毎回見るものの下");
+  for (const part of ["<${ScreenOptions}", "<${VoiceIntuitionSettings}", "<${LongTermIntuitionToggle}"]) {
+    assert.ok(at(part) > at('id="vision-target-select"') && at(part) < materialAt, `${part} は出したまま`);
+  }
+  for (const part of ["<${VisionHistorySettings}", 'id="stream-ocr-enabled"', "<${DirectAudioToggle}", "<${WindowAudioSettings}"]) {
+    assert.ok(at(part) > materialAt && at(part) < detailsAt, `${part} は「モデルに渡すもの」の中`);
+  }
+  for (const id of ['id="device-select"', 'id="stt-engine-select"', 'id="audio-device-select"', "<${CommentBusySelect}", "<${LongTermIntuitionThreshold}"]) {
+    assert.ok(at(id) > detailsAt && at(id) < prepare.lastIndexOf("</details>"), `${id} はたたんだものの中`);
   }
   assert.match(prepare, /<label for="vision-target-select">ゲームの窓<\/label>/);
   assert.doesNotMatch(prepare, /tts-engine-select/, "声の方式は外した（ロールの声）");
+});
+
+test("配信の準備: たたんだ「モデルに渡すもの」は、渡しているものを一行で示す", () => {
+  const settings = {
+    directAudioSupported: true, visionHistory: { frameCount: 4 },
+    streamPrep: { directAudio: { stream: true, discord: false }, windowAudio: { stream: false, discord: true } }
+  };
+  assert.equal(materialSummary(settings, false), "画像 4枚・画面の文字 OFF・配信者の声 ON・窓の音 OFF");
+  assert.equal(materialSummary({ ...settings, directAudioSupported: false }, true),
+    "画像 4枚・画面の文字 ON・配信者の声 未対応・窓の音 OFF");
+  assert.equal(materialSummary(null, false), "画像 確認中・画面の文字 OFF・配信者の声 確認中・窓の音 確認中");
 });
 
 test("配信の準備: ゲームの窓・声の出力先の select は保存した値を選んだ状態で出す（savedDeviceSelection・選び直したら上書きしない）", () => {

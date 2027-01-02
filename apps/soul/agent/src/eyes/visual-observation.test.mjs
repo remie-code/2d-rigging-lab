@@ -374,3 +374,142 @@ test("clock tolerance is one-sided and cannot bypass the window lease or 10s ima
   assert.equal(h.tick().gray, null);
   h.observer.stop();
 });
+
+test("a hold pins the newest captured picture through failures, and expires by the existing limits", async () => {
+  const h = setup();
+  await h.start();
+  await h.until(5);
+  h.deliver = () => { throw new Error("capture"); };
+  await h.step();
+  // The last good picture is still the newest one during a brief failure.
+  const held = h.observer.hold();
+  assert.deepEqual(held.peek().frames.map(f => [f.tick, f.offsetMs]), [[5, 0]]);
+  h.deliver = frame => ({ ...frame, jpegBase64: "x".repeat(2 * 1024 * 1024 + 1) });
+  await h.step();
+  assert.deepEqual(held.peek().frames.map(f => f.tick), [5]);
+  h.deliver = frame => frame;
+  await h.step();
+  const snapshot = held.peek();
+  assert.deepEqual(snapshot.frames, [
+    { tick: 5, jpegBase64: "100500", width: 1024, height: 576, capturedAtMs: 100500, offsetMs: -300 },
+    { tick: 8, jpegBase64: "100800", width: 1024, height: 576, capturedAtMs: 100800, offsetMs: 0 }
+  ]);
+  h.time += 10_000;
+  assert.equal(held.peek(), null);
+  assert.equal(snapshot.isCurrent(), false);
+  assert.equal(h.observer.hold().peek(), null);
+  h.deliver = () => ({ error: { kind: "timeout" } });
+  await h.step(4700);
+  assert.equal(held.peek(), null);
+  h.deliver = frame => frame;
+  await h.step();
+  // One failure just inside the limit: same onset, new picture. The snapshot
+  // that already expired is not revived.
+  assert.deepEqual(held.peek().frames.map(f => f.capturedAtMs), [100500, h.time]);
+  assert.equal(snapshot.isCurrent(), false);
+  for (const ticking of [true, false]) {
+    const lost = h.observer.hold();
+    assert.ok(lost.peek());
+    if (ticking) {
+      h.deliver = () => ({ error: { kind: "gap" } });
+      for (let i = 0; i < 150; i++) await h.step();
+      h.deliver = frame => frame;
+      await h.step();
+    } else await h.step(14900);
+    assert.ok(h.tick().gray);
+    assert.equal(lost.peek(), null);
+  }
+  const long = h.observer.hold(), { tick } = h.tick();
+  await h.until(tick + 899);
+  assert.deepEqual(long.peek().frames.map(f => f.tick), [tick, tick + 899]);
+  await h.step();
+  assert.equal(long.peek(), null);
+  h.observer.stop();
+});
+
+test("a static window stays one picture in a hold, even after a refresh gives it a new time", async () => {
+  const h = setup();
+  // As in wgc.cpp: the first request at the age limit starts a redraw and
+  // returns a gap. Only a later request gets the new picture.
+  let capturedAtMs = 100000, redrawing = false, gaps = 0;
+  h.deliver = frame => {
+    if (redrawing) {
+      redrawing = false;
+      capturedAtMs = h.time - 50;
+    } else if (h.time - capturedAtMs >= 10000) {
+      redrawing = true;
+      gaps++;
+      return { error: { kind: "gap" } };
+    }
+    return { ...frame, capturedAtMs, jpegBase64: "same" };
+  };
+  await h.start();
+  const held = h.observer.hold();
+  await h.until(99);
+  assert.equal(held.peek().frames.length, 1);
+  await h.step();
+  assert.equal(h.tick().gray, null);
+  assert.equal(held.peek(), null);
+  await h.step();
+  assert.equal(held.peek().frames.length, 1);
+  await h.until(350);
+  assert.equal(gaps, 3);
+  assert.deepEqual(held.peek().frames.map(f => [f.capturedAtMs, f.offsetMs]), [[100000, 0]]);
+  assert.equal(held.peek().isCurrent(), true);
+  await h.until(900);
+  assert.equal(held.peek(), null);
+  h.observer.stop();
+});
+
+test("a window lost or replaced during a refresh gap still ends the hold", async () => {
+  for (const kind of ["minimized", "notFound", "replaced", "stopped"]) {
+    const h = setup();
+    await h.start();
+    const held = h.observer.hold();
+    h.time += 9900;
+    h.deliver = () => ({ error: { kind: "gap" } });
+    await h.step();
+    if (kind === "stopped") {
+      h.observer.stop();
+      h.deliver = frame => frame;
+      await h.start();
+    } else {
+      h.deliver = frame => kind === "replaced" ? { ...frame, windowIdentity: "window2" } : { error: { kind } };
+      await h.step();
+      h.deliver = frame => kind === "replaced" ? { ...frame, windowIdentity: "window2" } : frame;
+      await h.step();
+    }
+    assert.ok(h.tick().gray);
+    assert.equal(held.peek(), null);
+    h.observer.stop();
+  }
+});
+
+test("holds are independent, bounded, and never take or extend the intuition's images", async () => {
+  const h = setup();
+  await h.start();
+  const { images } = h.tick();
+  images.begin(0);
+  const holds = [h.observer.hold()];
+  for (let i = 1; i < 5; i++) {
+    await h.step();
+    holds.push(h.observer.hold());
+  }
+  // The oldest forgotten hold gives way to the newest moment.
+  assert.deepEqual(holds.map(hold => hold.peek()?.frames[0].tick), [undefined, 1, 2, 3, 4]);
+  const snapshot = holds[1].peek();
+  holds[1].release();
+  holds[1].release();
+  assert.equal(holds[1].peek(), null);
+  assert.equal(snapshot.isCurrent(), true);
+  await h.until(20);
+  assert.equal(images.confirm(0, true), true);
+  assert.deepEqual(images.peek().frames.map(f => f.tick), [0, 10, 20]);
+  images.clearPending();
+  assert.deepEqual(holds[2].peek().frames.map(f => f.tick), [2, 20]);
+  h.observer.clearImages();
+  assert.deepEqual(holds[2].peek().frames.map(f => f.tick), [2, 20]);
+  h.observer.stop();
+  assert.equal(holds[2].peek(), null);
+  assert.equal(snapshot.isCurrent(), false);
+});
