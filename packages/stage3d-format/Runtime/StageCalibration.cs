@@ -124,7 +124,8 @@ namespace RiggingLab.Stage3D.Format
                 foreach (var entry in calibration.legs)
                 {
                     var node = Resolve(root, entry);
-                    if (!used.Add(node) || bindings.Bones.ContainsKey(entry.role))
+                    if (bindings.Bones.TryGetValue(entry.role, out var tracked)
+                        ? tracked != node : !used.Add(node))
                         throw new InvalidDataException("Duplicate leg binding: " + entry.role);
                     legs.Add(entry.role, node);
                 }

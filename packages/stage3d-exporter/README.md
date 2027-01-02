@@ -32,6 +32,23 @@ $tools = '.\packages\stage3d-exporter\Tools~'
 
 スクリプトは今回の Format と Exporter のソースを新規プロジェクトに組み込み、元のバンドルの SHA-256 とバインドを確認する。追加した役割の再読込と実体の照合、モデル ID とバンドルの一致を検査し、全衣装が成功した場合だけ `release/models` を公開する。`release/export.log` に実行記録、`release/project` に作業用プロジェクトと入力の複製が残る。失敗時も出力先を再利用せず、別の新規パスで再試行する。検証スクリプトは別のプロジェクトで再作成し、両ファイルのハッシュの再現性、元ファイルの不変性、既存出力・元ツリー内への出力・二重適用の拒否を調べる。
 
+## 通常衣装と振袖に脚だけを追加する
+
+上記と同じ実行環境で、版1の既存の各衣装に `-LegsOnly` を使う。元の指と袖はそのまま残る。以下は両衣装で役割と実際の骨名が一致する例。異なる場合は衣装ごとに右辺の名前を変更する。作業フォルダーは元ツリー外に用意し、出力には未使用のパスを指定する。
+
+```powershell
+$src = 'C:\models\avatar-player-model'
+$work = 'C:\private\export'
+$tools = '.\packages\stage3d-exporter\Tools~'
+$legs = @{}
+foreach ($role in 'LowerLeg.L','Foot.L','LowerLeg.R','Foot.R') { $legs[$role] = $role }
+$profiles = @{remie=$legs; 'remie-furisode'=$legs}
+& "$tools\add-bindings.ps1" -LegsOnly -SourceRoot $src -Destination "$work\legs" -Profiles $profiles
+& "$tools\test-add-bindings.ps1" -LegsOnly -SourceRoot $src -Reference "$work\legs\models" -Destination "$work\check-legs" -Profiles $profiles
+```
+
+`legs/models` の各 `model.stage3d.json` に左右の下腿と足が加わり、骨は計89件になる。バンドルとモデル ID は変わらない。旧版の Player と Stage3D はこの定義を読めないため、隔離検証中は登録先を変更しない。新規の Prefab では configure 内で `model.bones = model.bones.Concat(StageFingerPaths.LegsFromRig(clone.transform, joints)).ToArray()` とする。
+
 ## 本人用の切替と復旧
 
 1. 新しい Player と対応する Stage3D を用意する。元の登録フォルダーの場所を控えて残す。古い Stage3D は追加欄のあるモデルを読み込めない。

@@ -88,6 +88,7 @@ for await (const text of lines) {
       }[mode];
       socket.write(line("ready", {
         replyTo, modelId: config.modelId, sha256: config.sha256, enabled, supportsMotionMirror: true,
+        supportsTrackedStance: mode === "stance" || undefined,
         supportsHandTracking: mode.startsWith("hand-") || autonomous || undefined,
         supportsAutonomousV1: autonomous || (mode === "old-auto" ? 1 : undefined),
         supportsGazeEpoch,

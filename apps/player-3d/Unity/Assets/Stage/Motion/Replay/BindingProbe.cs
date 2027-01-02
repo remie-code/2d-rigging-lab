@@ -18,8 +18,11 @@ namespace RiggingLab.Stage3D.Motion
         static void CheckWeights(StageAvatar avatar, StageCalibrationBindings calibration)
         {
             var required = new Dictionary<string, Transform>(avatar.Bindings.Fingers);
+            if (avatar.Model.motion.version == 1)
+                foreach (var role in StageFormat.TrackingLegRoles)
+                    if (avatar.Bindings.Bones.TryGetValue(role, out var bone)) required.Add(role, bone);
             if (calibration != null)
-                foreach (var leg in calibration.Legs) required.Add(leg.Key, leg.Value);
+                foreach (var leg in calibration.Legs) required[leg.Key] = leg.Value;
             if (required.Count == 0) return;
             var weighted = new HashSet<Transform>();
             foreach (var skin in avatar.Actor.GetComponentsInChildren<SkinnedMeshRenderer>(true))
@@ -36,6 +39,42 @@ namespace RiggingLab.Stage3D.Motion
             foreach (var role in required)
                 if (!weighted.Contains(role.Value)) throw new Exception("Missing skin weight: " + role.Key);
             Debug.Log($"[BindingProbe] positive skin weights on {required.Count} finger/leg roles");
+        }
+
+        static void CheckTrackingLegs(StageAvatar avatar, StageMotion motion)
+        {
+            var b = avatar.Bindings;
+            var bones = b.Bones;
+            var basis = avatar.Actor.transform.rotation;
+            var feet = PlantedFeet.ForTracking(b, basis);
+            if (feet == null)
+            {
+                if (StageFormat.TrackingLegRoles.Any(bones.ContainsKey))
+                    throw new Exception("Incomplete tracking legs");
+                Debug.Log("[BindingProbe] no tracking legs, legacy path");
+                return;
+            }
+            var rest = StageFormat.TrackingLegRoles.Select(role => bones[role])
+                .Select(t => (bone: t, position: t.localPosition, rotation: t.localRotation)).ToArray();
+            float worst = 0;
+            foreach (var sign in new[] { -1, 1 })
+            {
+                bones["Hips"].position += basis * new Vector3(sign * .04f, 0, 0);
+                float error = feet.Plant();
+                if (!(error < 1)) throw new Exception($"Foot drift {error} mm");
+                worst = Mathf.Max(worst, error);
+                foreach (var joint in rest)
+                {
+                    joint.bone.localRotation *= Quaternion.Euler(10, 0, 0);
+                    joint.bone.localPosition += Vector3.up * .01f;
+                }
+                motion.Reset();
+                foreach (var joint in rest)
+                    if (joint.bone.localPosition != joint.position ||
+                        Quaternion.Angle(joint.bone.localRotation, joint.rotation) > .1f)
+                        throw new Exception("Leg restoration failed: " + joint.bone.name);
+            }
+            Debug.Log($"[BindingProbe] restored both shins and feet, max anchor error {worst} mm");
         }
 
         static StageHandFrame RaisedHands()
@@ -64,6 +103,7 @@ namespace RiggingLab.Stage3D.Motion
             Debug.Log($"[BindingProbe] shapes={b.Shapes.Count} fingers={b.Fingers.Count} sleeves={b.Sleeves.Count} " +
                       $"legs={calibration?.Legs.Count ?? 0} chin={calibration?.HasChinRight ?? false}");
             CheckWeights(avatar, calibration);
+            if (avatar.Model.motion.version == 1) CheckTrackingLegs(avatar, motion);
 
             float Weight(string role) => b.ShapeRenderers[role].GetBlendShapeWeight(b.Shapes[role]);
             void Set(string role, float value) => b.ShapeRenderers[role].SetBlendShapeWeight(b.Shapes[role], value);

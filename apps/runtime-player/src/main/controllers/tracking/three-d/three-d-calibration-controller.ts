@@ -23,6 +23,7 @@ export class ThreeDCalibrationController {
     getProfile: () => Promise<RuntimePlayerInputProfileStatus>;
     getProfileEyes: (id: string) => InputProfileCalibration["eyes"] | undefined;
     getMotionMirror?: () => boolean;
+    getTrackedStance?: () => boolean;
     publish: () => void;
   }) {
     this.tracking = new ThreeDTracking(options);
@@ -115,8 +116,8 @@ export class ThreeDCalibrationController {
     this.notify();
   }
 
-  refreshMotionMirror(): void {
-    this.tracking.refreshMotionMirror();
+  refreshMotionOptions(): void {
+    this.tracking.refreshMotionOptions();
     this.notify();
   }
 

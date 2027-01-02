@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using RiggingLab.Stage3D.Contract;
 using RiggingLab.Stage3D.Input;
 using RiggingLab.Stage3D.Runtime;
 using UnityEngine;
@@ -72,12 +73,24 @@ namespace RiggingLab.Stage3D.Motion
             var held = Path.Combine(root, "pendulum-hold");
             if (!File.Exists(Path.Combine(root, "prepared"))) throw new InvalidDataException("Prepare a fresh replay first");
             using var avatar = new StageAvatar(Argument("-stageModel"), null, null);
-            var motion = new StageMotion(avatar.Actor.transform, avatar.Bindings, avatar.Model.motion);
+            var args = Environment.GetCommandLineArgs();
+            bool stance = Array.IndexOf(args, "-stageStanceProbe") >= 0;
+            bool linked = Array.IndexOf(args, "-stageStanceOff") < 0;
+            var motion = new StageMotion(avatar.Actor.transform, avatar.Bindings, avatar.Model.motion, linked);
             Debug.Log($"[MotionReplay] model {avatar.Model.modelId} bundle {avatar.Model.sha256} {Application.unityVersion} {SystemInfo.graphicsDeviceType}");
             var key = new GameObject("Key").AddComponent<Light>();
             key.type = LightType.Directional;
             key.transform.rotation = Quaternion.Euler(30, 145, 0);
             key.shadows = LightShadows.None;
+            if (stance)
+            {
+                Application.targetFrameRate = -1;
+                foreach (var step in MeasureStance(run, avatar, motion, mirror, linked,
+                    Array.IndexOf(args, "-stageStanceFull") >= 0)) yield return step;
+                using var marker = Output(root, "completed");
+                marker.WriteLine(avatar.Model.sha256);
+                yield break;
+            }
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-stageBindingProbe") >= 0)
             {
                 foreach (var step in BindingProbe.Run(root, avatar, motion)) yield return step;
@@ -179,6 +192,55 @@ namespace RiggingLab.Stage3D.Motion
             done.WriteLine(avatar.Model.sha256);
         }
 
+        static IEnumerable MeasureStance(string run, StageAvatar avatar, StageMotion motion, bool mirror,
+            bool linked, bool fullBody)
+        {
+            var bones = avatar.Bindings.Bones;
+            var roles = new[] { "Hips", "Head", "UpperArm.L", "UpperArm.R", "Hand.L", "Hand.R",
+                "LowerLeg.L", "LowerLeg.R", "Foot.L", "Foot.R" };
+            using var camera = fullBody ? new ReplayCamera(false, fullBody: true) : null;
+            using var broadcast = File.Exists(Path.Combine(run, "frame.json"))
+                ? new ReplayCamera(false, model: avatar.Model.camera,
+                    frame: JsonUtility.FromJson<StageFrame>(File.ReadAllText(Path.Combine(run, "frame.json"))),
+                    transform: JsonUtility.FromJson<StageView>(File.ReadAllText(Path.Combine(run, "view.json"))))
+                : null;
+            using var log = Output(run, "stance.csv");
+            var axes = new[] { "x", "y", "z", "qx", "qy", "qz", "qw" };
+            log.WriteLine("segment,index,time,active,shift_m,slip_mm,support_m,target_m," +
+                string.Join(",", roles.SelectMany(role => axes.Select(axis => role + "_" + axis))));
+            string Pose(string role)
+            {
+                var bone = bones[role];
+                var p = bone.position;
+                var q = bone.rotation;
+                return $"{p.x:R},{p.y:R},{p.z:R},{q.x:R},{q.y:R},{q.z:R},{q.w:R}";
+            }
+            Debug.Log($"[Stance] linked={linked} root={avatar.Actor.transform.rotation} fullBody={fullBody}");
+            log.WriteLine("0,-1,0,0,0,0,0,0," + string.Join(",", roles.Select(Pose)));
+            int last = 0;
+            foreach (var row in Read(run, mirror, true))
+            {
+                if (last != row.Segment)
+                {
+                    motion.Reset();
+                    last = row.Segment;
+                }
+                motion.Tick(row.Frame, row.Dt);
+                var body = motion.Body;
+                if (body.StanceActive != (linked && row.Frame.Sample.TrackedStance)) throw new InvalidDataException("Unexpected tracking stance mode");
+                log.WriteLine($"{last},{row.Index},{row.Stamp},{(body.StanceActive ? 1 : 0)},{body.StanceShiftM:R},{body.FootSlipMm:R}," +
+                    $"{body.StanceSupportM:R},{body.StanceTargetM:R}," +
+                    string.Join(",", roles.Select(Pose)));
+                if (!row.Capture) continue;
+                if (camera == null && broadcast == null) throw new InvalidDataException("Missing stance replay camera");
+                yield return null;
+                string id = $"{last}-{row.Index:D4}";
+                camera?.Capture(run, id);
+                broadcast?.Capture(run, id);
+            }
+            if (last == 0) throw new InvalidDataException("Empty stance replay");
+        }
+
         sealed class Observation
         {
             internal int Segment, Index;
@@ -211,6 +273,8 @@ namespace RiggingLab.Stage3D.Motion
             string[] names = input.ReadLine().Split(',');
             // Synthetic runs may reverse on a specified tick. Keep the extra column
             // separate from raw observations and facial weights.
+            bool stanceSwitch = probe && names[names.Length - 1] == "trackedStance";
+            if (stanceSwitch) Array.Resize(ref names, names.Length - 1);
             bool switches = probe && names[names.Length - 1] == "reverseDirection";
             if (switches) Array.Resize(ref names, names.Length - 1);
             string channels = string.Join(",", names, 4, names.Length - 4);
@@ -220,6 +284,14 @@ namespace RiggingLab.Stage3D.Motion
             while ((line = input.ReadLine()) != null)
             {
                 var fields = line.Split(',');
+                bool trackedStance = true;
+                if (stanceSwitch)
+                {
+                    trackedStance = fields[fields.Length - 1] switch {
+                        "1" => true, "0" => false, _ => throw new InvalidDataException("Invalid trackedStance")
+                    };
+                    Array.Resize(ref fields, fields.Length - 1);
+                }
                 bool reverse = switches && fields[names.Length] == "1";
                 if (switches) Array.Resize(ref fields, names.Length);
                 int segment = int.Parse(fields[1]);
@@ -239,7 +311,7 @@ namespace RiggingLab.Stage3D.Motion
                 for (int j = 16; j < names.Length; j++) weights.Add(names[j], float.Parse(fields[j]));
                 var sample = new StageInputSample(index + 1, double.Parse(fields[2]) * 1000, tracked,
                     Vector(fields, 4), Vector(fields, 7), Vector(fields, 10), Vector(fields, 13), weights, calibration,
-                    mirror ^ reverse, eyes);
+                    mirror ^ reverse, eyes, trackedStance);
                 var state = tracked ? StageInputState.Tracking : StageInputState.Untracked;
                 yield return new Observation {
                     Segment = segment, Index = index++, Time = stamp, Stamp = fields[2], Dt = dt,

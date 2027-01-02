@@ -50,6 +50,7 @@ export class RuntimeSession implements ThreeDRuntime {
   private readonly config: ThreeDConfigure;
   private readonly timeouts: typeof defaults;
   private readonly input: InputDelivery;
+  private supportsTrackedStance = false;
   private readonly ready = completion();
   private readonly closed = completion();
   private readonly pending = new Map<number, Pending>();
@@ -83,7 +84,10 @@ export class RuntimeSession implements ThreeDRuntime {
     this.config = structuredClone(options.configure);
     this.timeouts = { ...defaults, ...options.timeouts };
     this.input = new InputDelivery(
-      (sample) => this.child.send("input", sample),
+      (sample) => {
+        if (!this.supportsTrackedStance) delete sample.trackedStance;
+        return this.child.send("input", sample);
+      },
       options.nowMs ?? (() => performance.now()),
       this.timeouts.inputMs,
       options.onInputTimeout,
@@ -137,6 +141,7 @@ export class RuntimeSession implements ThreeDRuntime {
       check(message.sha256 === this.config.sha256, "3D runtime loaded a different bundle");
       check(this.sameSize(message), "3D runtime initial frame size mismatch");
       check(message.enabled === false, "3D runtime enabled output before authorization");
+      this.supportsTrackedStance = message.supportsTrackedStance === true;
       if (message.supportsHandTracking === true) {
         this.hand = new HandTransport(this.child, this.timeouts.inputMs, () => this.claim("tracking"));
       }

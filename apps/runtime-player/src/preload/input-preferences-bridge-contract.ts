@@ -1,6 +1,7 @@
 export type InputPreferences = {
   readonly autoReceive: boolean;
   readonly motionMirror: boolean;
+  readonly trackedStance: boolean;
   readonly receivePort: number;
   readonly iphoneHost: string;
 };

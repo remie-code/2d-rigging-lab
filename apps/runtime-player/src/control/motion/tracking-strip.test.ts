@@ -33,7 +33,7 @@ function sample(connectionState: RuntimePlayerInputConnectionState = "receiving"
     },
     preferences: {
       revision: 2, saveState: "saved",
-      preferences: { motionMirror: true, autoReceive: true, receivePort: 52792, iphoneHost: "" }
+      preferences: { motionMirror: true, trackedStance: true, autoReceive: true, receivePort: 52792, iphoneHost: "" }
     }
   } satisfies TrackingSnapshot;
 }

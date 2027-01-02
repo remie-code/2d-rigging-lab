@@ -2,19 +2,24 @@
 // body solver on Mono without a Unity process, rendering or native methods.
 using System;
 using System.Collections.Generic;
-using UnityEngine;
 using V = System.Numerics.Vector3;
 using Q = System.Numerics.Quaternion;
 
 namespace UnityEngine
 {
-    public struct Vector2 { public Vector2(float x, float y) { } }
+    public readonly struct Vector2
+    {
+        public readonly float x, y;
+        public Vector2(float x, float y) { this.x = x; this.y = y; }
+    }
     public readonly struct Vector3
     {
         internal readonly V v;
         internal Vector3(V v) => this.v = v;
         public Vector3(float x, float y, float z) => v = new V(x, y, z);
+        public float x => v.X;
         public float y => v.Y;
+        public float z => v.Z;
         public float magnitude => v.Length();
         public float sqrMagnitude => v.LengthSquared();
         public Vector3 normalized => magnitude > 1e-5f ? new Vector3(V.Normalize(v)) : default;
@@ -57,6 +62,18 @@ namespace UnityEngine
 
     public static class Mathf
     {
+        public static float DeltaAngle(float a, float b) => (float)Math.IEEERemainder(b - a, 360);
+        public static float Exp(float x) => (float)Math.Exp(x);
+        // Exact critically damped response for CPU tests. Unity uses a rational
+        // approximation to the exponential when advancing the same spring.
+        public static float SmoothDamp(float value, float target, ref float velocity, float time, float speed, float dt)
+        {
+            float rate = 2 / time, decay = Exp(-rate * dt);
+            float offset = Clamp(value - target, -speed * time, speed * time);
+            float step = (velocity + rate * offset) * dt;
+            velocity = (velocity - rate * step) * decay;
+            return value - offset + (offset + step) * decay;
+        }
         public static float Abs(float x) => Math.Abs(x);
         public static float Max(float x, float y) => Math.Max(x, y);
         public static float Sqrt(float x) => (float)Math.Sqrt(x);
@@ -65,7 +82,12 @@ namespace UnityEngine
         public static float Clamp01(float x) => Clamp(x, 0, 1);
     }
 
-    public sealed class SkinnedMeshRenderer { }
+    public sealed class SkinnedMeshRenderer
+    {
+        readonly Dictionary<int, float> values = new Dictionary<int, float>();
+        public float GetBlendShapeWeight(int i) => values[i];
+        public void SetBlendShapeWeight(int i, float weight) => values[i] = weight;
+    }
     public sealed class Transform
     {
         public Transform parent;
@@ -82,36 +104,4 @@ namespace UnityEngine
             set => localRotation = parent == null ? value : Quaternion.Inverse(parent.rotation) * value;
         }
     }
-}
-
-namespace RiggingLab.Stage3D.Format
-{
-    public static class StageFormat
-    {
-        public static IEnumerable<string> FingerRoles
-        {
-            get
-            {
-                foreach (string side in new[] { ".L", ".R" })
-                foreach (string digit in new[] { "Thumb", "Index", "Middle", "Ring", "Little" })
-                for (int i = 1; i <= 3; ++i) yield return digit + i + side;
-            }
-        }
-    }
-    public sealed class StageCalibrationBindings
-    {
-        public StageCalibration Calibration = new StageCalibration();
-        public readonly Dictionary<string, Transform> Legs = new Dictionary<string, Transform>();
-        public bool HasPlantedFeet => Legs.Count == 4;
-        public bool HasChinRight => Calibration.contacts.chinRight != null;
-    }
-    public sealed class StageCalibration
-    {
-        public float heightM;
-        public StageRestRotation[] rest;
-        public StageContacts contacts = new StageContacts();
-    }
-    public sealed class StageRestRotation { public string role; public float[] rotation; }
-    public sealed class StageContacts { public StageChinContact chinRight; }
-    public sealed class StageChinContact { public float[] headPointM, handPointM, wristRotation, elbowDirection; }
 }

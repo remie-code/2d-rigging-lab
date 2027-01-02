@@ -89,7 +89,8 @@ namespace RiggingLab.Stage3D.Input
                 Vector(message["leftEyeDeg"], 720), Vector(message["rightEyeDeg"], 720),
                 Weights(message["weights"]), baseline,
                 message["motionMirror"] != null && Flag(message["motionMirror"]),
-                BlinkCalibration(message["blinkCalibration"]));
+                BlinkCalibration(message["blinkCalibration"]),
+                message["trackedStance"] == null || Flag(message["trackedStance"]));
         }
 
         static StageBlinkCalibration BlinkCalibration(JToken token)

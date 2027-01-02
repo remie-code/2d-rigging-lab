@@ -225,6 +225,7 @@ namespace RiggingLab.Stage3D.Runtime
             state["modelId"] = avatar.Model.modelId;
             state["sha256"] = avatar.Model.sha256;
             state["supportsMotionMirror"] = true;
+            state["supportsTrackedStance"] = true;
             state["supportsHandTracking"] = true;
             state["supportsAutonomousV1"] = true;
             state["supportsGazeEpoch"] = true;

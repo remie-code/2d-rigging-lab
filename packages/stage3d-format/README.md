@@ -16,7 +16,8 @@ Unity 2022.3.22f1 用のローカル UPM パッケージ。制作側の [Exporte
 
 どちらも body と face が必須。Player の登録時に版と基本構成を確認し、Unity 側で各項目の値と実体を検査する。
 
-- 版1（Remie）は[従来の身体表現](../../experiments/player-stage-phase3/motion/contract.md)を維持する。hair と tie、85役割の骨、Portrait と Garment、Portrait 上の7形状を使う。
+- 版1（Remie）は[従来の身体表現](../../experiments/player-stage-phase3/motion/contract.md)を維持する。hair と tie、必須85役割の骨、Portrait と Garment、Portrait 上の7形状を使う。
+- 版1のみ、`bones` に `LowerLeg.L`、`Foot.L`、`LowerLeg.R`、`Foot.R` の4件をまとめて追加できる。左右とも UpperLeg、LowerLeg、Foot の順に直接つなぎ、各節に正の長さとスキニング用の骨参照を持たせる。省略時は従来の上腿までの動作を維持する。自律演技用の調整ファイルにも脚を指定する場合は同じ骨を参照する。[再出力手順](../stage3d-exporter/README.md)
 - 版2（チャッピー）は共通の15役割の骨と `swings` 配列（0～32件）を使う。各要素に固有の role と親（Head、Chest、Hips のいずれか）を指定し、対応する骨を bones に登録する。短い毛束や飾りを個別の支点で揺らす。調整範囲は [StageSwing](Runtime/Motion/StageMotionProfile.cs) を参照。
 - 版2の Portrait は従来の7形状に上下左右の視線、左右のウィンク、MouthSmile を加えた14形状。Garment に加えて Ink を持ち、Ink_A ～ Ink_O の5役割で口の線を母音に同期する。登録された全形状を常に自動駆動するわけではない。
 - 版2だけは Portrait に `Startled`、`WrySmile`、`MouthFlat` の3役をまとめて加えられる。`StageFormat.RequiredShapes` は従来の19役を返し、`StageFormat.ExpressionShapes` で追加分を取得する。追加の有無は Bind 後の `Shapes` から判断する。旧 Runtime に渡すモデルは19役を維持する。

@@ -16,6 +16,7 @@ namespace RiggingLab.Stage3D.Motion
         double elapsed;
 
         internal Vector3 Hips, Spine, Chest, Neck, Head, Shift;
+        internal Vector3 FilteredPosition => filteredPosition;
         internal float Breath, MissingSeconds, Tuck;
         internal readonly Arm Left = new Arm(-1), Right = new Arm(1);
 

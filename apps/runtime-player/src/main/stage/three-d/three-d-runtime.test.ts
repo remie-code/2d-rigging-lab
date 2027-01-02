@@ -318,6 +318,15 @@ it("does not report successful delivery when the socket closes during hand submi
   expect(timeout).toHaveBeenCalledOnce();
 });
 
+it.each(["input", "stance"])("negotiates tracked stance with a %s child", async mode => {
+  const runtime = await launch(mode);
+  runtime.sendInput({ ...sample(2), trackedStance: false });
+  await runtime.ping();
+  const [frame] = await inputs();
+  if (mode === "stance") expect(frame.trackedStance).toBe(false);
+  else expect(frame).not.toHaveProperty("trackedStance");
+});
+
 it("keeps face-only renderers usable without hand support", async () => {
   const runtime = await launch("input");
   expect(runtime.autonomous).toBeUndefined();

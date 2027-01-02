@@ -58,6 +58,7 @@ static class TransportTests
         if (seq == 5)
         {
             m["motionMirror"] = true;
+            m["trackedStance"] = false;
             m["blinkCalibration"] = new JObject {
                 ["leftMin"] = .01, ["leftMax"] = .95, ["rightMin"] = .03, ["rightMax"] = .8
             };
@@ -167,7 +168,7 @@ static class TransportTests
         c.Receive("inputAck", 3);
         c.Receive("inputAck", 5);
         var input = c.child.ReadInput();
-        Check(input.IsNewSample && input.Sample.SampleSeq == 5 && input.Sample.MotionMirror &&
+        Check(input.IsNewSample && input.Sample.SampleSeq == 5 && input.Sample.MotionMirror && !input.Sample.TrackedStance &&
             input.Sample.Calibration.Revision == 5 &&
             input.ReceivedMs >= 0 && input.ReceivedMs <= c.child.NowMs, "latest input and calibration");
         Check(!c.child.ReadInput().IsNewSample, "duplicate input");
@@ -226,6 +227,7 @@ static class TransportTests
         var frame = c.child.ReadInput();
         Check(frame.IsNewSample && frame.Sample.SampleSeq == 101 && frame.Sample.Calibration.Revision == 101,
             "latest input after 100 ACKs");
+        Check(frame.Sample.TrackedStance, "legacy input did not enable tracked stance by default");
         var eyes = frame.Sample.BlinkCalibration;
         Check(eyes.LeftMin == 0 && eyes.LeftMax == 1 && eyes.RightMin == 0 && eyes.RightMax == 1,
             "legacy input did not reset blink calibration");
@@ -522,6 +524,12 @@ static class TransportTests
         var invalidDirection = Input(2);
         invalidDirection["motionMirror"] = "true";
         Reject(c => c.Send(Line(invalidDirection)), "INPUT_INVALID", true);
+        foreach (var value in new JToken[] { 1, "false", JValue.CreateNull() })
+        {
+            var badStance = Input(2);
+            badStance["trackedStance"] = value;
+            Reject(c => c.Send(Line(badStance)), "INPUT_INVALID", true);
+        }
         foreach (var value in new JToken[] { .01, .01001, 1.1, "0.95", JValue.CreateNull() })
         {
             var badBlink = Input(2);

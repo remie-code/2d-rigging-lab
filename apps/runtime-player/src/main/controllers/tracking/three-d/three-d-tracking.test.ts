@@ -229,6 +229,30 @@ describe("3D tracking lifetime and front calibration", () => {
     }
   });
 
+  it("applies stance changes to fresh input and keeps OFF across costume changes", () => {
+    let enabled = true;
+    const tracking = new ThreeDTracking({ userDataPath, nowMs: () => now, getTrackedStance: () => enabled });
+    const normal: ThreeDInputSample[] = [];
+    const furisode: ThreeDInputSample[] = [];
+    const unbind = tracking.bind({ sendInput: s => normal.push(s), discardPendingInput() {} });
+    tracking.observe(packet);
+    now += 30;
+    enabled = false;
+    tracking.refreshMotionOptions();
+    expect(normal.map(s => s.trackedStance)).toEqual([true, false]);
+    expect(normal[1]?.observedMs).toBe(normal[0]?.observedMs);
+    unbind();
+    tracking.bind({ sendInput: s => furisode.push(s), discardPendingInput() {} });
+    tracking.observe(other);
+    now += 101;
+    enabled = true;
+    tracking.refreshMotionOptions();
+    expect(furisode.map(s => s.trackedStance)).toEqual([false]);
+    tracking.observe(packet);
+    expect(furisode.map(s => s.trackedStance)).toEqual([false, true]);
+    expect(normal).toHaveLength(2);
+  });
+
   it("replaces only the queued direction, preserving raw axes, calibration and observation age", async () => {
     let mirror = false;
     tracker = new ThreeDTracking({ userDataPath, nowMs: () => now, getMotionMirror: () => mirror });
@@ -247,23 +271,23 @@ describe("3D tracking lifetime and front calibration", () => {
       const observedMs = now;
       now += 24;
       mirror = true;
-      tracker.refreshMotionMirror();
-      tracker.refreshMotionMirror();
+      tracker.refreshMotionOptions();
+      tracker.refreshMotionOptions();
       delivery.acknowledge(2);
       expect(wire[2]).toEqual({ ...parseObservation(other), observedMs, sampleSeq: 12, calibration,
         blinkCalibration: { leftMin: 0, leftMax: 1, rightMin: 0, rightMax: 1 },
-        ageMs: 24, motionMirror: true });
+        ageMs: 24, motionMirror: true, trackedStance: true });
       tracker.observe(packet);
       now += 101;
       mirror = false;
-      tracker.refreshMotionMirror();
+      tracker.refreshMotionOptions();
       delivery.acknowledge(3);
       expect(wire).toHaveLength(3);
       tracker.observe(packet);
       expect(wire[3]).toMatchObject({ motionMirror: false, calibration });
       tracker.reset();
       mirror = true;
-      tracker.refreshMotionMirror();
+      tracker.refreshMotionOptions();
       delivery.acknowledge(4);
       expect(wire).toHaveLength(4);
     } finally {

@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$Reference,
     [Parameter(Mandatory)][string]$Destination,
     [Parameter(Mandatory)][hashtable]$Profiles,
+    [switch]$LegsOnly,
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2022.3.22f1\Editor\Unity.exe'
 )
 $ErrorActionPreference = 'Stop'
@@ -17,7 +18,7 @@ function Get-PairHashes([string]$Root) {
 }
 function Confirm-Rejection([string]$Source, [string]$Target, [string]$Message) {
     try {
-        & $tool -SourceRoot $Source -Destination $Target -Profiles $Profiles -Editor $Editor
+        & $tool -SourceRoot $Source -Destination $Target -Profiles $Profiles -Editor $Editor -LegsOnly:$LegsOnly
     } catch {
         if ($_.Exception.Message -cne $Message) { throw }
         return
@@ -27,7 +28,7 @@ function Confirm-Rejection([string]$Source, [string]$Target, [string]$Message) {
 
 $before = (Get-PairHashes $SourceRoot) -join ','
 $expected = (Get-PairHashes $Reference) -join ','
-& $tool -SourceRoot $SourceRoot -Destination $Destination -Profiles $Profiles -Editor $Editor
+& $tool -SourceRoot $SourceRoot -Destination $Destination -Profiles $Profiles -Editor $Editor -LegsOnly:$LegsOnly
 $repeat = "$Destination\models"
 if ((Get-PairHashes $repeat) -join ',' -cne $expected) { throw 'Non-reproducible output' }
 Confirm-Rejection $SourceRoot $Destination 'Destination must not exist'

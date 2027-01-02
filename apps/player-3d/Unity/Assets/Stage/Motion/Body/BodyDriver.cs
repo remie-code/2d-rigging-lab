@@ -28,17 +28,26 @@ namespace RiggingLab.Stage3D.Motion
         }
 
         readonly BodyMotion pose;
+        readonly TrackedStance stance;
+        bool stanceActive;
         readonly Vector3 front, origin, hipsRest;
         readonly Transform pelvis;
         readonly Joint hips, leftLeg, rightLeg, spine, chest, neck, head;
         readonly Joint leftShoulder, rightShoulder, leftArm, rightArm, leftElbow, rightElbow;
 #if STAGE_MOTION_REPLAY
         readonly Transform leftHand, rightHand;
+        internal bool StanceActive => stanceActive;
+        internal float StanceShiftM => stance?.ShiftM ?? 0;
+        internal float FootSlipMm => stance?.FootSlipMm ?? 0;
+        internal float StanceSupportM => stance?.Support.PositionM ?? 0;
+        internal float StanceTargetM => stance?.Support.TargetM ?? 0;
 #endif
 
-        internal BodyDriver(Transform root, StageBindings bindings, StageBodyProfile profile, StageInputCalibration neutral)
+        internal BodyDriver(Transform root, StageBindings bindings, StageBodyProfile profile, StageInputCalibration neutral,
+            bool trackedStance)
         {
             pose = new BodyMotion(profile);
+            if (trackedStance) stance = TrackedStance.Create(bindings, root.rotation);
             front = neutral.HeadDeg;
             origin = neutral.PositionM;
             var bones = bindings.Bones;
@@ -64,11 +73,15 @@ namespace RiggingLab.Stage3D.Motion
 #endif
         }
 
-        internal void ReverseHorizontal() => pose.ReverseHorizontal();
-
-        internal void Apply(StageInputSample sample, bool tracked, float dt, float carry = 0)
+        internal void ReverseHorizontal()
         {
-            if (tracked)
+            pose.ReverseHorizontal();
+            if (stanceActive) stance.ReverseHorizontal();
+        }
+
+        internal void Apply(StageInputSample sample, bool fresh, bool tracking, float dt, float carry = 0)
+        {
+            if (fresh)
             {
                 var h = sample.HeadDeg;
                 var p = sample.PositionM - origin;
@@ -80,8 +93,16 @@ namespace RiggingLab.Stage3D.Motion
             else pose.Step(false, Vec.Zero, Vec.Zero, dt, carry);
             pelvis.position = hipsRest + new Vector3(pose.Shift.X, pose.Shift.Y, pose.Shift.Z);
             hips.Rotate(pose.Hips);
-            leftLeg.Rotate(Vec.Zero);
-            rightLeg.Rotate(Vec.Zero);
+            if (stance != null && sample != null)
+            {
+                if (stanceActive && !sample.TrackedStance) stance.Reset();
+                stanceActive = sample.TrackedStance;
+            }
+            if (!stanceActive)
+            {
+                leftLeg.Rotate(Vec.Zero);
+                rightLeg.Rotate(Vec.Zero);
+            }
             spine.Rotate(pose.Spine);
             chest.Rotate(pose.Chest);
             neck.Rotate(pose.Neck);
@@ -92,6 +113,7 @@ namespace RiggingLab.Stage3D.Motion
             rightArm.Rotate(pose.Right.Upper);
             leftElbow.Rotate(pose.Left.Lower);
             rightElbow.Rotate(pose.Right.Lower);
+            if (stanceActive) stance.Apply(pose, tracking, dt);
         }
 
 #if STAGE_MOTION_REPLAY

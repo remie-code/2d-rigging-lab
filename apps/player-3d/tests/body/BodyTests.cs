@@ -65,6 +65,48 @@ static class BodyTests
         return new StageClip(clip, "sample", kind != "speech", target => true);
     }
 
+    static void TrackedFeet()
+    {
+        var root = new Transform { localRotation = Quaternion.Euler(12, 153, -6) };
+        var bindings = new StageBindings();
+        var bones = bindings.Bones;
+        var hips = bones["Hips"] = new Transform { parent = root, localPosition = new Vector3(0, .9f, 0) };
+        Check(PlantedFeet.ForTracking(bindings, root.rotation) == null, "legacy rig enabled IK");
+        foreach (var side in new[] { ".L", ".R" })
+        {
+            var thigh = bones["UpperLeg" + side] = new Transform {
+                parent = hips, localPosition = new Vector3(side == ".L" ? -.08f : .08f, 0, 0)
+            };
+            var shin = bones["LowerLeg" + side] = new Transform {
+                parent = thigh, localPosition = new Vector3(0, -.42f, .01f)
+            };
+            bones["Foot" + side] = new Transform {
+                parent = shin, localPosition = new Vector3(0, -.39f, -.01f), localRotation = Quaternion.Euler(0, 8, 0)
+            };
+        }
+        foreach (var role in new[] { "LowerLeg.L", "Foot.L", "LowerLeg.R", "Foot.R" })
+        {
+            var joint = bones[role];
+            bones.Remove(role);
+            Check(PlantedFeet.ForTracking(bindings, root.rotation) == null, "IK without " + role);
+            bones.Add(role, joint);
+        }
+        var feet = PlantedFeet.ForTracking(bindings, root.rotation);
+        Check(feet != null, "complete leg bindings ignored");
+        var anchors = new[] { bones["Foot.L"], bones["Foot.R"] }.Select(f => (f, f.position, f.rotation)).ToArray();
+        foreach (int direction in new[] { -1, 1 })
+        {
+            hips.localPosition = new Vector3(direction * .06f, .92f, .02f);
+            hips.localRotation = Quaternion.Euler(0, direction * 8, direction * 4);
+            float slip = feet.Plant();
+            Check(hips.localPosition.y < .9f && slip < .05f, $"tracked pelvis dip or slip {slip} mm");
+            foreach (var anchor in anchors)
+                Check(Vector3.Distance(anchor.f.position, anchor.position) < .00005f &&
+                    Quaternion.Angle(anchor.f.rotation, anchor.rotation) < .1f, "tracked foot anchor moved");
+        }
+        Console.WriteLine("PASS optional leg bindings, rotated root, pelvis dip and both tracked foot anchors");
+    }
+
     static void Run(float scale, int fps, StageClip[] examples, StageClip[] gestures)
     {
         var root = new Transform { localRotation = Quaternion.Euler(0, 27, 0) };
@@ -346,6 +388,7 @@ static class BodyTests
 
     static void Main(string[] args)
     {
+        TrackedFeet();
         StageClip[] Read(string dir, bool neutral) => Directory.GetFiles(dir, "*.json").Select(path =>
             new StageClip(JObject.Parse(File.ReadAllText(path)), Path.GetFileNameWithoutExtension(path),
                 neutral, target => true)).ToArray();

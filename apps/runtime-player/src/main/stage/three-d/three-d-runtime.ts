@@ -22,6 +22,7 @@ export interface ThreeDInputSample extends Pose {
   blinkCalibration?: { leftMin: number; leftMax: number; rightMin: number; rightMax: number };
   /** Independent of the raw axes and the profile's saved calibration. Omitted means legacy direction. */
   motionMirror?: boolean;
+  trackedStance?: boolean;
   sampleSeq: number;
   observedMs: number;
   tracked: boolean;

@@ -1,5 +1,7 @@
 # Runtime Player Map
 
+2027-01-02　[Remieの立ち姿と重心移動](architecture/remie-tracked-stance.md)・[実装計画と進捗](implementation/orchestration/remie-tracked-stance-plan.md)　C採用、W4合格、通常環境への反映と本人の実機確認完了
+
 2026-12-30　[RTMWの手振り・手首と指の採用判断](architecture/rtmw-hand-motion.md)・[製品化計画](implementation/orchestration/rtmw-hand-motion-plan.md)
 
 2026-12-29　[ハンドトラッキング製品統合](architecture/hand-tracking-product.md)・[計画](implementation/orchestration/hand-tracking-product-plan.md)

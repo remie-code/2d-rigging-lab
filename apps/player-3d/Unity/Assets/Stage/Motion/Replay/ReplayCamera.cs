@@ -1,6 +1,8 @@
 #if STAGE_MOTION_REPLAY
 using System;
 using System.IO;
+using RiggingLab.Stage3D.Contract;
+using RiggingLab.Stage3D.Format;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
@@ -13,7 +15,8 @@ namespace RiggingLab.Stage3D.Motion
         readonly Texture2D pixels;
         readonly string view;
 
-        internal ReplayCamera(bool rear, bool close = false)
+        internal ReplayCamera(bool rear, bool close = false, bool fullBody = false,
+            StageCamera model = null, StageFrame frame = default, StageView transform = default)
         {
             view = rear ? "rear" : "frames";
             camera = new GameObject(view).AddComponent<Camera>();
@@ -29,6 +32,30 @@ namespace RiggingLab.Stage3D.Motion
             camera.aspect = 6f / 7;
             camera.farClipPlane = 5;
             int width = rear ? 480 : 720, height = rear ? 560 : 840;
+            if (model != null)
+            {
+                frame.Validate();
+                view = "broadcast";
+                width = frame.pixelWidth;
+                height = frame.pixelHeight;
+                camera.transform.position = new Vector3(0, model.heightM, model.distanceM);
+                camera.fieldOfView = model.verticalFovDeg;
+                camera.nearClipPlane = Mathf.Min(.3f, model.distanceM / 4);
+                camera.farClipPlane = model.distanceM + 3;
+                camera.aspect = frame.Aspect;
+                camera.projectionMatrix = transform.Project(frame, Matrix4x4.Perspective(
+                    camera.fieldOfView, frame.Aspect, camera.nearClipPlane, camera.farClipPlane));
+            }
+            if (fullBody)
+            {
+                // Match the original stance comparison, including its upper-body crop.
+                width = 744;
+                height = 1416;
+                camera.orthographic = true;
+                camera.orthographicSize = .918f;
+                camera.aspect = (float)width / height;
+                camera.transform.position = new Vector3(0, .814f, 2);
+            }
             if (close)
             {
                 width = 1200;

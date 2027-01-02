@@ -15,6 +15,9 @@ namespace RiggingLab.Stage3D.Exporter
         public static RolePath[] SleevesFromRig(Transform root, IReadOnlyDictionary<string, Transform> joints) =>
             FromRoles(root, joints, StageFormat.SleeveRoles);
 
+        public static RolePath[] LegsFromRig(Transform root, IReadOnlyDictionary<string, Transform> joints) =>
+            FromRoles(root, joints, StageFormat.TrackingLegRoles);
+
         static RolePath[] FromRoles(Transform root, IReadOnlyDictionary<string, Transform> joints, IEnumerable<string> roles)
         {
             if (!root || joints == null || joints.Count != roles.Count())

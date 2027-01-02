@@ -69,6 +69,22 @@ const sleeves = ["L", "R"].flatMap(side =>
   ["Sleeve", "SleeveEnd"].map(role => ({ role: role + "." + side, path: side + "/" + role }))
 );
 
+it("accepts only a complete optional pair of tracking legs on v1", async () => {
+  const { legs } = JSON.parse(await readFile(new URL("valid.calibration.json", fixture), "utf8"));
+  const original = await readStage3dManifest(manifest);
+  await writeFile(manifest, JSON.stringify({ ...valid, bones: [...legs, ...valid.bones], fingers, sleeves }));
+  expect(await readStage3dManifest(manifest)).toEqual(original);
+  for (const bones of [
+    [...valid.bones, ...legs.slice(1)], [...valid.bones, ...legs.slice(1), legs[1]],
+    [...valid.bones.slice(1), legs[0]]
+  ]) {
+    await writeFile(manifest, JSON.stringify({ ...valid, bones }));
+    await expect(readStage3dManifest(manifest)).rejects.toThrow(/bindings/i);
+  }
+  await writeFile(manifest, JSON.stringify({ ...face, bones: [...face.bones, ...legs] }));
+  await expect(readStage3dManifest(manifest)).rejects.toThrow(/bindings/i);
+});
+
 it.each([
   [7, valid], [19, face], [22, expressive]
 ] as const)("accepts the shared %i-role fixture with independent optional fingers and sleeves", async (count, model) => {

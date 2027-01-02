@@ -9,6 +9,7 @@ namespace RiggingLab.Stage3D.Motion
         readonly Transform root;
         readonly StageBindings bindings;
         readonly StageMotionProfile profile;
+        readonly bool trackedStance;
         readonly (Transform bone, Vector3 position, Quaternion rotation)[] rest;
         readonly (SkinnedMeshRenderer skin, int index, float weight)[] shapes;
         readonly HandMotion hands;
@@ -31,11 +32,14 @@ namespace RiggingLab.Stage3D.Motion
         internal void Reset() => Restore();
 #endif
 
-        public StageMotion(Transform root, StageBindings bindings, StageMotionProfile profile)
+        public StageMotion(Transform root, StageBindings bindings, StageMotionProfile profile,
+            bool trackedStance = true)
         {
             this.root = root;
             this.bindings = bindings;
             this.profile = profile;
+            // Version 2 swing roles are arbitrary and can share the leg names.
+            this.trackedStance = profile.version == 1 && trackedStance;
             hands = new HandMotion(bindings);
             expressions = ExpressionDriver.Create(bindings);
             rest = new (Transform, Vector3, Quaternion)[bindings.Bones.Count];
@@ -125,7 +129,7 @@ namespace RiggingLab.Stage3D.Motion
                 {
                     revision = neutral.Revision;
                     motionMirror = sample.MotionMirror;
-                    body = new BodyDriver(root, bindings, profile.body, neutral);
+                    body = new BodyDriver(root, bindings, profile.body, neutral, trackedStance);
                     face = new FaceDriver(root, bindings, profile.face, neutral);
                 }
                 else if (motionMirror != sample.MotionMirror)
@@ -146,7 +150,7 @@ namespace RiggingLab.Stage3D.Motion
             if (fresh && dt > .1f)
             {
                 const float resumeStep = 1 / 60f;
-                Advance(null, false, dt - resumeStep, observationAge);
+                Advance(null, false, false, dt - resumeStep, observationAge);
                 dt = resumeStep;
                 waited = observationAge = 0;
             }
@@ -155,15 +159,15 @@ namespace RiggingLab.Stage3D.Motion
             // at consumption. Later ticks already account for that age in the filters.
             // Only a short wait between fresh observations counts towards active response.
             float carry = fresh ? (waited + dt <= FaceResponse.HoldSec ? waited : 0) : observationAge;
-            Advance(sample, fresh, dt, carry);
+            Advance(sample, fresh, tracking, dt, carry);
             observationAge = fresh ? (float)frame.MissingSeconds : 0;
             waited = tracking && !fresh && frame.MissingSeconds <= FaceResponse.HoldSec ? waited + dt : 0;
         }
 
-        void Advance(StageInputSample sample, bool tracked, float dt, float carry)
+        void Advance(StageInputSample sample, bool fresh, bool tracking, float dt, float carry)
         {
-            body.Apply(sample, tracked, dt, carry);
-            face.Apply(sample, tracked, dt, carry);
+            body.Apply(sample, fresh, tracking, dt, carry);
+            face.Apply(sample, fresh, dt, carry);
             ApplyDynamics(dt);
         }
 
