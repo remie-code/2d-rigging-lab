@@ -374,6 +374,30 @@ test("ear-pipeline: ASR 失敗は 1 発話を落として常駐は続く（診�
   }
 });
 
+test("ear-pipeline: transcribing は話し終わりから文字起こしの決着まで真・成功でも失敗でも片付いた合図を出す", async () => {
+  for (const fail of [false, true]) {
+    const gate = Promise.withResolvers();
+    const atSpeechEnd = [], idle = [];
+    let pipeline;
+    const h = makeHarness({
+      pipelineOptions: { onTranscriptionIdle: () => idle.push(pipeline.transcribing()) },
+      transcribeImpl: () => gate.promise
+    });
+    pipeline = h.pipeline;
+    await pipeline.start();
+    assert.equal(pipeline.transcribing(), false);
+    h.feedUtterance(500);
+    await until(() => h.record.transcribeCalls.length === 1, 3000, "transcribe");
+    atSpeechEnd.push(pipeline.transcribing());
+    if (fail) gate.reject(new Error("boom"));
+    else gate.resolve({ text: "うわっ", rawText: "うわっ" });
+    await until(() => idle.length === 1, 3000, "idle");
+    assert.deepEqual([atSpeechEnd, idle], [[true], [false]]);
+    assert.equal(h.record.transcripts.length, fail ? 0 : 1);
+    await pipeline.dispose();
+  }
+});
+
 test("ear-pipeline: 外側見張り（transcribe が返ってこなくても発話 1 個を落として続く）", async () => {
   const h = makeHarness({
     pipelineOptions: { asr: { utteranceTimeoutMs: 80 } },

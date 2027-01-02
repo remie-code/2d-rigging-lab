@@ -50,6 +50,18 @@ test("耳の束（1 本 = 配信）: start は耳を起こし、dispose は 1 �
   assert.throws(() => bundle.add("late", makeEar("late", log)), /disposed/, "畳んだ束には足せない");
 });
 
+test("耳の束（N 本）: transcribing はどれか 1 本でも文字起こし中なら真・口を持たない耳は数えない", () => {
+  const bundle = createEarBundle();
+  let waiting = false;
+  bundle.add("alice", makeEar("alice", []));
+  bundle.add("bob", { ...makeEar("bob", []), transcribing: () => waiting });
+  assert.equal(bundle.transcribing(), false);
+  waiting = true;
+  assert.equal(bundle.transcribing(), true);
+  bundle.remove("bob");
+  assert.equal(bundle.transcribing(), false);
+});
+
 test("耳の束（N 本）: userSpeaking はどれか 1 本でも喋っていれば真・VAD は耳の名前つきで場の口へそのまま渡る", () => {
   /** @type {Array<{ type: string; key: string }>} */
   const forwarded = [];

@@ -1,7 +1,8 @@
 // The experience owns the single pending image set. Never copy it into a
 // second queue. A normal request can claim it until a standalone turn begins.
 export function createVisualThinking({
-  experience, available, observing, busy, judging, enabled, generation, fire, nowImpl, onEvent
+  experience, available, observing, busy, judging, enabled, generation, fire, nowImpl, onEvent,
+  yieldToSpeech = () => true
 }) {
   let scheduled = null;
   let active = null;
@@ -20,13 +21,13 @@ export function createVisualThinking({
       if (!available() || !observing() || busy() || judging()) return;
       const intuition = experience.take();
       if (!intuition?.isCurrent()) return;
-      const turn = { generation: generation(), startedSpeaking: false, humanAt: null, muted: !enabled() };
+      const turn = { generation: generation(), startedSpeaking: false, humanAt: null, yielded: false, muted: !enabled() };
       active = turn;
       void fire({
         cause: { type: "visual-intuition" },
         intuition, intuitionOnly: true,
         canSpeakForIntuition: () => active === turn && available() && turn.generation === generation() &&
-          !turn.muted && enabled() && (turn.startedSpeaking || (turn.humanAt === null && !waiting))
+          !turn.muted && enabled() && (turn.startedSpeaking || (!turn.yielded && !waiting))
       }).catch(() => {}); // settled() reports failures; consumed images are never retried.
     });
   }
@@ -106,6 +107,9 @@ export function createVisualThinking({
   function transcript(entry) {
     if (entry.speaker !== "you" || !active || active.humanAt !== null || active.generation !== generation()) return;
     active.humanAt = nowImpl();
+    // Follow the overlap setting: with it off, new words do not take away the
+    // right to speak. They still wait for the ordinary judgment afterwards.
+    active.yielded = yieldToSpeech();
     active.triggerSeq = entry.seq;
   }
 

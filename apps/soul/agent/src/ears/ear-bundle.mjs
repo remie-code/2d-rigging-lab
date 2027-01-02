@@ -3,13 +3,14 @@
  * 耳の束（Discord モード Domain B・discord-mode.md §4.3・棚卸し §9-4）。
  *
  * 人ごとの耳の集合を、場（cockpit-server）からは 1 つの耳に見える束にする。場が耳に使う口は寿命（start / dispose）と
- * 「誰かが今話しているか」（userSpeaking）だけ（会話の正本は Domain A で場に出た）なので、束はその口だけを持つ。
+ * 「誰かが今話しているか・言葉を待っているか」（userSpeaking / transcribing）だけ（会話の正本は Domain A で場に出た）なので、束はその口だけを持つ。
  *
  *  - add(key, ear): 耳を 1 本束ねる（key は束の中の名前。配信のマイクは "mic"、Discord は人ごと）。
  *  - remove(key): 1 本だけ束から外す（畳むのは外した側）。drop(key): 外して畳む。
  *  - vadMouth(key): その耳の VAD の口。話しているかを耳ごとに覚えてから、場の VAD の口（options.onVadEvent）へそのまま渡す
  *    （場は放送・割り込み・発火の予定を 1 本で受ける）。束から外れた耳の出来事も場へは渡す（話しているかは覚えない）。
  *  - userSpeaking(): どれか 1 本でも話していれば真。
+ *  - transcribing(): どれか 1 本でも、話し終わった言葉がまだ文字になっていなければ真。
  *  - start(): 束ねた耳を順に起こす。どれかが起きなければ、起きた分を畳んで束を空にし、その例外を投げ直す
  *    （起きなかった耳は耳の側が自分を畳む＝ear-pipeline の約束。ここでは畳まない）。
  *  - dispose(): 全部を畳む（冪等・1 本が投げても残りは畳む）。
@@ -17,7 +18,7 @@
  * 会話の正本と耳ごとの口（cockpit-server の earTranscriptMouth）は束が持たない: 場が作った同じ正本と同じ耳ごとの口を
  * 各耳に渡せば、耳が N 本でも購読は N 重にならない（Domain A の約束）。
  *
- * @typedef {{ start?: () => (Promise<void> | void); dispose?: () => (Promise<void> | void) }} BundledEar
+ * @typedef {{ start?: () => (Promise<void> | void); dispose?: () => (Promise<void> | void); transcribing?: () => boolean }} BundledEar
  */
 
 /**
@@ -82,6 +83,11 @@ export function createEarBundle(options = {}) {
     /** どれか 1 本でも話しているか。 */
     userSpeaking() {
       for (const member of members.values()) if (member.speaking) return true;
+      return false;
+    },
+    /** 話し終わった言葉の文字起こしを待っている耳があるか。 */
+    transcribing() {
+      for (const { ear } of members.values()) if (ear?.transcribing?.()) return true;
       return false;
     },
     async start() {

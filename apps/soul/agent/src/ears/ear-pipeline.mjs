@@ -180,6 +180,8 @@ export const EAR_DEFAULTS = Object.freeze({
  *   「直前の commit 以降で最後の speechEnd → commit 到着」（その間に speechEnd が無ければ null）。
  *   自前の正本のときは onAppend 経由で**正本のすべての行**（soul / viewer も）で呼ぶ（従来どおり）。外から渡された
  *   正本のときは**この耳が積んだ行だけ**で呼ぶ（ほかの行の購読は正本の持ち主の場が 1 回だけ張る）。
+ * @param {() => void} [options.onTranscriptionIdle]  区切った発話の文字起こしがすべて片付いた（積んだ・捨てた・失敗したの
+ *   どれでも）。言葉を待っている側を起こすための合図。ElevenLabs では呼ばない（transcribing と同じ理由）。
  * @param {(diag: object) => void} [options.onDiagnostic]    落とした発話・死・破棄などの診断。
  * @param {() => number} [options.nowImpl]  壁時計（レイテンシ計測用）。既定 Date.now。
  * @param {() => number} [options.directAudioNow]  直接音声用の単調時計（テスト注入）。
@@ -195,6 +197,7 @@ export const EAR_DEFAULTS = Object.freeze({
  *   start: () => Promise<void>;
  *   dispose: () => Promise<void>;
  *   isDisposed: () => boolean;
+ *   transcribing: () => boolean;
  *   directAudio: Pick<ReturnType<typeof createDirectAudioHistory>, "configure" | "snapshot" | "isCurrent" | "acknowledge">;
  *   transcriptBuffer: ReturnType<typeof createTranscriptBuffer>;
  *   streamMs: () => number;
@@ -241,6 +244,7 @@ export function createEarPipeline(options = {}) {
 
   const onVadEvent = options.onVadEvent ?? (() => {});
   const onTranscript = options.onTranscript ?? (() => {});
+  const onTranscriptionIdle = options.onTranscriptionIdle ?? (() => {});
   const onDiagnostic = options.onDiagnostic ?? (() => {});
 
   // 会話の正本（Discord モード Domain A・discord-mode.md §3.1）: 場が作って渡す（積む口）。渡されなければ自分で作る
@@ -401,6 +405,7 @@ export function createEarPipeline(options = {}) {
       }
     } finally {
       pumping = false;
+      onTranscriptionIdle();
     }
   }
 
@@ -752,6 +757,12 @@ export function createEarPipeline(options = {}) {
     },
 
     isDisposed: () => disposed,
+
+    /**
+     * 話し終わったが、まだ文字になっていない発話があるか。ElevenLabs は区切りと commit が 1 対 1 に対応せず、
+     * commit が来ない区切りもあるので数えない（常に false）。
+     */
+    transcribing: () => pumping || asrQueue.length > 0,
 
     /** ストリーム時計の現在値（= 取り込んだ音声の総 ms）。 */
     streamMs: () => ring.totalMs(),

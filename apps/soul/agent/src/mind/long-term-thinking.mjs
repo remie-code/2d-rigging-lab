@@ -15,7 +15,8 @@ function speechPhase(result) {
 
 // 場・ロール・接続世代に一つ。確認中も通常応答を待たせず、確認を終えた先頭の一節だけを合流させる。
 export function createLongTermThinking({
-  venue, roleId, generation, isActive, isCurrent, busy, judging, canSpeak, fire, nowImpl = Date.now, onDiagnostic
+  venue, roleId, generation, isActive, isCurrent, busy, judging, canSpeak, fire, nowImpl = Date.now, onDiagnostic,
+  yieldToSpeech = () => true
 }) {
   const queue = [];
   let lastId = -1;
@@ -266,7 +267,8 @@ export function createLongTermThinking({
   return {
     offer, merge, wake, close, mute, standalone, defer,
     transcript(entry) {
-      if (standalone() && !active.speaking && entry.speaker === "you") active.muted = true;
+      // かぶりが OFF なら、考えている間に届いた言葉で声を取り消さない（視覚直観と同じ）。
+      if (standalone() && !active.speaking && entry.speaker === "you" && yieldToSpeech()) active.muted = true;
     },
     speaking() { if (standalone()) active.speaking = true; }
   };

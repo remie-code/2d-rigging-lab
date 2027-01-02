@@ -2728,6 +2728,8 @@ export function createCockpitServer(options = {}) {
       onVadEvent: ears.vadMouth(spec.key),
       transcriptBuffer: spec.transcriptBuffer,
       onTranscript: spec.onTranscript,
+      // 咳・空・失敗で言葉が積まれなかったときも、文字を待っていた直観を起こす。
+      onTranscriptionIdle: wakeIntuitions,
       onDiagnostic: spec.onDiagnostic
     });
   }
@@ -5416,9 +5418,12 @@ export function createCockpitServer(options = {}) {
     onReset: () => visualThinking?.reset()
   });
   const intuitionBusy = () => fireInFlight > 0 || fireOrchestrator?.getState() !== "idle";
-  const judging = () => !!pipeline?.userSpeaking?.() ||
+  // 話し終わってから文字が届くまでも待つ。待たずに考え始めると、その言葉を割り込みと取り違える。
+  const judging = () => !!pipeline?.userSpeaking?.() || !!pipeline?.transcribing?.() ||
     !!speakNow?.inFlight() || !!speakNow?.pendingWhileBusy() ||
     !!commentReact?.inFlight() || !!commentReact?.heldCount();
+  // 直観だけで考えている間に言葉が届いたら譲るか。操縦席の「かぶり」に従う。
+  const yieldToSpeech = () => bargeInGate?.isEnabled() === true;
   if (visualExperience) {
     visualThinking = createVisualThinking({
       experience: visualExperience, nowImpl, onEvent: reportVisualIntuition, fire: trackFire,
@@ -5427,7 +5432,7 @@ export function createCockpitServer(options = {}) {
       enabled: effectiveSelfFire,
       available: () => !closed && !killed && venueLifecycle.phase === "open" &&
         !venueOutsideVoice() && venueConnectionStatus() !== "disconnected",
-      busy: intuitionBusy, judging
+      busy: intuitionBusy, judging, yieldToSpeech
     });
   }
 
@@ -5449,7 +5454,7 @@ export function createCockpitServer(options = {}) {
       getSettings: longTermControl.settings,
       createRuntime: options.longTermRuntimeFactory,
       nowImpl, fire: trackFire, canSpeak: effectiveSelfFire,
-      busy: intuitionBusy, judging,
+      busy: intuitionBusy, judging, yieldToSpeech,
       onDiagnostic(event) {
         if (closed) return;
         longTermControl.observe(event);
