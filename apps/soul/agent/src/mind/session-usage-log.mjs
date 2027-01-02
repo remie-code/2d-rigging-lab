@@ -52,6 +52,29 @@ export function scribeTurnUsageRecord(info) {
   };
 }
 
+const voiceKinds = new Set([
+  "marked", "words", "speechStart", "speechEnd", "speechCancel",
+  "ready", "dropped", "expired", "thinking", "joined", "completed"
+]);
+
+/**
+ * 声の直観。言葉・話者・画像は書かない。tMs・startMs・endMs は耳の音の時計。
+ * @param {any} info
+ */
+export function voiceIntuitionUsageRecord(info) {
+  if (!voiceKinds.has(info?.kind)) return null;
+  /** @type {Record<string, unknown>} */
+  const record = { type: "voice-intuition", kind: info.kind };
+  for (const key of ["venue", "level", "id", "outcome", "reason", "cause"]) {
+    if (typeof info[key] === "string") record[key] = info[key];
+  }
+  for (const key of ["atMs", "tMs", "startMs", "endMs", "strength", "seq", "waitMs", "fireId"]) {
+    if (num(info[key]) !== null) record[key] = info[key];
+  }
+  for (const key of ["fired", "intuitionOnly"]) if (typeof info[key] === "boolean") record[key] = info[key];
+  return record;
+}
+
 /** @param {unknown} v */
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 

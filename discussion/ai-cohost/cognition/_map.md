@@ -1,5 +1,6 @@
 # チャッピーの認知と自発的な思考
 
+- [声から来る短期的直観](auditory-intuition.md)　2027-01-02。いつもの声から外れた瞬間、目との合流、本人に渡すもの、30秒の意味。咳の扱いは案、ゲーム音は未着手。製品未実装。
 - [長期的直観の試用条件](long-term-intuition-live.md#2026-12-29-試用条件の更新)　D6・8発言・0.70。意味づけは本人に委ねる。
 - [過去の経験がふと浮かぶ](long-term-intuition-live.md)　発生ごとに推論機会。普段も黙って読み返せる。頻度は実測へ。
 - [長期的直観](long-term-intuition.md)　12月28日。[録画実験の結果](../implementation/waves/long-term-intuition/wave-5-c.md)を見て、[経験の流れと想起の手掛かり](recall-cues.md)の比較へ。

@@ -8,18 +8,20 @@ import { createCockpitServer } from "./cockpit-server.mjs";
 import { createFireScheduler, SILENCE_BASE_MS } from "../mind/fire-scheduler.mjs";
 import { prepareVisionInput } from "../mind/vision-input.mjs";
 
-async function fixture(t, { enabled = true, mode = "speak-now", factory, experience, fireSchedulerFactory } = {}) {
+async function fixture(t, { enabled = true, mode = "speak-now", factory, experience, fireSchedulerFactory, bargeIn = true } = {}) {
   let clock = 1000, buffer, observer, hooks, pending = null, generation = 1, state = "idle";
-  let takes = 0;
+  let takes = 0, ear = null, transcribing = false;
   const events = [], fires = [], decisions = [];
   const deferred = Promise.withResolvers();
   const nowImpl = () => clock;
   const server = createCockpitServer({
-    nowImpl, selfFireInitialEnabled: enabled, speakStartModeInitial: mode, fireSchedulerFactory,
+    nowImpl, selfFireInitialEnabled: enabled, bargeInInitialEnabled: bargeIn, speakStartModeInitial: mode, fireSchedulerFactory,
     visionTargetStatus: () => ({ title: "Game" }),
     pipelineFactory(options) {
       buffer = options.transcriptBuffer;
+      ear = options;
       return {
+        transcribing: () => transcribing,
         transcriptBuffer: buffer, async start() {}, async dispose() {},
         isDisposed: () => false, streamMs: () => 0, stats: () => ({})
       };
@@ -53,6 +55,7 @@ async function fixture(t, { enabled = true, mode = "speak-now", factory, experie
           fires.push({ options, ...turn });
           return turn.promise;
         },
+        async interrupt() {},
         dispose() {}
       };
     },
@@ -70,6 +73,11 @@ async function fixture(t, { enabled = true, mode = "speak-now", factory, experie
     server, events, fires, decisions, responseWaiting: deferred.promise, takes: () => takes,
     manual: () => fetch(url + "/api/fire", { method: "POST" }).then(r => r.json()),
     advance(ms) { clock += ms; },
+    speak(type) {
+      if (type === "speechEnd") transcribing = true;
+      ear.onVadEvent({ type, tMs: 0 });
+    },
+    transcribed() { transcribing = false; ear.onTranscriptionIdle(); },
     enter(next) { state = next; hooks.onState(next); },
     say(text) { return buffer.append({ text, startMs: 100, endMs: 900 }); },
     ready(startTick) {
@@ -160,6 +168,51 @@ test("speech during standalone inference gets after-busy priority over the next 
   assert.equal(h.fires[1].options.cause.trigger, "after-busy");
   assert.equal(h.fires[1].options.intuition.startTick, 40);
   h.fires[1].resolve({ fired: true });
+});
+
+test("with overlap off, words arriving during a standalone thought leave the choice to speak intact", async t => {
+  const h = await fixture(t, { bargeIn: false });
+  h.ready(10);
+  await settle();
+  const { options, resolve } = h.fires[0];
+  h.say("ビームだよビーム");
+  assert.equal(options.canSpeakForIntuition(), true);
+  assert.equal(h.decisions.length, 0);
+  resolve({ fired: true });
+  await settle();
+  assert.equal(h.decisions.length, 1, "the new words still get an ordinary judgment");
+});
+
+test("finished speech is awaited as text, then judged before the intuition thinks alone", async t => {
+  const h = await fixture(t);
+  h.speak("speechStart");
+  h.ready(10);
+  h.speak("speechEnd");
+  await settle();
+  assert.equal(h.fires.length, 0, "the words have not arrived yet");
+  h.say("ビームだよビーム");
+  h.transcribed();
+  await settle();
+  assert.equal(h.fires.length, 0);
+  h.decisions[0].resolve({ choice: "wait" });
+  await settle();
+  await settle();
+  assert.equal(h.fires.length, 1);
+  assert.equal(h.fires[0].options.canSpeakForIntuition(), true, "earlier words are not an interruption");
+  h.fires[0].resolve({ fired: false, reason: "intentional-silence" });
+});
+
+test("speech discarded as a cough or failed transcription still releases the waiting intuition", async t => {
+  const h = await fixture(t);
+  h.speak("speechStart");
+  h.ready(10);
+  h.speak("speechEnd");
+  await settle();
+  assert.equal(h.fires.length, 0);
+  h.transcribed();
+  await settle();
+  assert.equal(h.fires.length, 1);
+  h.fires[0].resolve({ fired: false, reason: "intentional-silence" });
 });
 
 test("wait and failed judgments release pending intuition, failed fire is not retried", async t => {

@@ -15,7 +15,7 @@ function sameConnection(a, b) {
 // A connection owns both automatic observation and ordinary recall. Turning off
 // observation alone leaves previously admitted ordinary searches in that venue.
 export function createLongTermVenue({
-  connection, getSettings, fire, busy, judging, canSpeak, nowImpl, onDiagnostic,
+  connection, getSettings, fire, busy, judging, canSpeak, yieldToSpeech, nowImpl, onDiagnostic,
   createRuntime = createLongTermRuntime
 }) {
   let active = null;
@@ -86,7 +86,7 @@ export function createLongTermVenue({
     const live = occurrence => binding === session &&
       owns(owner) && (!occurrence || runtime.isActive(occurrence));
     const thinking = createLongTermThinking({
-      ...scope, busy, judging, canSpeak, nowImpl, fire, onDiagnostic: report,
+      ...scope, busy, judging, canSpeak, yieldToSpeech, nowImpl, fire, onDiagnostic: report,
       isActive: live,
       isCurrent: async occurrence => live(occurrence) && await runtime.isCurrent(occurrence) && live(occurrence)
     });

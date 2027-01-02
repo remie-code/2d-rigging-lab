@@ -55,6 +55,7 @@ import { formatClock } from "../view-logic/format-time.mjs";
 import { fireAudioLogText } from "../view-logic/fire-audio-log.mjs";
 import { neutralLogView } from "../view-logic/neutral.mjs";
 import { visualIntuitionLogView } from "../view-logic/visual-intuition.mjs";
+import { voiceIntuitionLogView } from "../view-logic/voice-intuition.mjs";
 import { longTermIntuitionLogView } from "../view-logic/long-term-intuition.mjs";
 
 /** @typedef {{ rows: any[]; nextId: number }} FeedState */
@@ -349,8 +350,10 @@ export function feedAfterSseEvent(feed, eventName, d, nowMs) {
     case "visionCaptured":
       return feedWithVisionMarker(feed, d, nowMs);
     case "longTermIntuition":
+    case "voiceIntuition":
     case "visualIntuition": {
-      const entry = eventName === "longTermIntuition" ? longTermIntuitionLogView(d) : visualIntuitionLogView(d);
+      const entry = eventName === "longTermIntuition" ? longTermIntuitionLogView(d)
+        : eventName === "voiceIntuition" ? voiceIntuitionLogView(d) : visualIntuitionLogView(d);
       if (!entry) return feed;
       // 観測側で障害ごとに一度だけ通知する。回復後も同じ文言になるため、全件を記録する。
       const atMs = Number.isFinite(d.atMs) && Math.abs(d.atMs) <= 8.64e15 ? d.atMs : nowMs;

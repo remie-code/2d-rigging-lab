@@ -38,7 +38,12 @@ for (const venue of ["stream", "discord"]) {
       return response.json();
     };
     const tab = name => page.locator("#cockpit-settings-tab-" + name).click();
-    const prepare = () => tab(venue === "stream" ? "prepare" : "discord");
+    const prepare = async () => {
+      await tab(venue === "stream" ? "prepare" : "discord");
+      // 感度は「詳細設定」にたたんでいる。
+      const more = page.locator(venue === "stream" ? ".prepare-more" : ".discord-more");
+      if (!await more.evaluate(node => node.open)) await more.locator("summary").click();
+    };
     const shot = name => page.screenshot({ path: join(output, venue + "-" + name + ".png") });
     const control = suffix => page.locator("#" + venue + "-long-term-intuition-" + suffix);
     const toggle = control("enabled"), field = control("threshold"), status = control("status");

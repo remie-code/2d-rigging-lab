@@ -261,6 +261,14 @@ test("発話不可での開始、途中の OFF と再 ON、人の発言はそれ
   }
 });
 
+test("かぶりが OFF なら、考えている間に届いた人の発言で声を取り消さない", async t => {
+  const h = setup(t, { yieldToSpeech: () => false });
+  const { longTerm, canSpeakForIntuition } = await start(h);
+  h.thinking.transcript({ speaker: "you" });
+  assert.equal(canSpeakForIntuition(), true);
+  longTerm.settled({ fired: true });
+});
+
 test("手動は待機中の通常応答を置き換え一度だけ再開する。後続の待機中は声を止める", async t => {
   const h = setup(t);
   assert.equal(h.thinking.defer(normal), null);

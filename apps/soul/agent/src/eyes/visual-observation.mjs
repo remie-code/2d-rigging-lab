@@ -9,7 +9,11 @@ const MAX_LAG_MS = 200;
 const MAX_CLOCK_LEAD_MS = 16;
 const MAX_FRAME_AGE_MS = 10_000; // Same limit as the WGC static-frame refresh.
 const MAX_HOLD_MS = 90_000;
+// How long a hold waits, unreadable, for a stale picture to be replaced.
+// Covers a static-frame refresh, or one capture timeout and its retry.
+const MAX_HOLD_GAP_MS = 5000;
 const MAX_JPEG_CHARS = 2 * 1024 * 1024;
+const MAX_HOLDS = 4; // Evict the oldest, so a forgotten release cannot block a new moment.
 
 function fresh(frame, now, maxAge = MAX_FRAME_AGE_MS) {
   const age = now - frame.capturedAtMs;
@@ -19,12 +23,50 @@ function fresh(frame, now, maxAge = MAX_FRAME_AGE_MS) {
 // One experience under evaluation and one pending thought. Keep the onset,
 // a sample from the middle, and the newest distinct WGC frame for each.
 // A later retained onset can become the middle of a longer pending sequence.
+// External holds are separate: each pins one onset, and all share the latest
+// picture. They end with the window generation, not with a thought.
 function createImages(isCurrent, now) {
-  let current, active, pending;
+  let current, active, pending, latest;
+  const holds = new Map();
 
   function valid(sequence) {
     const time = now();
     return sequence && isCurrent() && fresh(sequence.first, time, MAX_HOLD_MS) && fresh(sequence.last, time);
+  }
+
+  // When a static window's picture reaches the age limit, the helper returns
+  // a gap and redraws for a later request. Keep the onsets across that gap.
+  // peek() stays null meanwhile, so a stale picture never passes for now.
+  function advanceHolds() {
+    const time = now();
+    if (latest && !fresh(latest, time, MAX_FRAME_AGE_MS + MAX_HOLD_GAP_MS)) latest = null;
+    for (const [key, first] of holds) {
+      if (!latest || !isCurrent() || !fresh(first, time, MAX_HOLD_MS)) holds.delete(key);
+    }
+    if (current && (!latest || current.capturedAtMs > latest.capturedAtMs)) latest = current;
+  }
+
+  // Pin the newest picture already captured. Never substitute a later one.
+  function hold() {
+    const key = {};
+    if (latest && valid({ first: latest, last: latest })) {
+      if (holds.size >= MAX_HOLDS) holds.delete(holds.keys().next().value);
+      holds.set(key, latest);
+    }
+    return {
+      peek() {
+        const first = holds.get(key), last = latest;
+        if (!first || !last || !valid({ first, last })) return null;
+        // A static window is captured again with a new time. It is still one picture.
+        const frames = last.jpegBase64 === first.jpegBase64 ? [first] : [first, last];
+        const end = frames.at(-1).capturedAtMs;
+        return {
+          frames: frames.map(frame => ({ ...frame, offsetMs: frame.capturedAtMs - end })),
+          isCurrent: () => valid({ first, last })
+        };
+      },
+      release() { holds.delete(key); }
+    };
   }
 
   function advance(tick, result) {
@@ -70,7 +112,20 @@ function createImages(isCurrent, now) {
     clearPending() { pending = null; }
   };
 
-  return { advance, images, release() { current = active = pending = null; } };
+  function clear() { current = active = pending = null; }
+  return {
+    images, hold, clear,
+    advance(tick, result) {
+      advance(tick, result);
+      advanceHolds();
+    },
+    clearHolds: () => holds.clear(),
+    release() {
+      clear();
+      latest = null;
+      holds.clear();
+    }
+  };
 }
 
 /**
@@ -182,5 +237,10 @@ export function createVisualObservation({
     void sample(owner, 0);
   }
 
-  return { setSource, stop, clearImages: () => source?.state.release() };
+  return {
+    setSource, stop,
+    clearImages: () => source?.state.clear(), // Keeps external holds.
+    hold: () => source?.state.hold() ?? null,
+    clearHolds: () => source?.state.clearHolds()
+  };
 }

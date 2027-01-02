@@ -128,6 +128,7 @@ import { normalizeCompactThresholdTokens } from "../mind/context-compactor.mjs";
 import { normalizeLocalSttSettings } from "../ears/local-stt/local-stt-engines.mjs";
 import { normalizeLongTermIntuitionSettings } from "../long-term-intuition/settings.mjs";
 import { validLongTermPreference } from "./long-term-intuition-control.mjs";
+import { normalizeVoiceIntuitionSettings, validVoiceLevel } from "./view-logic/voice-intuition.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -149,6 +150,9 @@ export const CONVERSATION_INSTRUCTIONS_SETTINGS_KEY = "conversationInstructions"
  *   getVisionTarget: () => string | null;
  *   getVisualIntuitionSettings: () => { stream: boolean; discord: boolean };
  *   setVisualIntuitionEnabled: (venue: "stream" | "discord", enabled: boolean) => boolean;
+ *   getVoiceIntuitionSettings: () => { stream: import("./view-logic/voice-intuition.mjs").VoiceLevel; discord: import("./view-logic/voice-intuition.mjs").VoiceLevel };
+ *   getVoiceIntuitionConnected: () => boolean;
+ *   setVoiceIntuitionLevel: (venue: "stream" | "discord", level: import("./view-logic/voice-intuition.mjs").VoiceLevel) => boolean;
  *   getScreenGazeSettings: () => { stream: boolean; discord: boolean };
  *   setScreenGazeEnabled: (venue: "stream" | "discord", enabled: boolean) => boolean;
  *   getLongTermIntuitionSettings: () => ReturnType<typeof normalizeLongTermIntuitionSettings>;
@@ -335,6 +339,20 @@ export function createFileSettingsStore(options = {}) {
         throw new TypeError("invalid visual intuition preference");
       }
       return writePreference({ [venue + "VisualIntuitionEnabled"]: enabled });
+    },
+    getVoiceIntuitionSettings() {
+      const all = readAll();
+      return normalizeVoiceIntuitionSettings({ stream: all.streamVoiceIntuitionLevel, discord: all.discordVoiceIntuitionLevel });
+    },
+    // 声の直観を本人につなぐか。最初の配信で件数を見るまでは記録だけにする（画面なし・設定ファイルのキー）。
+    getVoiceIntuitionConnected() {
+      return readAll().voiceIntuitionConnected === true;
+    },
+    setVoiceIntuitionLevel(venue, level) {
+      if ((venue !== "stream" && venue !== "discord") || !validVoiceLevel(level)) {
+        throw new TypeError("invalid voice intuition preference");
+      }
+      return writePreference({ [venue + "VoiceIntuitionLevel"]: level });
     },
     getScreenGazeSettings() {
       const all = readAll();

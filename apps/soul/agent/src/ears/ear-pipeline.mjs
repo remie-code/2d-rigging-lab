@@ -82,6 +82,12 @@
  *  決まった 4 つの語（not-configured / disabled / model-not-found / failed-to-load）にして渡す（子の理由の文言〔sherpa の
  *  エラー文・パスを含みうる〕は出さない）。警告にするかは場（cockpit-server）が決める。
  *
+ * ── 声の直観（options.voice を渡したときだけ・auditory-intuition-wave-plan.md）──────────────────
+ *  VAD の後ろで、話している間の音を voice-noticer.mjs に渡す。印と一言は、区切りの合図の時刻で音の時計を隙間も重なりも
+ *  なく分けて結ぶ（切り出しの範囲は余白の分だけ重なり、話し終わりの無音の間の印は範囲の外になるため）。
+ *  積んだ・捨てた・失敗した・あふれた・短すぎた・音が途切れた・畳んだのどれでも、印ごとに一度だけ行き先を返す。
+ *  ElevenLabs は区切りと文字が対応しないので作らない。
+ *
  * ── クリーンシャットダウン ─────────────────────────────────────────
  *  dispose() 一発で ffmpeg・VAD セッション・whisper-server（または ElevenLabs 接続）・キュー・タイマが全部畳まれる。
  *  見張りタイマは各発話処理の finally で必ず clear（unref しない規律は S2 §6.1 の教訓）。
@@ -104,6 +110,7 @@ import { createLocalSttClient } from "./local-stt/local-stt-client.mjs";
 import { createHaasLocalSttClient } from "./local-stt/haas-local-stt.mjs";
 import { isLocalSttEngine, normalizeLocalSttSettings, padWithSilence } from "./local-stt/local-stt-engines.mjs";
 import { shouldTagTranscript } from "./local-stt/audio-tagging.mjs";
+import { createVoiceNoticer } from "./voice-intuition/voice-noticer.mjs";
 
 /** 文字起こしの方式（操縦席の選択肢）。既定は whisper（従来どおり）。parakeet / zipformer はローカル（子プロセス）。 */
 export const STT_ENGINES = Object.freeze(["whisper", "elevenlabs", "parakeet", "zipformer", "haas"]);
@@ -135,6 +142,8 @@ export function audioTaggingOffCause(reason) {
   if (typeof reason === "string" && reason.startsWith("audio tagging model not found")) return "model-not-found";
   return "failed-to-load";
 }
+
+/** @typedef {{ startMs: number; endMs: number }} VoiceRange 印を一言に結ぶ範囲（startMs 以上 endMs 未満）。 */
 
 /** 常駐の既定（根拠は上記ヘッダと experiments/s2-ears.md）。 */
 export const EAR_DEFAULTS = Object.freeze({
@@ -180,6 +189,10 @@ export const EAR_DEFAULTS = Object.freeze({
  *   「直前の commit 以降で最後の speechEnd → commit 到着」（その間に speechEnd が無ければ null）。
  *   自前の正本のときは onAppend 経由で**正本のすべての行**（soul / viewer も）で呼ぶ（従来どおり）。外から渡された
  *   正本のときは**この耳が積んだ行だけ**で呼ぶ（ほかの行の購読は正本の持ち主の場が 1 回だけ張る）。
+ * @param {() => void} [options.onTranscriptionIdle]  区切った発話の文字起こしがすべて片付いた（積んだ・捨てた・失敗したの
+ *   どれでも）。言葉を待っている側を起こすための合図。ElevenLabs では呼ばない（transcribing と同じ理由）。
+ * @param {Omit<Parameters<typeof createVoiceNoticer>[0], "nowImpl">} [options.voice]
+ *   声の直観。省略すると何も足さない。ElevenLabs では使わない。
  * @param {(diag: object) => void} [options.onDiagnostic]    落とした発話・死・破棄などの診断。
  * @param {() => number} [options.nowImpl]  壁時計（レイテンシ計測用）。既定 Date.now。
  * @param {() => number} [options.directAudioNow]  直接音声用の単調時計（テスト注入）。
@@ -195,6 +208,8 @@ export const EAR_DEFAULTS = Object.freeze({
  *   start: () => Promise<void>;
  *   dispose: () => Promise<void>;
  *   isDisposed: () => boolean;
+ *   transcribing: () => boolean;
+ *   voiceHeard: (entry: object) => void;
  *   directAudio: Pick<ReturnType<typeof createDirectAudioHistory>, "configure" | "snapshot" | "isCurrent" | "acknowledge">;
  *   transcriptBuffer: ReturnType<typeof createTranscriptBuffer>;
  *   streamMs: () => number;
@@ -241,6 +256,7 @@ export function createEarPipeline(options = {}) {
 
   const onVadEvent = options.onVadEvent ?? (() => {});
   const onTranscript = options.onTranscript ?? (() => {});
+  const onTranscriptionIdle = options.onTranscriptionIdle ?? (() => {});
   const onDiagnostic = options.onDiagnostic ?? (() => {});
 
   // 会話の正本（Discord モード Domain A・discord-mode.md §3.1）: 場が作って渡す（積む口）。渡されなければ自分で作る
@@ -250,6 +266,12 @@ export function createEarPipeline(options = {}) {
   const buffer = externalBuffer ?? createTranscriptBuffer({ nowImpl });
   const ring = createPcmRingBuffer({ capacityMs: ringMs, sampleRate });
   const framer = createPcmFramer();
+
+  const voice = options.voice && !useElevenLabs ? createVoiceNoticer({ ...options.voice, nowImpl }) : null;
+  /** ここより前の印は、もう区切りの済んだ一言のもの。 */
+  let voiceFromMs = 0;
+  /** 正本に積んでいる最中の一言（append は同期なので 1 個）。@type {any} */
+  let appendingJob = null;
 
   let started = false;
   let disposed = false;
@@ -273,7 +295,7 @@ export function createEarPipeline(options = {}) {
   /** VAD 推論の直列化チェーン（フレームは到着順に 1 個ずつモデルへ）。 */
   let vadChain = Promise.resolve();
   /** ASR ジョブの FIFO キューと直列ワーカー。 */
-  /** @type {Array<{ wav: Uint8Array; startMs: number; endMs: number; durationMs: number; reason: string; endWallMs: number }>} */
+  /** @type {Array<{ wav: Uint8Array; startMs: number; endMs: number; durationMs: number; reason: string; endWallMs: number; voiceRange: VoiceRange; voiceSettled?: boolean }>} */
   const asrQueue = [];
   let pumping = false;
 
@@ -327,7 +349,10 @@ export function createEarPipeline(options = {}) {
   const segmenter = createSpeechSegmenter(segmenterOptions, (event) => {
     if (disposed) return;
     if (event.type === "speechStart") counters.speechStarts += 1;
-    else if (event.type === "speechCancel") counters.speechCancels += 1;
+    else if (event.type === "speechCancel") {
+      counters.speechCancels += 1;
+      cancelVoice(event.tMs);
+    }
     turns?.vad(event, segmenterOptions.speechPadMs ?? DEFAULT_SEGMENTER_OPTIONS.speechPadMs);
     onVadEvent(event);
     if (event.type === "speechEnd") {
@@ -336,6 +361,30 @@ export function createEarPipeline(options = {}) {
     }
   });
 
+  /** 区切りの済んでいない印を手放し、次の一言は tMs から。@param {number} tMs @param {string} [reason] */
+  function cancelVoice(tMs, reason) {
+    voice?.cancelSpeech({ tMs: voiceFromMs, reason });
+    voiceFromMs = tMs;
+  }
+
+  /**
+   * 一言の行き先を印へ返す（1 ジョブ 1 回。見張りで諦めた後に届いた文字は返さない）。
+   * @param {{ voiceRange: VoiceRange; voiceSettled?: boolean } | undefined} job
+   * @param {{ outcome: "heard" | "discarded" | "lost"; text?: string; seq?: number; reason?: string }} words
+   */
+  function settleVoice(job, words) {
+    if (!voice || !job || job.voiceSettled) return;
+    job.voiceSettled = true;
+    voice.utterance({ ...job.voiceRange, ...words });
+  }
+
+  /** 正本の行が、いまこの耳の積んでいる一言なら、その文字を印へ返す。@param {any} entry */
+  function voiceHeard(entry) {
+    const job = appendingJob;
+    if (!job || entry?.speaker !== "you" || entry.startMs !== job.startMs || entry.endMs !== job.endMs) return;
+    settleVoice(job, { outcome: "heard", text: entry.text, seq: entry.seq });
+  }
+
   /** speechEnd → リング切り出し（clamp）→ WAV → ASR キュー。 */
   function handleSpeechEnd(event) {
     if (useElevenLabs) {
@@ -343,6 +392,8 @@ export function createEarPipeline(options = {}) {
       lastSpeechEndWallMs = nowImpl();
       return;
     }
+    const voiceRange = { startMs: voiceFromMs, endMs: event.tMs };
+    voiceFromMs = event.tMs;
     // [0, 実データ末尾] への clamp はリングバッファの契約（flush 時 pad 超過・maxSpeech 分割の
     // 2×pad 重なり・容量超過破棄のどれが来ても安全）。
     // ローカルの文字起こし: 余白 (a) = 本物の音を前に preRollMs 広げて切り出す（セグメンタの範囲は変えない）。
@@ -352,6 +403,7 @@ export function createEarPipeline(options = {}) {
     const rangeStartMs = Math.min(Math.max(cut.startMs, event.startMs), cut.endMs);
     if (cut.samples.length === 0 || cut.endMs <= rangeStartMs) {
       onDiagnostic({ type: "emptyCut", startMs: event.startMs, endMs: event.endMs });
+      settleVoice({ voiceRange }, { outcome: "lost", reason: "empty" });
       return;
     }
     if (asrDown) {
@@ -362,6 +414,7 @@ export function createEarPipeline(options = {}) {
         startMs: rangeStartMs,
         endMs: cut.endMs
       });
+      settleVoice({ voiceRange }, { outcome: "lost", reason: "asrDown" });
       return;
     }
     // 余白 (b) = 作り物の無音を前後に足す（ローカルのときだけ）。
@@ -373,7 +426,8 @@ export function createEarPipeline(options = {}) {
       endMs: cut.endMs,
       durationMs: cut.endMs - rangeStartMs,
       reason: event.reason,
-      endWallMs: nowImpl()
+      endWallMs: nowImpl(),
+      voiceRange
     });
     // キュー溢れは最古を捨てる（新しい発話への追従を優先・設計判断はヘッダ参照）。
     while (asrQueue.length > asrOptions.queueMax) {
@@ -385,6 +439,7 @@ export function createEarPipeline(options = {}) {
         startMs: dropped?.startMs,
         endMs: dropped?.endMs
       });
+      settleVoice(dropped, { outcome: "lost", reason: "overflow" });
     }
     void pump();
   }
@@ -401,6 +456,7 @@ export function createEarPipeline(options = {}) {
       }
     } finally {
       pumping = false;
+      onTranscriptionIdle();
     }
   }
 
@@ -427,6 +483,7 @@ export function createEarPipeline(options = {}) {
       });
     } finally {
       if (watchdog !== undefined) clearTimeoutImpl(/** @type {any} */ (watchdog));
+      settleVoice(job, { outcome: "lost", reason: "failed" }); // 行き先が決まらないまま終わったとき。
       currentMeta = null;
     }
   }
@@ -448,6 +505,7 @@ export function createEarPipeline(options = {}) {
     }
     /** @type {ReturnType<typeof buffer.append>} */
     let result;
+    appendingJob = job;
     try {
       result = buffer.append({ startMs: job.startMs, endMs: job.endMs, text });
     } catch (error) {
@@ -460,9 +518,14 @@ export function createEarPipeline(options = {}) {
         startMs: job.startMs,
         endMs: job.endMs
       });
+      // 積めてはいるので、まだ返していなければここで返す。
+      if (voice) voiceHeard(buffer.all().findLast((e) => e.speaker === "you" && e.startMs === job.startMs && e.endMs === job.endMs));
       return;
+    } finally {
+      appendingJob = null;
     }
     if (!result.appended) {
+      settleVoice(job, { outcome: "lost", reason: result.reason });
       onDiagnostic({
         type: "transcriptDiscarded",
         reason: result.reason,
@@ -472,16 +535,18 @@ export function createEarPipeline(options = {}) {
       });
       return;
     }
+    settleVoice(job, { outcome: "heard", text, seq: result.entry?.seq }); // voiceHeard で返していないときだけ。
     notifyOwnAppend(result, currentMeta, job);
   }
 
   /**
    * 咳払いと判じた区間を正本に積まずに捨てる（正本の discard = blank と同じ口・discarded の数と onDiscard）。
    * 診断には文字と確率を載せない（ヘッダ参照）。
-   * @param {{ startMs: number; endMs: number }} job  @param {string} text  @param {number} speech  @param {number} latencyMs
+   * @param {{ startMs: number; endMs: number; voiceRange: VoiceRange }} job  @param {string} text  @param {number} speech  @param {number} latencyMs
    */
   function dropCough(job, text, speech, latencyMs) {
     counters.coughDropped += 1;
+    settleVoice(job, { outcome: "discarded", text, reason: "cough" });
     try {
       if (typeof buffer.discard === "function") {
         buffer.discard({ startMs: job.startMs, endMs: job.endMs, text, reason: "cough", speech });
@@ -553,6 +618,7 @@ export function createEarPipeline(options = {}) {
         try {
           const prob = await vad.process(f32);
           segmenter.push(prob, tMs);
+          voice?.frame(frame, { tMs, speaking: segmenter.isSpeaking() });
         } catch (error) {
           counters.vadErrors += 1;
           onDiagnostic({
@@ -572,6 +638,13 @@ export function createEarPipeline(options = {}) {
     onDiagnostic({ type: "ffmpegExit", ...info });
     framer.reset(); // 半端バイトはプロセス境界をまたがない。
     vad?.reset(); // 再帰状態と入力文脈を仕切り直す（ストリーム時計とリングは単調のまま）。
+    if (voice) {
+      const tMs = ring.totalMs();
+      vadChain = vadChain.then(() => { // 途切れる前に届いた音の判定を済ませてから。
+        cancelVoice(tMs, "captureExit");
+        voice.reset();
+      });
+    }
   }
 
   /** whisper-server の ready 後の死（2 経路目）。再起動しない設計判断はヘッダ参照。 */
@@ -583,6 +656,7 @@ export function createEarPipeline(options = {}) {
       const dropped = asrQueue.shift();
       counters.asrDropped += 1;
       onDiagnostic({ type: "asrDropped", reason: "whisperDown", startMs: dropped?.startMs, endMs: dropped?.endMs });
+      settleVoice(dropped, { outcome: "lost", reason: "asrDown" });
     }
   }
 
@@ -595,6 +669,7 @@ export function createEarPipeline(options = {}) {
       const dropped = asrQueue.shift();
       counters.asrDropped += 1;
       onDiagnostic({ type: "asrDropped", reason: "localSttDown", startMs: dropped?.startMs, endMs: dropped?.endMs });
+      settleVoice(dropped, { outcome: "lost", reason: "asrDown" });
     }
   }
 
@@ -753,6 +828,18 @@ export function createEarPipeline(options = {}) {
 
     isDisposed: () => disposed,
 
+    /**
+     * 話し終わったが、まだ文字になっていない発話があるか。ElevenLabs は区切りと commit が 1 対 1 に対応せず、
+     * commit が来ない区切りもあるので数えない（常に false）。
+     */
+    transcribing: () => pumping || asrQueue.length > 0,
+
+    /**
+     * 声の直観: 正本の持ち主が onAppend の先頭で呼ぶ。この行がこの耳の一言なら、append が戻るのを待たずに onWords を出す
+     * （後の購読者が同期で返事を始めても、気になった一言が先に届いているように）。ほかの耳・話者の行では何もしない。
+     */
+    voiceHeard,
+
     /** ストリーム時計の現在値（= 取り込んだ音声の総 ms）。 */
     streamMs: () => ring.totalMs(),
 
@@ -772,6 +859,7 @@ export function createEarPipeline(options = {}) {
       directAudio.configure({ enabled: false });
       capture?.dispose();
       asrQueue.length = 0;
+      voice?.dispose(); // 文字を待っている印もここで手放す。
       try {
         await vad?.dispose();
       } catch {

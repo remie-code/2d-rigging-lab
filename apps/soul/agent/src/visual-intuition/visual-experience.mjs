@@ -3,11 +3,16 @@ import { createVisualIntuition } from "./visual-intuition.mjs";
 import { createScreenGaze } from "./screen-gaze.mjs";
 import { RECENT } from "./detector.mjs";
 
+// An experience settles in two seconds. If captures stall or a tick fails
+// midway, do not leave another sense waiting for it.
+const MAX_FORMING_MS = 5000;
+
 /**
  * One selected window in one active venue. Keep observing while a thought is
  * pending or being spoken. onReady signals a new opportunity, never a retry.
  * take() consumes it synchronously. Recheck the snapshot's isCurrent() at
  * dispatch, even if another thought has been queued since take().
+ * With only voice on, the window is observed for hold() and nothing else.
  */
 export function createVisualExperience({
   captureImpl, onReady = () => {}, onReset = () => {}, onEvent = () => {},
@@ -16,10 +21,11 @@ export function createVisualExperience({
 }) {
   const detector = createVisualIntuition({ threshold, similarityThreshold, coefficient, onLookup });
   const reflex = createScreenGaze();
-  let thinking = true, gaze = false;
-  let thoughtRevision = 0, gazeGeneration = 0, seq = 0;
+  let thinking = true, gaze = false, voice = false;
+  let thoughtRevision = 0, gazeGeneration = 0, voiceRevision = 0, seq = 0;
   let target = null, firstTargetTick = 0;
   let pending = null;
+  let formingAtMs = null;
 
   function clearGaze() {
     if (target && seq > 0) void target({ op: "clear", generation: gazeGeneration, seq: seq++ });
@@ -30,6 +36,11 @@ export function createVisualExperience({
   }
 
   function setModes(next) {
+    if (voice !== (next.voice ?? false)) {
+      voice = !voice;
+      voiceRevision++;
+      observation.clearHolds();
+    }
     if (gaze !== next.gaze) {
       clearGaze();
       gaze = next.gaze;
@@ -37,7 +48,7 @@ export function createVisualExperience({
     if (thinking !== next.thinking) {
       thinking = next.thinking;
       thoughtRevision++;
-      pending = null;
+      pending = formingAtMs = null;
       observation.clearImages();
       detector.resetThoughts();
       onReset({ keepExperience: false });
@@ -68,9 +79,32 @@ export function createVisualExperience({
     return snapshot;
   }
 
+  // The screen at a moment another sense noticed. Independent of thinking, and
+  // never takes the intuition's images. A snapshot already read outlives
+  // release(), but not a window change or voice being turned off.
+  function hold() {
+    const held = voice ? observation.hold() : null;
+    const revision = voiceRevision;
+    return {
+      peek() {
+        const snapshot = held?.peek();
+        return snapshot ? {
+          frames: snapshot.frames,
+          isCurrent: () => revision === voiceRevision && snapshot.isCurrent()
+        } : null;
+      },
+      release: () => held?.release()
+    };
+  }
+
+  function formingSince() {
+    const age = formingAtMs === null ? -1 : nowImpl() - formingAtMs;
+    return age >= 0 && age < MAX_FORMING_MS ? formingAtMs : null;
+  }
+
   function reset({ keepExperience }) {
     clearGaze();
-    pending = null;
+    pending = formingAtMs = null;
     if (keepExperience) detector.resetShortTerm();
     else detector.reset();
     onReset({ keepExperience });
@@ -97,6 +131,7 @@ export function createVisualExperience({
         if (point) void target({ op: "set", generation: gazeGeneration, seq: seq++, ...point });
       }
     });
+    if (confirmed) formingAtMs = null;
     if (!think || !isCurrent()) return;
     // Expiring a held image must not discard a newer experience still forming.
     if (pending && !peek()) {
@@ -119,6 +154,7 @@ export function createVisualExperience({
 
     // A new experience can start on the very tick the previous one closes.
     if (started && isCurrent()) {
+      formingAtMs = nowImpl();
       images.begin(started.startTick);
       log("started", { startTick: started.startTick });
     }
@@ -130,5 +166,8 @@ export function createVisualExperience({
     onTick: observe, onReset: reset, onError: () => log("failed")
   });
 
-  return { setSource: observation.setSource, stop: observation.stop, setModes, peek, take, stats: detector.stats };
+  return {
+    setSource: observation.setSource, stop: observation.stop, setModes,
+    peek, take, hold, formingSince, stats: detector.stats
+  };
 }

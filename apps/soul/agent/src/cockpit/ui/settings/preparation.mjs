@@ -3,6 +3,7 @@ import { html, useState, useEffect, useLayoutEffect, useMemo, useRef } from "../
 import { windowListView, restoreWindowChoice, savedDeviceSelection, directAudioToggleView } from "../../view-logic/settings.mjs";
 import { isDiscordVenue } from "../../view-logic/discord.mjs";
 import { validLongTermPreference } from "../../view-logic/long-term-intuition.mjs";
+import { validVoiceLevel } from "../../view-logic/voice-intuition.mjs";
 
 /**
  * @param {{ experience: "stream" | "discord"; enabled?: boolean; supported?: boolean | null;
@@ -16,7 +17,7 @@ export function DirectAudioToggle({ experience, enabled, supported, saving, erro
   const inDiscord = experience === "discord";
   return html`
     <div class="drawer-row">
-      <label for=${id}>${inDiscord ? "参加者の声を直接入力" : "配信者の声"}</label>
+      <label for=${id}>${inDiscord ? "参加者の声を直接入力" : "配信者の声を直接入力"}</label>
       <input id=${id} type="checkbox" checked=${view.checked} disabled=${saving || typeof enabled !== "boolean"}
         aria-describedby=${inDiscord ? `${statusId} ${scopeId}` : statusId}
         onChange=${(/** @type {any} */ event) => {
@@ -158,6 +159,18 @@ export function usePreparation({ settings, doFetch, postJson, saveStreamPrep, no
       return result;
     }).catch(error => report(option, error));
 
+  /** @param {"stream" | "discord"} venue @param {string} level */
+  const saveVoiceIntuition = (venue, level) =>
+    saveStreamPrep(async () => {
+      const result = await postJson("/api/voice-intuition", { venue, level });
+      const saved = result.j?.voiceIntuition;
+      if (!result.ok || saved?.[venue] !== level || !validVoiceLevel(saved.stream) || !validVoiceLevel(saved.discord) ||
+          !Number.isSafeInteger(result.j.voiceIntuitionRevision)) {
+        throw result;
+      }
+      return result;
+    }).catch(error => report("voiceIntuition", error));
+
   /** @param {"stream" | "discord"} venue @param {{ enabled: boolean } | { threshold: number }} change */
   const saveLongTermIntuition = async (venue, change) => {
     try {
@@ -197,7 +210,7 @@ export function usePreparation({ settings, doFetch, postJson, saveStreamPrep, no
   useEffect(() => { loadWindows(); }, []);
   return {
     pending, runOnce, listedWindows, winOptions, winSelected, setWinSelected, winEditedRef, report,
-    loadWindows, savedWindow, streamPrep, discordVenue, saveScreenOption, saveLongTermIntuition, saveDirectAudio, saveWindowAudio
+    loadWindows, savedWindow, streamPrep, discordVenue, saveScreenOption, saveVoiceIntuition, saveLongTermIntuition, saveDirectAudio, saveWindowAudio
   };
 }
 
@@ -239,13 +252,17 @@ export const PREPARATION_CSS = `
   .screen-options .prep-toggle-state { min-width: 2.25em; }
   .screen-options .screen-options-hint { display: block; }
 }
+.cockpit-settings-modal .prep-panel .drawer-row > .voice-level-select { flex: none; width: 7em; }
+select.voice-level-select[data-settings-select]::picker(select) { width: max(anchor-size(width), 9em); }
+.prep-panel .voice-level-hint { flex: 1 1 0; display: flex; flex-wrap: wrap; gap: 0 12px; line-height: 1.35; }
 .prep-panel .intuition-status { font-size: 12px; color: var(--fg-soft); }
 .prep-panel .intuition-status[data-state=degraded] { color: var(--amber); }
 .prep-panel .intuition-status[data-state=failed] { color: var(--down); }
 .prep-panel .intuition-threshold input { width: 7em; text-align: center; }
 .prep-panel .intuition-threshold [aria-invalid=true] { border-color: var(--down); }
-.prep-panel .prepare-more { margin: 12px 0 0; border-top: 1px solid var(--border); padding: 0; }
-.prep-panel .prepare-more summary { padding: 13px 4px; color: var(--fg); font-size: 14px; }
+.prep-panel details { margin: 0; border-top: 1px solid var(--border); padding: 0; }
+.prep-panel .prep-material { margin-top: 12px; }
+.prep-panel details summary { padding: 13px 4px; color: var(--fg); font-size: 14px; }
 .prep-panel summary span { margin-left: 12px; }
 .prep-panel .drawer-row.prep-footer {
   margin-top: auto; border-top: 1px solid var(--border); padding-top: 14px;

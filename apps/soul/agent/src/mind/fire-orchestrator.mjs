@@ -1105,8 +1105,10 @@ export function createFireOrchestrator(options) {
       if (currentFire && (scoped.length || currentFire.longTerm || currentFire.memory.direct)) {
         if (currentFire.fireId == null) throw new StaleIntuitionError();
         const bound = currentFire.memory.bind(askContent, visionInput, scoped, currentFire.fireId);
+        const rewrite = visionInput?.prepareMemory;
         askContent = bound.content;
-        visionInput = bound.guard;
+        visionInput = !rewrite ? bound.guard
+          : { ...bound.guard, prepareMemory: (input) => bound.guard.prepareMemory(rewrite(input)) };
       }
       // 締めの合図（応答の遅れの直し・latency-fix-plan.md §2-2）: Codex は本文の揃った agentMessage の item/completed
       // （commentary を除く）で onTextDone を呼ぶ。turn/completed（ask の戻り）を待たずに残りを最後の文として声に回す。
@@ -1682,6 +1684,16 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
   };
 
   /**
+   * 声の直感を載せた ask の検査。画面だけが失効しても止めず、残ったものに合わせて画像と文面を作り直す。
+   * @param {NonNullable<ReturnType<typeof claimIntuition>>} intuition
+   * @param {{ frameCount: number; suffix: string; rewrite: (input: any[]) => any[] }} turn
+   */
+  const voiceGuard = (intuition, { frameCount, suffix, rewrite }) => ({
+    frameCount, instructionSuffix: suffix, isCurrent: () => true, ownsVenue: intuition.ownsVenue,
+    prepareMemory: rewrite, onDispatch() {}
+  });
+
+  /**
    * 視覚 ask の共通コア（キャプチャ成功後）: 「見た」通知 → 会話窓 + 視覚指示 + 画像先行 content → ask →
    * processAskedReply（vision:true）。手動視覚 Fire（fireVision）と自発 preferred の成功時が共有する。
    * **呼び出し元が thinking 遷移・accept emit・失敗の握り（fireError）・finally idle を持つ**（この関数は
@@ -1705,7 +1717,11 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
     const timingText = historyFrames
       ? `これに先立つ${historyFrames.length}枚がゲーム画面の画像で、古い順です。その最後の一枚（現在）を基準にした撮影時刻の差（ms）: [${historyFrames.map((frame) => frame.offsetMs).join(", ")}]。`
       : "";
-    const instructionSuffix = intuition?.instruction() ?? [VISION_INSTRUCTION_TEXT, timingText].filter(Boolean).join("\n");
+    const screenText = [VISION_INSTRUCTION_TEXT, timingText].filter(Boolean).join("\n");
+    // A voice without its own screen joins whatever the ordinary reply captured.
+    const voiceTurn = intuition?.voiceTurn?.(currentFire?.frozenEntries ?? buffer.all(), injection,
+      frames === intuition.frames ? undefined : { count: frames.length, text: screenText, isCurrent: captured.isCurrent });
+    const instructionSuffix = voiceTurn?.suffix ?? intuition?.instruction() ?? screenText;
     const instructionText = [injectedText, instructionSuffix].filter(Boolean).join("\n");
     const contentBlocks = [
       ...frames.map((frame) => ({
@@ -1723,6 +1739,8 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
     let motionContext;
     let visionDelivered = true;
     const reportDispatch = (included) => {
+      const shown = voiceTurn ? voiceTurn.kept().map((i) => frames[i]) : frames;
+      included &&= shown.length > 0;
       visionDelivered = included;
       emitAsk(injection, included);
       if (!included) {
@@ -1736,14 +1754,20 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
         width: captured.width,
         height: captured.height,
         elapsedMs: captured.elapsedMs,
-        ...(captured.frames ? { frames } : { jpegBase64: captured.jpegBase64 })
+        ...(captured.frames ? { frames: shown } : { jpegBase64: captured.jpegBase64 })
       });
     };
     try {
       // Bind the recorder to this venue before the provider waits for startup or compaction.
       const record = options.getScreenRecorder?.(buffer);
       const captureTimes = historyFrames?.map(frame => frame.capturedAtMs);
-      const guard = captured.isCurrent || record ? {
+      const guard = intuition && voiceTurn ? {
+        ...voiceGuard(intuition, voiceTurn), onDispatch: reportDispatch,
+        ...(record ? { onAccepted: (/** @type {readonly Buffer[]} */ bytes) => {
+          const kept = voiceTurn.kept();
+          if (kept.length) record(kept.map((i) => bytes[i]), captureTimes && kept.map((i) => captureTimes[i]));
+        } } : {})
+      } : captured.isCurrent || record ? {
         isCurrent: () => getBuffer() === buffer && !disposed && !killed && (!captured.isCurrent || captured.isCurrent() === true),
         frameCount: frames.length, instructionSuffix, onDispatch: reportDispatch,
         ...(record ? { onAccepted: (/** @type {readonly Buffer[]} */ bytes) => record(bytes, captureTimes) } : {}),
@@ -1805,7 +1829,8 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
     const nowMs = nowImpl();
     // 空窓の判定は従来どおり直近 5 分の全体で行う（増えた分が 0 でも、窓に行があれば発火する）。
     const fullWindow = formatFireInjection(injectionEntries(buffer), { nowMs, windowMs, maxChars });
-    if (fullWindow.includedCount === 0 && !currentFire?.intuition?.standaloneLong && !currentFire?.memory.direct &&
+    if (fullWindow.includedCount === 0 && !currentFire?.intuition?.standaloneLong && !currentFire?.intuition?.voiceAlive() &&
+        !currentFire?.memory.direct &&
         /** @type {any} */ (currentFire?.cause)?.type !== "local-task-result") {
       if (!alreadyAccepted) {
         emit(onFire, { accepted: false, reason: "empty-window", ...(currentFire?.cause != null ? { cause: currentFire.cause } : {}) });
@@ -1849,11 +1874,14 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
       let motionContext;
       try {
         const thought = currentFire?.intuition?.standaloneLong ? currentFire.intuition : null;
-        const suffix = thought?.instruction();
+        const intuition = currentFire?.intuition;
+        const voiceTurn = intuition?.voiceTurn?.(currentFire?.frozenEntries ?? buffer.all(), injection, { count: 0, text: "" });
+        const suffix = voiceTurn?.suffix ?? thought?.instruction();
+        const askText = suffix ? [injectedText, suffix].filter(Boolean).join("\n") : injectedText;
         const attempt = await askIncrementally(
-          suffix ? [injectedText, suffix].filter(Boolean).join("\n") : injectedText,
+          voiceTurn ? [{ type: "text", text: askText }] : askText,
           resources, buffer, () => emitAsk(injection, false),
-          thought && suffix ? {
+          intuition && voiceTurn ? voiceGuard(intuition, voiceTurn) : thought && suffix ? {
             frameCount: 0, instructionSuffix: suffix, refreshInstruction: thought.instruction,
             isCurrent: thought.isCurrent, requiresScreen: true, onDispatch() {}
           } : undefined
@@ -1909,11 +1937,15 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
    * 視覚発火（S5「目が開く」・手動視覚 Fire = fire({vision:true})・自発 silence が使う）。busy 判定・耳未起動
    * 判定は呼び出し元（fire()）で通常 Fire と共有済み。**「見えなければ中止」を維持**（対象未設定・キャプチャ
    * 失敗はいずれも session.ask を呼ばず中止＝盲目のまま撃たない）。
+   * 声が合流しても同じで、声に画面が付いていなければ自分で撮る。
    * @param {{ all: Function; append: Function }} buffer
+   * @param {boolean} [look]  手動で画面を見る発火か（vision:true）。
    * @returns {Promise<object>}
    */
-  const fireVision = async (buffer) => {
-    const intuition = currentFire?.intuition;
+  const fireVision = async (buffer, look = false) => {
+    const joined = currentFire?.intuition;
+    const capturesItself = () => look && !!joined?.voiceTurn && !joined.hasScreen();
+    const intuition = capturesItself() ? null : joined;
     // 対象ウインドウのタイトルを解決する（orchestrator は対象設定を所有しない・注入された解決関数に委譲）。
     let title = null;
     try {
@@ -1945,10 +1977,20 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
       setState("thinking");
       emit(onFire, { accepted: true, vision: true, atMs: nowImpl(), ...acceptedTags() });
       trace("fire.accepted.context", { vision: true, ...resources.metadata });
-      if (intuition) {
+      // 準備中に声の画面が失効したら、手動で見る発火は見えないまま続けず自分で撮る。
+      if (intuition && capturesItself()) {
+        title = typeof getVisionTarget === "function" ? await getVisionTarget() : null;
+        if (typeof title !== "string" || title.length === 0) {
+          emit(onDiagnostic, { type: "fireVisionError", kind: "no-target", message: "vision target window is not set" });
+          return { fired: false, reason: "vision-no-target" };
+        }
+      } else if (intuition) {
         if (!intuition.ownsVenue()) return cancelledFire("intuition-stale");
         if (!intuition.isCurrent()) {
           if (intuition.only) return cancelledFire("intuition-stale");
+          return await fireNormalCore(buffer, { alreadyAccepted: true, resources });
+        }
+        if (intuition.voiceTurn && !intuition.hasScreen()) {
           return await fireNormalCore(buffer, { alreadyAccepted: true, resources });
         }
         const { frames, isCurrent } = intuition;
@@ -2084,6 +2126,7 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
      * Fire 1 発を処理する（Promise を返す・テストが await 可能）。
      * @param {FireOptions} [fireOptions]  省略/未指定時は従来どおり通常 Fire（完全不変）。
      *   intuition は保留から取り出した一回分の画像。通常の会話にはそのまま合流する。
+     *   voice は声が気になった一回分の経験。画面がなくても、失効しても、声が有効なら続ける。
      *   intuitionOnly は会話窓をここで確定し、通常会話のための音声や資料を消費しない。
      *   単独で声を出すには canSpeakForIntuition が生成後と再生開始前も true であること。
      *   `cause` はきっかけ（結線層が作る本文なしの小さなオブジェクト・受理・棄却・遅延の通知にそのまま載る）。
@@ -2124,9 +2167,9 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
       catch { scope = null; }
       const memory = createFireMemory({
         scope, ownsVenue, nowImpl, longTerm: fireOptions?.longTerm, direct: fireOptions?.recallContext,
-        standalone: !!fireOptions?.longTerm && !fireOptions?.intuition && fireOptions?.intuitionOnly === true
+        standalone: !!fireOptions?.longTerm && !fireOptions?.intuition && !fireOptions?.voice && fireOptions?.intuitionOnly === true
       });
-      const intuition = fireOptions?.intuition || fireOptions?.intuitionOnly
+      const intuition = fireOptions?.intuition || fireOptions?.voice || fireOptions?.intuitionOnly
         ? claimIntuition(fireOptions, ownsVenue, memory) : null;
       const canSpeak = intuition?.only ? intuition.canSpeak : memory.direct ? memory.canSpeak : undefined;
       const frozenEntries = intuition?.only ? injectionEntries(buffer) : null;
@@ -2165,8 +2208,12 @@ ${PROGRESSIVE_INTERRUPTION_NOTE}`;
         const visionMode = fireOptions != null ? fireOptions.vision : undefined;
         if (intuition?.standaloneLong) {
           result = await fireNormalCore(buffer, { alreadyAccepted: false });
+        } else if (intuition?.voiceAlive() && !intuition.hasScreen() && (intuition.only || visionMode !== true)) {
+          // 声に画面が付いていない。通常の返事が画面を見るなら、その一枚に乗せる。
+          result = !intuition.only && visionMode === "preferred" ? await firePreferred(buffer)
+            : await fireNormalCore(buffer, { alreadyAccepted: false });
         } else if (intuition || visionMode === true) {
-          result = await fireVision(buffer);
+          result = await fireVision(buffer, visionMode === true && !intuition?.only);
         } else if (visionMode === "preferred") {
           result = await firePreferred(buffer);
         } else {

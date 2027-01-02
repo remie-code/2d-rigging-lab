@@ -448,3 +448,138 @@ test("venue capture errors returned as values produce only one safe failure even
     await venue.visionHistory.stop();
   }
 });
+
+const ticks = snapshot => snapshot?.frames.map(f => f.tick) ?? null;
+
+test("every mode combination holds the voiced moment only for voice, without creating other work", async () => {
+  for (const thinking of [true, false]) for (const gaze of [true, false]) for (const voice of [true, false, undefined]) {
+    const sent = [], target = request => sent.push(request);
+    const h = setup({ getGazeTarget: () => target });
+    h.live.setModes(voice === undefined ? { thinking, gaze } : { thinking, gaze, voice });
+    await h.start();
+    await h.until(40);
+    const held = h.live.hold();
+    await h.until(70);
+    assert.deepEqual(ticks(held.peek()), voice ? [40, 70] : null);
+    assert.equal(h.ready, thinking ? 1 : 0);
+    assert.deepEqual(ticks(h.live.take()), thinking ? [43, 53, 70] : null);
+    assert.equal(h.live.stats().historyCount, thinking ? 1 : 0);
+    assert.equal(sent.length > 0, gaze);
+    assert.deepEqual(h.kinds(), thinking ? ["started", "ready"] : []);
+    assert.deepEqual(ticks(held.peek()), voice ? [40, 70] : null);
+    held.release();
+    h.live.stop();
+  }
+});
+
+test("switching thinking or gaze keeps a voice hold; switching voice ends it without touching the thought", async () => {
+  const h = setup();
+  h.live.setModes({ thinking: true, gaze: false, voice: true });
+  await h.start();
+  await h.until(63);
+  const held = h.live.hold(), snapshot = held.peek();
+  for (const [thinking, gaze] of [[false, false], [false, true], [true, true], [true, false]]) {
+    h.live.setModes({ thinking, gaze, voice: true });
+    assert.deepEqual(ticks(held.peek()), [63]);
+    assert.equal(snapshot.isCurrent(), true);
+  }
+  await h.step();
+  assert.deepEqual(ticks(held.peek()), [63, 64]);
+  h.pixels = () => both;
+  await h.until(85);
+  const thought = h.live.peek();
+  assert.ok(thought);
+  h.live.setModes({ thinking: true, gaze: false });
+  assert.equal(held.peek(), null);
+  assert.equal(snapshot.isCurrent(), false);
+  assert.equal(thought.isCurrent(), true);
+  h.live.setModes({ thinking: true, gaze: false, voice: true });
+  assert.equal(held.peek(), null);
+  assert.equal(snapshot.isCurrent(), false);
+  assert.deepEqual(ticks(h.live.hold().peek()), [85]);
+  h.live.stop();
+});
+
+test("no window, no picture yet, a switch, a replacement, a loss and a stop never yield an old screen", async () => {
+  const h = setup();
+  h.live.setModes({ thinking: false, gaze: false, voice: true });
+  const none = h.live.hold();
+  assert.equal(none.peek(), null);
+  none.release();
+  h.deliver = () => ({ error: { kind: "gap" } });
+  await h.start();
+  const early = h.live.hold();
+  h.deliver = image => image;
+  await h.step();
+  assert.equal(none.peek(), null);
+  assert.equal(early.peek(), null);
+
+  for (const end of [
+    () => h.start(2),
+    () => h.start(2, "other"),
+    async () => { h.window = "replacement"; await h.step(); },
+    async () => { h.deliver = () => ({ error: { kind: "minimized" } }); await h.step(); },
+    async () => { h.deliver = () => ({ error: { kind: "notFound" } }); await h.step(); },
+    () => h.live.stop()
+  ]) {
+    h.deliver = image => image;
+    await h.step();
+    const held = h.live.hold(), snapshot = held.peek();
+    assert.equal(snapshot.frames.length, 1);
+    await end();
+    assert.equal(held.peek(), null);
+    assert.equal(snapshot.isCurrent(), false);
+    h.deliver = image => image;
+  }
+  assert.equal(h.live.hold().peek(), null);
+  assert.equal(h.ready, 0);
+});
+
+test("formingSince covers only the forming experience and always returns to null", async () => {
+  const begin = async (options) => {
+    const h = setup(options);
+    h.live.setModes({ thinking: true, gaze: false, voice: true });
+    await h.start();
+    await h.until(42);
+    assert.equal(h.live.formingSince(), null);
+    await h.step();
+    assert.equal(h.live.formingSince(), epoch + 4300);
+    return h;
+  };
+  let h = await begin(), during;
+  h.consume = () => { during = h.live.formingSince(); };
+  await h.until(62);
+  assert.equal(h.live.formingSince(), epoch + 4300);
+  await h.step();
+  assert.equal(during, null);
+  assert.equal(h.live.formingSince(), null);
+  // The same movement again is suppressed, and still ends.
+  h.pixels = tick => tick < 107 ? blank : first;
+  await h.until(107);
+  assert.equal(h.live.formingSince(), epoch + 10700);
+  await h.until(127);
+  assert.equal(h.kinds().at(-1), "suppressed");
+  assert.equal(h.live.formingSince(), null);
+  h.live.stop();
+
+  for (const end of [
+    h => h.live.setModes({ thinking: false, gaze: false, voice: true }),
+    h => h.live.stop(),
+    h => h.start(2),
+    async h => { h.deliver = () => ({ error: { kind: "minimized" } }); await h.step(); },
+    async h => { h.window = "replacement"; await h.step(); },
+    async h => { h.deliver = () => ({ error: { kind: "gap" } }); await h.until(63); },
+    async h => { h.deliver = () => new Promise(() => {}); await h.step(); h.now += 5000; }
+  ]) {
+    h = await begin();
+    await end(h);
+    assert.equal(h.live.formingSince(), null);
+    h.live.stop();
+  }
+  // A new experience starting on the confirmation tick is the one now forming.
+  h = await begin();
+  h.pixels = tick => tick < 63 ? first : both;
+  await h.until(63);
+  assert.equal(h.live.formingSince(), epoch + 6300);
+  h.live.stop();
+});

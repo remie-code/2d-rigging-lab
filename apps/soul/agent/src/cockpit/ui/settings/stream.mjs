@@ -1,7 +1,8 @@
 // @ts-check
 import { windowChoice } from "../../view-logic/settings.mjs";
 import { VisionHistorySettings } from "../vision-history-settings.mjs";
-import { LongTermIntuitionSettings } from "./long-term-intuition.mjs";
+import { LongTermIntuitionThreshold, LongTermIntuitionToggle } from "./long-term-intuition.mjs";
+import { VoiceIntuitionSettings } from "./voice-intuition.mjs";
 import { WindowAudioSettings } from "../window-audio-settings.mjs";
 import { html, useState, useEffect, useRef } from "../../vendor/htm.preact.standalone.mjs";
 import {
@@ -18,6 +19,7 @@ import {
   sttEngineSelection,
   STREAM_LOCKED_INPUTS_NOTE
 } from "../../view-logic/settings.mjs";
+import { materialSummary } from "../../view-logic/preparation.mjs";
 import { chatStatusView, channelStatusView, shouldRestoreChatSource, chatAutoConnectHint } from "../../view-logic/status.mjs";
 import { voiceOutputLabel } from "../../view-logic/health.mjs";
 import { commentBusyPostErrorText } from "../../view-logic/control.mjs";
@@ -310,7 +312,7 @@ export function StreamTab({
 
   return html`
     <div id="cockpit-settings-panel-prepare" class="drawer-section prep-panel" data-settings-category="prepare" role="tabpanel" aria-labelledby="cockpit-settings-tab-prepare" hidden=${activeCategory !== "prepare"}>
-      <h3>接続</h3>
+      <h3>今回の配信</h3>
       <style>${PREPARATION_CSS}</style>
       <div class="drawer-row">
         <label for="chat-source">YouTube コメント</label>
@@ -373,7 +375,6 @@ export function StreamTab({
           <span class="drawer-hint">このロールは体を使わない（器の URL は要らない）</span>
         </div>
       `}
-      <h3>ゲーム画面</h3>
       <div class="drawer-row">
         <label for="vision-target-select">ゲームの窓</label>
         <${SettingsSelect}
@@ -396,36 +397,41 @@ export function StreamTab({
           ${savedWindow}
         </span>
       </div>
+      <h3>直感</h3>
       <${ScreenOptions} venue="stream" settings=${settings}
         saving=${streamPrepSaving} onSave=${preparation.saveScreenOption} />
-      <${VisionHistorySettings} settings=${settings?.visionHistory} fetchImpl=${fetchImpl} report=${report} experience="stream" />
-      <div class="drawer-row">
-        <label for="stream-ocr-enabled">画面の文字起こし</label>
-        <input id="stream-ocr-enabled" type="checkbox" checked=${ocrEnabled}
-          disabled=${streamPrepSaving}
-          onChange=${(/** @type {any} */ ev) => saveStreamOcrEnabled(ev.target.checked)} />
-        <span class="prep-toggle-state">${ocrEnabled ? "ON" : "OFF"}</span>
-      </div>
-      <h3>音声の直接入力</h3>
-      <${DirectAudioToggle}
-        experience="stream"
-        enabled=${streamPrep?.directAudio?.stream}
-        supported=${settings?.directAudioSupported}
-        saving=${streamPrepSaving}
-        onSave=${(/** @type {boolean} */ enabled) => saveDirectAudio("stream", enabled)}
-      />
-      <${WindowAudioSettings}
-        experience="stream"
-        enabled=${streamPrep?.windowAudio?.stream}
-        supported=${settings?.directAudioSupported}
-        targetTitle=${savedWindow}
-        saving=${streamPrepSaving}
-        save=${saveWindowAudio}
-      />
-      <${LongTermIntuitionSettings} venue="stream" settings=${settings}
+      <${VoiceIntuitionSettings} venue="stream" settings=${settings}
+        saving=${streamPrepSaving} onSave=${preparation.saveVoiceIntuition} />
+      <${LongTermIntuitionToggle} venue="stream" settings=${settings}
         saving=${streamPrepSaving} onSave=${preparation.saveLongTermIntuition} />
+      <details class="prep-material">
+        <summary>モデルに渡すもの<span class="drawer-hint">${materialSummary(settings, ocrEnabled)}</span></summary>
+        <${VisionHistorySettings} settings=${settings?.visionHistory} fetchImpl=${fetchImpl} report=${report} experience="stream" />
+        <div class="drawer-row">
+          <label for="stream-ocr-enabled">画面の文字起こし</label>
+          <input id="stream-ocr-enabled" type="checkbox" checked=${ocrEnabled}
+            disabled=${streamPrepSaving}
+            onChange=${(/** @type {any} */ ev) => saveStreamOcrEnabled(ev.target.checked)} />
+          <span class="prep-toggle-state">${ocrEnabled ? "ON" : "OFF"}</span>
+        </div>
+        <${DirectAudioToggle}
+          experience="stream"
+          enabled=${streamPrep?.directAudio?.stream}
+          supported=${settings?.directAudioSupported}
+          saving=${streamPrepSaving}
+          onSave=${(/** @type {boolean} */ enabled) => saveDirectAudio("stream", enabled)}
+        />
+        <${WindowAudioSettings}
+          experience="stream"
+          enabled=${streamPrep?.windowAudio?.stream}
+          supported=${settings?.directAudioSupported}
+          targetTitle=${savedWindow}
+          saving=${streamPrepSaving}
+          save=${saveWindowAudio}
+        />
+      </details>
       <details class="prepare-more">
-        <summary>詳細設定<span class="drawer-hint">マイク・音声の文字起こし・声の出力先・忙しい間のコメント</span></summary>
+        <summary>詳細設定<span class="drawer-hint">マイク・音声の文字起こし・声の出力先・忙しい間のコメント・長期的直観の感度</span></summary>
         <div class="drawer-row">
           <label for="device-select">マイク</label>
           <${SettingsSelect}
@@ -476,6 +482,8 @@ export function StreamTab({
           <${CommentBusySelect} commentBusy=${settings && settings.commentBusy} onChange=${onChangeCommentBusy} />
         </div>
         <div class="drawer-note">マイクは配信開始時に使います。文字起こしとコメントの扱いは自動保存されます。</div>
+        <${LongTermIntuitionThreshold} venue="stream" label="長期的直観の感度" settings=${settings}
+          saving=${streamPrepSaving} onSave=${preparation.saveLongTermIntuition} />
       </details>
       ${startView.phase === "open" ? html`
         <div class="drawer-note prepare-start-note">

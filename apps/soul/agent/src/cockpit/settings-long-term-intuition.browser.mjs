@@ -99,6 +99,7 @@ async function verify(venue, width, height) {
   await expect(conversation).toContainText("あの攻撃さ");
   await find("#cockpit-settings-trigger").click();
   if (discord) await tab("discord");
+  await find(discord ? ".discord-more > summary" : ".prepare-more > summary").click();
   const current = toggle(venue);
   const field = threshold(venue);
   const status = find("#" + venue + "-long-term-intuition-status");
