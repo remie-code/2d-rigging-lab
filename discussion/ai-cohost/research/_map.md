@@ -1,5 +1,7 @@
 # AI Cohost Research Map
 
+- [声の直観を今のコードにつなぐ調査](auditory-intuition-code-survey-2027-01.md)　2027-01-02。映像の直観が文字起こし前に動いていた問題と修正、Discordを妨げない形、線を決める実験。
+
 > `ai-cohost/research/` の地図。調査事実(出典付き)を保持する。仮説・設計判断は architecture/ に分離する。
 
 ## 咳払いが文字起こしに出る対処を辿る
