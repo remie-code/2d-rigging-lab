@@ -1,6 +1,6 @@
 # AI Cohost Map
 
-- [声から来る短期的直観](cognition/auditory-intuition.md)　2027-01-02。[録画3本の試算](experiments/auditory-intuition-voice-2027-01.md)まで。製品未実装。
+- [声から来る短期的直観](cognition/auditory-intuition.md)　2027-01-02。[録画3本の試算](experiments/auditory-intuition-voice-2027-01.md)。[実装計画](implementation/orchestration/auditory-intuition-wave-plan.md)はWave 3まで[完了](implementation/waves/auditory-intuition/completion.md)。[印だけの配信](experiments/auditory-intuition-first-stream-2027-01-02.md)も実施。次の配信で、本人につないだ反応を確かめる。
 - [1月1日のアークナイツ配信と推論負荷](cognition/long-term-intuition-live.md#2027-01-01-アークナイツ配信と推論負荷)　直観による推論658回のうち477回は発話なし。体験を優先して現状維持。
 
 - [絵文字と後続文の合成失敗による発話中断](architecture/speech-failure-isolation.md)・[3 Waveの計画と進行](implementation/orchestration/speech-failure-isolation.md)
